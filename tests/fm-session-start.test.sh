@@ -1181,14 +1181,14 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "Do NOT re-read any of them after reading this digest" \
+  assert_contains "$out" "so a section read here replaces reading its source" \
     "the read-once contract lost its core instruction"
   assert_contains "$out" "STARTUP TRUNCATED banner named the stage that would have printed it" \
     "the read-once contract does not void itself for a stage that never ran"
   assert_contains "$out" "The READ-ONCE CONTRACT" \
     "the closing reminder does not point back at the contract"
 
-  contract_count=$(printf '%s\n' "$out" | grep -c 'Do NOT re-read any of them')
+  contract_count=$(printf '%s\n' "$out" | grep -c 'so a section read here replaces reading its source')
   [ "$contract_count" -eq 1 ] \
     || fail "the read-once contract is stated $contract_count times instead of once: $out"
 
