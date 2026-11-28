@@ -81,8 +81,8 @@ Treat `data/captain.md` as the domain-local record of captain preferences, optio
 Normally the command prints a short summary naming the full digest file; the digest is this turn's startup and recovery input, and the summary is its index.
 If the digest prints inline instead, read all of it, using the harness's saved full output when only a preview shows.
 Before any other action, read the wake-queue section whenever the summary's wake-queue line gives a line number, then the CONTEXT copies of `data/captain.md`, `data/captain-shared.md`, and `data/learnings.md`.
-Then read the supervision and NEXT STEP sections, the AFK section when the summary lists it, and NETWORK CHECKS when its line shows checks unfinished or actionable.
-Read any other section the summary marks ABSENT, READ-ONLY, DEAD, NO-WINDOW, ERROR, or FAILED, or that this turn's work needs.
+Then read the supervision and NEXT STEP sections, BOOTSTRAP when its line counts diagnostic lines, the AFK and public-commitments sections when the summary lists them, and NETWORK CHECKS when its line shows checks unfinished or actionable.
+Read the lanes section when its line ends "+N more", and any other section the summary marks ABSENT, READ-ONLY, DEAD, NO-WINDOW, ERROR, or FAILED, or that this turn's work needs.
 On a STARTUP TRUNCATED banner, follow its recovery instructions before acting on anything its listed stages would have shown.
 Reach the backlog, metadata, status logs, and `data/secondmates.md` through the targeted record or command a section names.
 An `ABSENT` captain, shared-captain, secondmate, or learnings file means the firstmate repo's built-in defaults, no shared captain preferences, no registered secondmates, or no captured learnings; rebuild an absent or stale project registry from the clones before dispatch.
