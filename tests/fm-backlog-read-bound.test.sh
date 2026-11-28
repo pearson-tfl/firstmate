@@ -393,7 +393,7 @@ fm_write_meta "$E2E_HOME/state/wedged-task.meta" \
 
 DIGEST="$E2E/digest.out"
 DIGEST_START=$(date +%s)
-env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
   FM_LOCK_HOLDER=test-main FM_HOME="$E2E_HOME" FM_ROOT_OVERRIDE="$E2E_ROOT" PATH="$E2E_FAKEBIN:$BASE_PATH" \
   FM_BACKLOG_ROW_TIMEOUT_SECS="$BOUND_SECS" \
   "$ROOT/bin/fm-session-start.sh" > "$DIGEST" 2>&1 || true

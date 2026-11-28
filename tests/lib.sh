@@ -986,6 +986,19 @@ fm_write_secondmate_meta() {
     "projects=$projects"
 }
 
+# fm_session_start_with_digest <command...>: run a session start and print its
+# stdout summary followed by the full digest file its "Full digest:" line names,
+# keeping the command's exit status, so a test can assert on both.
+fm_session_start_with_digest() {
+  local out rc path
+  out=$("$@")
+  rc=$?
+  printf '%s\n' "$out"
+  path=$(printf '%s\n' "$out" | sed -n 's/^Full digest: \(.*\) (each line below names .*/\1/p' | head -n 1)
+  [ -z "$path" ] || [ ! -f "$path" ] || cat "$path"
+  return "$rc"
+}
+
 # --- common assertions ------------------------------------------------------
 
 # assert_equals <expected> <actual> <msg>

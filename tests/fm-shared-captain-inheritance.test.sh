@@ -582,7 +582,7 @@ EOF
   fm_fake_exit0 "$fakebin" pgrep
 
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
-    "$ROOT/bin/fm-session-start.sh")
+    fm_session_start_with_digest "$ROOT/bin/fm-session-start.sh")
 
   assert_contains "$out" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)" \
     "session-start digest should label the shared captain file unmistakably"

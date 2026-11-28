@@ -1456,7 +1456,7 @@ test_session_start_surfaces_only_when_owed() {
   off=$(make_home startup-off relay-off)
   out=$(PATH="$off/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$off" \
     FM_STATE_OVERRIDE="$off/state" FM_DATA_OVERRIDE="$off/data" \
-    FM_CONFIG_OVERRIDE="$off/config" "$SESSION_START" 2>&1)
+    FM_CONFIG_OVERRIDE="$off/config" fm_session_start_with_digest "$SESSION_START" 2>&1)
   assert_not_contains "$out" "Public commitments" \
     "a relay-disabled home must not gain a public-commitments section at startup"
 
@@ -1464,7 +1464,7 @@ test_session_start_surfaces_only_when_owed() {
   seed_commitment "$on" pf-start req-start discord main work-start
   out=$(PATH="$on/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$on" \
     FM_STATE_OVERRIDE="$on/state" FM_DATA_OVERRIDE="$on/data" \
-    FM_CONFIG_OVERRIDE="$on/config" "$SESSION_START" 2>&1)
+    FM_CONFIG_OVERRIDE="$on/config" fm_session_start_with_digest "$SESSION_START" 2>&1)
   assert_contains "$out" "Public commitments" \
     "an unresolved commitment must be surfaced at startup"
   assert_contains "$out" "unresolved pf-start state=pending-work platform=discord" \

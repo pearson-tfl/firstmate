@@ -1,3 +1,18 @@
+SESSION START - @HOME@
+Full digest: @HOME@/state/.session-start-digest.read-only (each line below names the digest line, Lnn, where its section starts)
+This shell's working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.
+lock (L7): error: main is held by other-main; read-only
+READ-ONLY SESSION: fleet lock ownership was not verified, so every mutating step was skipped; do not spawn, steer, merge, drain, or otherwise mutate fleet state from this session.
+fm-role: user (default)
+bootstrap (L25): 1 diagnostic line(s)
+wake queue (L29): skipped (read-only) - 0 record(s) remain queued; guard alarms printed there
+supervision (L40): the operating block for harness claude
+read-once contract (L95)
+backlog (L130): in flight: compact-startup; held: 1 (bin/fm-tasks-axi.sh list --state held); blocked queued: 1; ready queued: 2
+lanes (L163): lane=NO-WINDOW
+network checks: skipped (read-only session)
+context (L188): @HOME@/data/{projects.md=ABSENT,secondmates.md=ABSENT,captain.md,captain-shared.md=ABSENT,learnings.md=ABSENT}
+next step (L212)
 
 ================================================================================
 SESSION START - @HOME@

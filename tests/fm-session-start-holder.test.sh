@@ -63,7 +63,7 @@ SH
 start_as() {  # <name> <root> <home> <fakebin> [session-start args...]
   local name=$1 root=$2 home=$3 fakebin=$4
   shift 4
-  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
+  fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
     -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
     FM_LOCK_HOLDER="$name" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
     PATH="$fakebin:$BASE_PATH" "$SESSION_START" "$@"
@@ -73,7 +73,7 @@ start_as() {  # <name> <root> <home> <fakebin> [session-start args...]
 start_as_pi() {  # <name> <root> <home> <fakebin> [session-start args...]
   local name=$1 root=$2 home=$3 fakebin=$4
   shift 4
-  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u GROK_AGENT -u FM_SUPERVISION_MODEL \
+  fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u GROK_AGENT -u FM_SUPERVISION_MODEL \
     PI_CODING_AGENT=true FM_PI_HARNESS=pi FM_LOCK_HOLDER="$name" FM_HOME="$home" \
     FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" "$SESSION_START" "$@"
 }
@@ -82,7 +82,7 @@ start_as_pi() {  # <name> <root> <home> <fakebin> [session-start args...]
 in_claude() {  # <root> <home> <fakebin> <command> [env assignments...]
   local root=$1 home=$2 fakebin=$3 command=$4
   shift 4
-  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u FM_LOCK_HOLDER -u PI_CODING_AGENT \
+  fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u FM_LOCK_HOLDER -u PI_CODING_AGENT \
     -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
     FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
     SESSION_START="$SESSION_START" LOCK_SH="$LOCK_SH" ROOT="$ROOT" "$@" \
@@ -139,7 +139,7 @@ test_startup_sweep_and_bootstrap_are_authorised_under_a_named_holder() {
 }
 
 run_hook_as() {  # <name> <root> <home> <fakebin> <source>
-  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
+  fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
     -u FM_PI_HARNESS -u GROK_AGENT FM_LOCK_HOLDER="$1" FM_HOME="$3" FM_ROOT_OVERRIDE="$2" \
     PATH="$4:$BASE_PATH" "$ROOT/bin/fm-sessionstart-run.sh" --source "$5" </dev/null
 }

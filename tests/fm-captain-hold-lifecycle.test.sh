@@ -4829,7 +4829,7 @@ SH
     esac
     start=$(PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$home" \
       FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-      FM_BOOTSTRAP_NETWORK=skip "$ROOT/bin/fm-session-start.sh" 2>&1 || true)
+      FM_BOOTSTRAP_NETWORK=skip fm_session_start_with_digest "$ROOT/bin/fm-session-start.sh" 2>&1 || true)
     assert_contains "$start" 'Investigate literal %28' "startup $mode changed the title"
     if [ "$mode" = tool ]; then
       assert_contains "$start" 'hold reasons omitted' "startup $mode failed to disclose omitted hold reasons"

@@ -581,12 +581,12 @@ SH
 run_session_start() {
   local home=$1 root=$2 path=$3 pi_harness=${4:-}
   if [ -n "$pi_harness" ]; then
-    env -u CLAUDECODE -u GROK_AGENT PI_CODING_AGENT=true FM_PI_HARNESS="$pi_harness" \
+    fm_session_start_with_digest env -u CLAUDECODE -u GROK_AGENT PI_CODING_AGENT=true FM_PI_HARNESS="$pi_harness" \
       FM_LOCK_HOLDER="${FM_LOCK_HOLDER:-pocock}" \
       FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$path" \
       "$SESSION_START"
   else
-    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
       FM_LOCK_HOLDER="${FM_LOCK_HOLDER:-pocock}" \
       FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$path" \
       "$SESSION_START"
@@ -596,7 +596,7 @@ run_session_start() {
 run_pi_session_start() {  # <home> <root> <path> [fm-session-start args...]
   local home=$1 root=$2 path=$3
   shift 3
-  env -u CLAUDECODE -u GROK_AGENT PI_CODING_AGENT=true FM_PI_HARNESS=pi \
+  fm_session_start_with_digest env -u CLAUDECODE -u GROK_AGENT PI_CODING_AGENT=true FM_PI_HARNESS=pi \
     FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" \
     FM_LOCK_HOLDER="${FM_LOCK_HOLDER:-pocock}" \
     FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$path" \
@@ -606,7 +606,7 @@ run_pi_session_start() {  # <home> <root> <path> [fm-session-start args...]
 run_named_harness_session_start() {  # <harness> <home> <root> <path> [fm-session-start args...]
   local harness=$1 home=$2 root=$3 path=$4
   shift 4
-  env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+  fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     FM_FAKE_HARNESS="$harness" FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" \
     FM_LOCK_HOLDER="${FM_LOCK_HOLDER:-pocock}" \
     FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$path" \
@@ -2665,33 +2665,54 @@ EOF
   pass "captain's board: only items proven open on the board or Master board leave the held listing; a failed page read keeps its item, an unreadable board keeps all, a slow one still finishes"
 }
 
-test_reemit_cue_survives_the_hook_output_preview() {
-  local rec root home fakebin reemit normal head2k cd_rule
-  rec=$(new_world reemit-cue)
+test_summary_fits_the_hook_output_preview() {
+  local rec root home fakebin reemit normal readonly_out digest cd_rule before
+  rec=$(new_world summary-preview)
   IFS='|' read -r root home fakebin <<FIXTURE
 $rec
 FIXTURE
   make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
   make_fake_ps_claude "$fakebin"
   mkdir -p "$home/data"
+  printf '# Backlog\n' > "$home/data/backlog.md"
   awk 'BEGIN { for (i = 0; i < 400; i++) printf "preference line %04d padding padding padding\n", i }' > "$home/data/captain.md"
+  digest="$home/state/.session-start-digest"
 
-  normal=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_not_contains "$normal" "RE-EMIT CUE" "a normal start printed the re-emit cue"
+  # Raw stdout, not the test helper: the hook output is exactly what a harness previews.
+  normal=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=pocock env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START")
+  [ "$(printf '%s\n' "$normal" | wc -c)" -le 2000 ] || fail "a normal start's stdout exceeds the 2000-byte hook preview: $(printf '%s\n' "$normal" | wc -c) bytes"
+  assert_contains "$normal" "Full digest: $digest" "a normal start does not name its digest file"
+  assert_contains "$normal" "held: 1 (bin/fm-tasks-axi.sh list --state held)" "held rows are not one count line plus the listing command"
+  assert_contains "$normal" "in flight: compact-startup" "in-flight ids left the summary"
+  assert_contains "$normal" "captain.md" "the summary does not point at data/captain.md"
+  assert_not_contains "$normal" "preference line 0001" "memory text leaked into the summary"
+  assert_contains "$(cat "$digest")" "preference line 0399" "the digest file lost data/captain.md"
+  assert_contains "$(cat "$digest")" "READ-ONCE CONTRACT" "the digest file lost the read-once contract"
 
   reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
-    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    FM_LOCK_HOLDER=pocock env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     "$SESSION_START" --reemit)
-  [ "${#reemit}" -gt 10000 ] || fail "re-emit fixture did not exceed the hook output limit"
-  head2k=$(printf '%s' "$reemit" | head -c 2000)
-  assert_contains "$head2k" "RE-EMIT CUE" "the re-emit cue is not inside the first 2000 characters"
-  assert_contains "$head2k" "Full output saved to" "the re-emit cue does not point at the saved output"
+  [ "$(printf '%s\n' "$reemit" | wc -c)" -le 2000 ] || fail "a re-emit's stdout exceeds the 2000-byte hook preview"
+  assert_not_contains "$normal$reemit$(cat "$digest")" "RE-EMIT CUE" "the removed re-emit cue still prints"
+  assert_contains "$reemit" "context re-emit" "a re-emit summary does not say it is one"
   # shellcheck disable=SC2016  # backticks are literal text
   cd_rule='never run a top-level `cd`/`pushd`/`popd` here'
   assert_contains "$normal" "$cd_rule" "a normal start does not state the no-top-level-cd rule"
   assert_contains "$reemit" "$cd_rule" "a re-emit does not state the no-top-level-cd rule"
 
-  pass "--reemit puts its read cue in the first 2000 characters and a normal start omits it; both state the no-top-level-cd rule"
+  # A read-only session writes its own digest and never replaces the lock holder's.
+  before=$(cat "$digest")
+  readonly_out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=intruder env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START")
+  assert_contains "$readonly_out" "READ-ONLY SESSION" "a lock refusal is not visible in the summary"
+  assert_contains "$readonly_out" "Full digest: $digest.read-only" "a read-only session does not name its own digest file"
+  assert_equals "$before" "$(cat "$digest")" "a read-only session replaced the lock holder's digest"
+
+  pass "stdout stays inside the 2000-byte preview and points at a full digest file; the re-emit cue is gone; a read-only session keeps its own file"
 }
 
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain() {
@@ -2716,7 +2737,7 @@ EOF
 
   append_wake "$home/state" signal task-r "done: queued after the re-emit too" || fail "seed second wake failed"
   reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
-    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     FM_LOCK_HOLDER=pocock "$SESSION_START" --reemit)
 
   assert_contains "$reemit" "SESSION START (CONTEXT RE-EMIT) - $home" "--reemit did not label itself"
@@ -2935,7 +2956,7 @@ EOF
   git -C "$root" checkout -q -B fm/reemit-tangle
 
   reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
-    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     FM_LOCK_HOLDER=pocock "$SESSION_START" --reemit)
 
   # A re-emit skips the sweeps because it ALREADY ran them, not because it lacks
@@ -2947,7 +2968,7 @@ EOF
 
   printf 'holder:other-main\n' > "$home/state/.lock"
   readonly_out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
-    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     FM_LOCK_HOLDER=test-main "$SESSION_START" --reemit)
 
   assert_contains "$readonly_out" "READ-ONLY SESSION" \
@@ -3258,14 +3279,14 @@ EOF
   mkdir -p "$root/state" "$root/data" "$root/config"
 
   # Home is the checkout, FM_HOME exported, no marker: today's wording, no cause line.
-  out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT FM_FAKE_HARNESS=omp \
+  out=$(fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT FM_FAKE_HARNESS=omp \
     FM_HOME="$root" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" "$SESSION_START")
   assert_contains "$out" "OMP_WATCH_EXTENSION: not loaded - restart omp with this home as its working directory" "omp diagnostic lost today's wording for the checkout home"
   assert_not_contains "$out" "fm <project>" "omp diagnostic named the launcher for the checkout home"
   assert_not_contains "$out" "OMP_WATCH_CAUSE" "omp diagnostic named a cause that no fact establishes"
 
   # FM_HOME unset in the process environment.
-  out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_HOME FM_FAKE_HARNESS=omp \
+  out=$(fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_HOME FM_FAKE_HARNESS=omp \
     FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" "$SESSION_START")
   assert_contains "$out" "OMP_WATCH_EXTENSION: not loaded - restart omp with this home as its working directory" "omp diagnostic lost the checkout wording with FM_HOME unset"
   assert_not_contains "$out" "OMP_WATCH_CAUSE" "omp diagnostic named a cause for the checkout home with FM_HOME unset"
@@ -3273,7 +3294,7 @@ EOF
   # Marker names a pid that is not this session.
   install_omp_extension_fixtures "$root"
   write_omp_loaded_markers "$root" "$root" 424242
-  out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT FM_FAKE_HARNESS=omp \
+  out=$(fm_session_start_with_digest env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT FM_FAKE_HARNESS=omp \
     FM_HOME="$root" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" "$SESSION_START")
   assert_contains "$out" "OMP_WATCH_EXTENSION: not loaded" "stale-pid marker must still report not loaded"
   assert_contains "$out" "OMP_WATCH_CAUSE: the extension marker $root/state/.omp-watch-extension-loaded names pid 424242, which is not this session" "omp diagnostic did not name the foreign marker pid"
@@ -3420,7 +3441,7 @@ test_runtime_bound_truncates_loudly_and_exits_zero
 test_portable_timeout_escalates_term_resistant_process
 test_runtime_bound_leaves_a_healthy_digest_untouched
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
-test_reemit_cue_survives_the_hook_output_preview
+test_summary_fits_the_hook_output_preview
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
 test_read_only_pi_compact_refreshes_against_its_own_session_identity
 test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh

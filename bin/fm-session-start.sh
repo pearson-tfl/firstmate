@@ -202,9 +202,10 @@
 # deliberately sits OUTSIDE that bound,
 # in its own process group under its own aggregate deadline, so a truncated
 # digest neither waits for it nor orphans it unbounded. The
-# child writes the digest straight to this script's stdout, so everything it
-# emitted before the child stopped is already delivered; the parent then prints
-# a loud STARTUP TRUNCATED banner on ANY nonzero child exit - the runtime bound
+# child writes the digest to its file (inline when that file or the summary
+# file cannot be created) and the summary to a parent-owned file, so everything it emitted
+# before it stopped is kept; the parent then prints the summary and a
+# loud STARTUP TRUNCATED banner on ANY nonzero child exit - the runtime bound
 # or an unexpected child death, named with its exit status - naming the stage
 # that did not finish and the sections that were therefore never emitted, and
 # still exits 0. The child
@@ -214,10 +215,18 @@
 # the digest never runs without the same hard bound and process-group cleanup.
 #
 # Usage: fm-session-start.sh [--reemit] [--source <source>]
-#   Prints the full ordered digest to stdout and always exits 0: this is a
-#   reporting command, not a gate. A lock refusal is reported as a loud
-#   banner inline, never a silent failure or a non-zero exit that would make
-#   an agent skip the rest of the digest.
+#   Writes the full ordered digest to state/.session-start-digest (a read-only
+#   session writes state/.session-start-digest.read-only, so it never replaces
+#   the lock holder's) and prints a compact summary to stdout, sized for a
+#   harness's 2,000-character hook preview: identity, lock, role, wake-queue
+#   count, in-flight ids, held count, and one line per section naming the
+#   digest line where that section starts. The bounded child appends the
+#   summary to a parent-owned temporary file that the parent prints when the
+#   child ends, so no detached grandchild holds the hook's output pipe; if that
+#   file or the digest file cannot be written, the full digest prints inline.
+#   Always exits 0: this is a reporting command, not a gate. A lock refusal is
+#   reported as a loud banner, never a silent failure or a non-zero exit that
+#   would make an agent skip the rest of the digest.
 #
 #   --reemit  This process ALREADY took the helm at its own startup and has
 #             only lost its context (a /clear or a compaction). Skip the
@@ -234,9 +243,7 @@
 #             already treats a lock whose line 1 is this session's own
 #             holder:<name> as its own, so the re-emit proceeds, while a lock
 #             another live session or holder took meanwhile still produces
-#             the ordinary read-only path. A re-emit prints a short RE-EMIT CUE
-#             first, so a harness that spills a large output and shows only its
-#             head still tells the model to read the saved full output.
+#             the ordinary read-only path.
 #             Both ordinary startup and --reemit use the same compact fleet
 #             projection and data/secondmates.md path-with-count summary: meta
 #             summaries retain lane identity, location and delivery pointers;
@@ -335,26 +342,34 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
     # is lost, so the child still runs bounded.
     SESSION_START_STAGE_FILE=/dev/null
   fi
+  # Without a summary file the child prints the full digest inline instead.
+  SESSION_START_SUMMARY_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-session-start-summary.XXXXXX" 2>/dev/null) \
+    || SESSION_START_SUMMARY_FILE=
   if [ "$REEMIT" -eq 1 ]; then
     if [ -n "$SESSION_SOURCE" ]; then
       fm_run_timed "$SESSION_START_BUDGET" \
         env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
+        FM_SESSION_START_SUMMARY_FILE="$SESSION_START_SUMMARY_FILE" \
         "$SCRIPT_DIR/fm-session-start.sh" --reemit --source "$SESSION_SOURCE"
     else
       fm_run_timed "$SESSION_START_BUDGET" \
         env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
+        FM_SESSION_START_SUMMARY_FILE="$SESSION_START_SUMMARY_FILE" \
         "$SCRIPT_DIR/fm-session-start.sh" --reemit
     fi
   elif [ -n "$SESSION_SOURCE" ]; then
     fm_run_timed "$SESSION_START_BUDGET" \
       env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
+      FM_SESSION_START_SUMMARY_FILE="$SESSION_START_SUMMARY_FILE" \
       "$SCRIPT_DIR/fm-session-start.sh" --source "$SESSION_SOURCE"
   else
     fm_run_timed "$SESSION_START_BUDGET" \
       env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
+      FM_SESSION_START_SUMMARY_FILE="$SESSION_START_SUMMARY_FILE" \
       "$SCRIPT_DIR/fm-session-start.sh"
   fi
   SESSION_START_RC=$?
+  [ -z "$SESSION_START_SUMMARY_FILE" ] || cat "$SESSION_START_SUMMARY_FILE" 2>/dev/null
   # ANY nonzero child exit is a truncation: the banner contract promises that
   # a stage that cannot print is named. Exit 124 is the bound firing; any
   # other status means the child died or was killed mid-stage, which truncates
@@ -374,8 +389,8 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
     else
       printf '●  STARTUP TRUNCATED - SESSION START DIED UNEXPECTEDLY (exit %s, not its runtime bound)\n' "$SESSION_START_RC"
     fi
-    printf '●  It stopped during the "%s" stage, so everything above is COMPLETE\n' "$SESSION_START_LAST_STAGE"
-    printf '●  only up to that point.\n'
+    printf '●  It stopped during the "%s" stage, so everything above and the digest\n' "$SESSION_START_LAST_STAGE"
+    printf '●  file (%s/.session-start-digest*) are COMPLETE only up to that point.\n' "$STATE"
     printf '●  RECONCILE these stages before acting on anything they would have shown:\n'
     printf '●    %s\n' "${SESSION_START_PENDING% }"
     printf '●  Rerun bin/fm-session-start.sh now to finish taking the helm. If it truncates\n'
@@ -389,6 +404,7 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
     printf '%s\n' "$BAR"
   fi
   rm -f "$SESSION_START_STAGE_FILE" 2>/dev/null || true
+  [ -z "$SESSION_START_SUMMARY_FILE" ] || rm -f "$SESSION_START_SUMMARY_FILE" 2>/dev/null || true
   exit 0
 fi
 
@@ -696,6 +712,13 @@ print_backlog_tasks_axi_compact() {
     err=$ready
   else
     check_captain_board "$path"
+    BACKLOG_SUMMARY=$(
+      printf 'in flight: %s; held: %s (bin/fm-tasks-axi.sh list --state held); blocked queued: %s; ready queued: %s' \
+        "$(printf '%s\n' "$in_flight" | strip_axi_help | axi_row_ids)" \
+        "$(print_deduped_held "$in_flight" "$held" | axi_row_count)" \
+        "$(printf '%s\n' "$blocked" | strip_axi_help | axi_row_count)" \
+        "$(printf '%s\n' "$ready" | awk '/^help\[/ { exit } /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { n++; next } { r = 0 } END { print n + 0 }')"
+    )
     printf 'compact backlog listing (tasks-axi; done rows omitted; hold reasons omitted, use bin/fm-tasks-axi.sh show <id> --full; overlapping in-flight/held rows shown once; held bounded to %s; ready queued bounded to %s; task bodies omitted)\n' \
       "$HELD_LIMIT" "$QUEUED_LIMIT"
     printf '\nin flight:\n'
@@ -713,28 +736,46 @@ print_backlog_tasks_axi_compact() {
     return 0
   fi
   printf 'tasks-axi compact listing failed; falling back to title-line rendering.\n'
+  BACKLOG_SUMMARY='tasks-axi listing FAILED; title-line fallback printed there'
   printf '%s\n' "$err"
   print_backlog_manual_compact "$path" "fallback"
 }
 
+# The ids (first field) of a tasks-axi listing's indented rows, space-separated,
+# or "none"; axi_row_count counts the same rows.
+axi_row_ids() {
+  awk '/^  / { id = $0; sub(/^  /, "", id); sub(/,.*/, "", id); out = out (out ? " " : "") id }
+    END { print (out ? out : "none") }'
+}
+axi_row_count() { awk '/^  / { n++ } END { print n + 0 }'; }
+
+# Sets BACKLOG_SUMMARY, the one backlog line for the stdout summary.
 print_backlog_compact() {
-  local path=$1 label=$2
+  local path=$1 label=$2 listing
   subsection "$label"
+  BACKLOG_SUMMARY=
   if [ -f "$path" ]; then
     if [ -s "$path" ]; then
       if fm_tasks_axi_backend_available "$CONFIG"; then
         print_backlog_tasks_axi_compact "$path"
-      elif fm_backlog_backend_manual "$CONFIG"; then
-        print_backlog_manual_compact "$path" "manual backend"
       else
-        print_backlog_manual_compact "$path" "tasks-axi unavailable or incompatible"
+        if fm_backlog_backend_manual "$CONFIG"; then
+          listing=$(print_backlog_manual_compact "$path" "manual backend")
+        else
+          listing=$(print_backlog_manual_compact "$path" "tasks-axi unavailable or incompatible")
+        fi
+        printf '%s\n' "$listing"
+        BACKLOG_SUMMARY=$(printf '%s\n' "$listing" | grep '^(shown ' | tr '\n' ' ')
       fi
+      [ -n "$BACKLOG_SUMMARY" ] || BACKLOG_SUMMARY='listing printed there'
       print_backlog_pointer
     else
       printf '(present, empty)\n'
+      BACKLOG_SUMMARY='(present, empty)'
     fi
   else
     printf 'ABSENT\n'
+    BACKLOG_SUMMARY=ABSENT
   fi
 }
 
@@ -868,13 +909,50 @@ if [ "$REEMIT" -eq 0 ] && [ "$SESSION_SOURCE" = startup ]; then
   AGENTS_START_HASH=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
 fi
 
+# --- 1. lock -----------------------------------------------------------
+stage lock
+LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
+LOCK_RC=$?
+READ_ONLY=0
+[ "$LOCK_RC" -eq 0 ] || READ_ONLY=1
+
+# The full digest goes to a file and stdout carries only the compact summary, so
+# the hook output fits a harness's inline preview (Claude: about 2,000
+# characters). The child appends summary lines to the parent's summary file,
+# which the parent prints after the child ends; the child never holds the real
+# stdout once the digest file is open, so no detached grandchild can keep the
+# hook's output pipe open. A read-only session writes its own digest file so it
+# never replaces the lock holder's.
+SUMMARY_FILE=${FM_SESSION_START_SUMMARY_FILE:-}
+DIGEST_FILE=$STATE/.session-start-digest
+[ "$READ_ONLY" -eq 0 ] || DIGEST_FILE=$STATE/.session-start-digest.read-only
+if [ -z "$SUMMARY_FILE" ]; then
+  DIGEST_FILE=
+elif ! { : > "$DIGEST_FILE" && chmod 600 "$DIGEST_FILE"; } 2>/dev/null || ! exec 1>>"$DIGEST_FILE"; then
+  printf 'SESSION START: could not write the digest file %s, so the full digest follows inline.\n' "$DIGEST_FILE" >> "$SUMMARY_FILE"
+  DIGEST_FILE=
+fi
+# shellcheck disable=SC2059 # callers pass the format string
+say() { [ -z "$SUMMARY_FILE" ] || printf "$@" >> "$SUMMARY_FILE"; }
+# here: the digest line where the next section starts, for a summary pointer.
+here() {
+  local n
+  [ -n "$DIGEST_FILE" ] || { printf 'inline'; return 0; }
+  n=$(wc -l < "$DIGEST_FILE" 2>/dev/null) || n=0
+  printf 'L%d' "$((n + 2))"
+}
 if [ "$REEMIT" -eq 1 ]; then
-  # First in the output on purpose: a harness that spills a large hook output
-  # delivers only a short head inline (Claude: about 2,000 characters), and
-  # CONTEXT prints last, so this cue is the part that must survive the spill.
-  printf 'RE-EMIT CUE: if this output ends with "Output too large ... Full output saved to <path>",\n'
-  printf 'read that whole file now, before acting. Otherwise read data/captain.md, data/captain-shared.md,\n'
-  printf 'and data/learnings.md under %s now if any of them is missing below.\n' "$DATA"
+  say 'SESSION START (context re-emit) - %s\n' "$FM_HOME"
+else
+  say 'SESSION START - %s\n' "$FM_HOME"
+fi
+if [ -n "$DIGEST_FILE" ]; then
+  say 'Full digest: %s (each line below names the digest line, Lnn, where its section starts)\n' "$DIGEST_FILE"
+fi
+# shellcheck disable=SC2016 # Backticks are literal prompt markup.
+say 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
+
+if [ "$REEMIT" -eq 1 ]; then
   section "SESSION START (CONTEXT RE-EMIT) - $FM_HOME"
   printf 'This session already took the helm at its own startup and has only lost its\n'
   printf 'context. Lock ownership is re-verified and the durable records below are\n'
@@ -887,15 +965,11 @@ else
 fi
 # shellcheck disable=SC2016 # Backticks are literal prompt markup.
 printf 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
-# --- 1. lock -----------------------------------------------------------
-stage lock
+say 'lock (%s): %s\n' "$(here)" "$(printf '%s' "$LOCK_OUT" | tr '\n' ' ')"
 subsection "LOCK"
-LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
-LOCK_RC=$?
 printf '%s\n' "$LOCK_OUT"
-READ_ONLY=0
-if [ "$LOCK_RC" -ne 0 ]; then
-  READ_ONLY=1
+if [ "$READ_ONLY" -eq 1 ]; then
+  say 'READ-ONLY SESSION: fleet lock ownership was not verified, so every mutating step was skipped; do not spawn, steer, merge, drain, or otherwise mutate fleet state from this session.\n'
   BAR='●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
     printf '%s\n' "$BAR"
@@ -919,7 +993,12 @@ if [ "$READ_ONLY" -eq 0 ]; then
   REBUILDING_SESSION_PID=$(head -n 1 "$STATE/.lock" 2>/dev/null || true)
   fm_session_lock_identity_valid "$REBUILDING_SESSION_PID" || REBUILDING_SESSION_PID=
 fi
-print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
+# The refresh is an instruction contract, not digest content, so it stays inline.
+if [ -n "$DIGEST_FILE" ]; then
+  print_agents_refresh_if_required "$REBUILDING_SESSION_PID" >> "$SUMMARY_FILE"
+else
+  print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
+fi
 
 # --- 1b. home role -------------------------------------------------------
 # This home's firstmate-repository role: user/operator unless an explicit
@@ -927,8 +1006,10 @@ print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
 # Purely local resolution - no network, no gh call.
 stage role
 subsection "HOME ROLE"
-FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null \
-  || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
+ROLE_OUT=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null) \
+  || ROLE_OUT='fm-role: unknown (bin/fm-role.sh report failed)'
+printf '%s\n' "$ROLE_OUT"
+say '%s\n' "$ROLE_OUT"
 
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
@@ -961,6 +1042,7 @@ fi
 # the deferred stage above is running right now, and running it twice would both
 # re-block this digest and race the worker's sweeps against themselves.
 stage bootstrap
+BOOT_AT=$(here)
 subsection "BOOTSTRAP"
 if [ "$READ_ONLY" -eq 1 ]; then
   BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
@@ -980,8 +1062,10 @@ else
 fi
 if [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
+  say 'bootstrap (%s): %s diagnostic line(s)\n' "$BOOT_AT" "$(printf '%s\n' "$BOOT_OUT" | grep -c .)"
 else
   printf '(silent - all good)\n'
+  say 'bootstrap: silent - all good\n'
 fi
 
 # --- 3. wake-drain ---------------------------------------------------------
@@ -999,13 +1083,19 @@ fi
 # fm-guard.sh directly with non-mutating advisory text, so the same alarms
 # surface without repair commands.
 stage wake-queue
+WAKE_AT=$(here)
 subsection "WAKE QUEUE"
+QLEN=0
+[ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
 if [ "$READ_ONLY" -eq 1 ]; then
-  QLEN=0
-  [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
   printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
   GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
+  if [ -n "$GUARD_OUT" ]; then
+    say 'wake queue (%s): skipped (read-only) - %s record(s) remain queued; guard alarms printed there\n' "$WAKE_AT" "$QLEN"
+  else
+    say 'wake queue: skipped (read-only) - %s record(s) remain queued\n' "$QLEN"
+  fi
 else
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
   # Pi supervision-branch recovery, locked path only: clear leases whose
@@ -1022,15 +1112,29 @@ else
     fi
   fi
   DRAIN_OUT=$("$SCRIPT_DIR/fm-wake-drain.sh" 2>&1)
-  if [ -n "$DRAIN_OUT" ]; then
-    printf '%s\n' "$DRAIN_OUT"
+  if [ -n "$DRAIN_OUT" ] || [ -n "${BRANCH_REPLAY_OUT:-}" ]; then
+    [ -z "$DRAIN_OUT" ] || printf '%s\n' "$DRAIN_OUT"
+    # Name every safety section the drain printed, so none is dropped unseen.
+    WAKE_PARTS=$(printf '%s\n%s\n' "${BRANCH_REPLAY_OUT:-}" "$DRAIN_OUT" | awk '
+      /^OPEN DECISIONS \(/ { p["OPEN DECISIONS"] = 1 }
+      /^UNREAD STATUS \(/ { p["UNREAD STATUS"] = 1 }
+      /^RECORD DIVERGENCE \(/ { p["RECORD DIVERGENCE"] = 1 }
+      /^BRANCH OUTCOMES/ { p["BRANCH OUTCOMES"] = 1 }
+      /^WAKE_ACK_REQUIRED:/ { p["WAKE_ACK_REQUIRED"] = 1 }
+      END { n = split("OPEN DECISIONS,UNREAD STATUS,RECORD DIVERGENCE,BRANCH OUTCOMES,WAKE_ACK_REQUIRED", o, ",")
+        for (i = 1; i <= n; i++) if (o[i] in p) out = out (out ? ", " : "") o[i]
+        print out }')
+    say 'wake queue (%s): %s queued record(s)%s\n' \
+      "$WAKE_AT" "$QLEN" "${WAKE_PARTS:+; includes $WAKE_PARTS}"
   else
     printf '(no queued wakes)\n'
+    say 'wake queue: none queued\n'
   fi
 fi
 
 # --- 4. supervision operating instructions ----------------------------------
 stage supervision-instructions
+SUP_AT=$(here)
 AFK_PRESENT=0
 [ -e "$STATE/.afk" ] && AFK_PRESENT=1
 AFK_MODE=$(fm_afk_mode "$STATE")
@@ -1090,6 +1194,12 @@ fi
   --afk "$AFK_PRESENT" \
   --afk-mode "$AFK_MODE" \
   --x-mode "$X_MODE_PRESENT"
+SUP_NOTE=
+if [ -n "$DIGEST_FILE" ] && grep -q '^\(PI\|OMP\)_WATCH_EXTENSION:' "$DIGEST_FILE" 2>/dev/null; then
+  SUP_NOTE='; a primary extension is NOT loaded - its restart line is there'
+fi
+say 'supervision (%s): the operating block for harness %s%s\n' \
+  "$SUP_AT" "$PRIMARY_HARNESS" "$SUP_NOTE"
 
 # --- 5. read-once contract -------------------------------------------------
 # Ahead of the two digests it governs, not after them: a truncated tail is
@@ -1098,6 +1208,7 @@ fi
 # arrives BEFORE its subject, it also names the one condition that voids it -
 # a stage that never ran, which the truncation banner names by stage.
 stage read-once
+say 'read-once contract (%s)\n' "$(here)"
 section "READ-ONCE CONTRACT"
 cat <<EOF
 This digest compacts fleet records and summarizes data/secondmates.md, while
@@ -1137,11 +1248,15 @@ EOF
 # Before CONTEXT: see this file's ORDERING note. Live fleet identity is what a
 # truncated tail must never take.
 stage fleet-state
+FLEET_AT=$(here)
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
+say 'backlog (%s): %s\n' "$FLEET_AT" "$BACKLOG_SUMMARY"
 
+LANES_AT=$(here)
 subsection "Work under way (state/*.meta)"
 META_FOUND=0
+LANES=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   META_FOUND=1
@@ -1160,14 +1275,18 @@ for meta in "$STATE"/*.meta; do
     # is the probe's own verdict that the endpoint is gone.
     if [ "$endpoint_rc" -eq 0 ]; then
       printf 'endpoint: alive (backend=%s window=%s)\n' "$backend" "$window"
+      LANES="$LANES $id=alive"
     elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
       printf 'endpoint: error (backend=%s window=%s - the endpoint read died or hit its %ss bound; the digest continued past it)\n' \
         "$backend" "$window" "$ENDPOINT_TIMEOUT"
+      LANES="$LANES $id=ERROR"
     else
       printf 'endpoint: dead (backend=%s window=%s)\n' "$backend" "$window"
+      LANES="$LANES $id=DEAD"
     fi
   else
     printf 'endpoint: unknown (no window recorded)\n'
+    LANES="$LANES $id=NO-WINDOW"
   fi
 
   status="$STATE/$id.status"
@@ -1178,19 +1297,25 @@ for meta in "$STATE"/*.meta; do
   fi
 done
 [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+say 'lanes (%s):%s\n' "$LANES_AT" "${LANES:- none}"
 
+ORPHANS_AT=$(here)
 subsection "Orphan status logs (state/*.status without matching .meta)"
 ORPHAN_STATUS_FOUND=0
+ORPHANS=
 for status in "$STATE"/*.status; do
   [ -f "$status" ] || continue
   id=$(basename "$status" .status)
   [ -f "$STATE/$id.meta" ] && continue
   ORPHAN_STATUS_FOUND=1
+  ORPHANS="$ORPHANS $id"
   printf '\n--- %s ---\n' "$id"
   print_status_tail "$status" 0
 done
 [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+[ -z "$ORPHANS" ] || say 'orphan status logs (%s):%s\n' "$ORPHANS_AT" "$ORPHANS"
 
+AFK_AT=$(here)
 subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
 # still marks a running daemon on the harnesses that launch one.
@@ -1222,6 +1347,9 @@ elif [ -e "$STATE/.afk" ]; then
 else
   printf 'absent\n'
 fi
+if [ -n "$DIGEST_FILE" ] && [ "$(tail -n 1 "$DIGEST_FILE")" != absent ]; then
+  say 'afk (%s): %s\n' "$AFK_AT" "$(tail -n 1 "$DIGEST_FILE" | cut -c1-160)"
+fi
 
 # Public commitments made through the myfirstmate relay. A promise to reply in a
 # public thread must survive compaction and restart, so it is surfaced from disk
@@ -1232,6 +1360,7 @@ if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
   PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
   if [ -n "$PUBLIC_FOLLOWUP" ]; then
+    say 'public commitments (%s): %s loop(s) still held\n' "$(here)" "$(printf '%s\n' "$PUBLIC_FOLLOWUP" | grep -c .)"
     subsection "Public commitments"
     printf '%s\n' "$PUBLIC_FOLLOWUP"
     printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
@@ -1250,14 +1379,21 @@ fi
 # is a NON-BLOCKING read either way - whatever the worker has published by now is
 # printed, and whatever it has not is named as not yet confirmed.
 stage network-checks
+NET_AT=$(here)
 section "NETWORK CHECKS"
 if [ "$READ_ONLY" -eq 1 ]; then
+  say 'network checks: skipped (read-only session)\n'
+
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
   printf 'They need the fleet lock, and this session must not spawn, steer, or merge, so it\n'
   printf 'has no action they would gate. The session holding the lock runs them.\n'
 else
-  "$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ 2>&1 || true
+  NET_OUT=$("$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ 2>&1) || true
+  printf '%s\n' "$NET_OUT"
+  NET_ACTION=$(printf '%s\n' "$NET_OUT" | grep -c '^NETWORK_CHECKS:')
+  say 'network checks (%s): %s%s\n' "$NET_AT" "$(printf '%s\n' "$NET_OUT" | head -n 1 | cut -c1-120)" \
+    "$([ "$NET_ACTION" -eq 0 ] || printf '; %s actionable NETWORK_CHECKS line(s)' "$NET_ACTION")"
 fi
 
 # --- 8. context digest -----------------------------------------------------
@@ -1266,15 +1402,28 @@ fi
 # with one targeted read, so it is the cheapest thing for a truncated tail to
 # take (see this file's ORDERING note).
 stage context
+CONTEXT_AT=$(here)
 section "CONTEXT"
 print_file_or_absent "$DATA/projects.md" "data/projects.md"
 print_secondmates_summary "$DATA/secondmates.md" "data/secondmates.md"
 print_file_or_absent "$DATA/captain.md" "data/captain.md"
 print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
 print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
+CONTEXT_LIST=
+for f in projects secondmates captain captain-shared learnings; do
+  if [ ! -f "$DATA/$f.md" ]; then
+    CONTEXT_LIST="$CONTEXT_LIST $f.md=ABSENT"
+  elif [ ! -s "$DATA/$f.md" ]; then
+    CONTEXT_LIST="$CONTEXT_LIST $f.md=empty"
+  else
+    CONTEXT_LIST="$CONTEXT_LIST $f.md"
+  fi
+done
+say 'context (%s): %s/{%s}\n' "$CONTEXT_AT" "$DATA" "$(printf '%s' "${CONTEXT_LIST# }" | tr ' ' ',')"
 
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
+say 'next step (%s)\n' "$(here)"
 section "NEXT STEP"
 if [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'
