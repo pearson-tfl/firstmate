@@ -8,11 +8,11 @@ bootstrap (L25): 1 diagnostic line(s)
 wake queue (L29): skipped (read-only) - 0 record(s) remain queued; guard alarms printed there
 supervision (L40): the operating block for harness claude
 read-once contract (L95)
-backlog (L130): in flight: compact-startup; held: 1 (bin/fm-tasks-axi.sh list --state held); blocked queued: 1; ready queued: 2
-lanes (L163): lane=NO-WINDOW
+backlog (L128): in flight: compact-startup; held: 1 (bin/fm-tasks-axi.sh list --state held); blocked queued: 1; ready queued: 2
+lanes (L161): lane=NO-WINDOW
 network checks: skipped (read-only session)
-context (L188): @HOME@/data/{projects.md=ABSENT,secondmates.md=ABSENT,captain.md,captain-shared.md=ABSENT,learnings.md=ABSENT}
-next step (L212)
+context (L186): @HOME@/data/{projects.md=ABSENT,secondmates.md=ABSENT,captain.md,captain-shared.md=ABSENT,learnings.md=ABSENT}
+next step (L210)
 
 ================================================================================
 SESSION START - @HOME@
@@ -110,8 +110,7 @@ The Stop hook runs the supervision host in the arm's place, and everything above
 ================================================================================
 READ-ONCE CONTRACT
 ================================================================================
-This digest compacts fleet records and summarizes data/secondmates.md, while
-keeping safety and memory inputs in full:
+Fleet records are compacted here:
   - each lane has a one-line meta summary (identity, endpoint, location and delivery pointers);
     read @HOME@/state/<id>.meta for its full metadata, or bin/fm-crew-state.sh <id> for current state;
   - declared paused/held lanes show only their latest status event, with a full log path;
@@ -121,10 +120,8 @@ keeping safety and memory inputs in full:
   - data/secondmates.md is listed as its path and entry count rather than full text;
     read @HOME@/data/secondmates.md directly when routing or inspecting secondmate routes.
 Wake queue, open decisions, unread status, supervision instructions, data/projects.md,
-data/captain.md, data/captain-shared.md, and data/learnings.md are printed in full.
-Do NOT re-read any of them after reading this digest, and do NOT bulk-read
-data/backlog.md, state/*.meta, or state/*.status: targeted full records above remain
-available when recovery needs omitted details.
+data/captain.md, data/captain-shared.md, and data/learnings.md are printed here in full,
+so a section read here replaces reading its source.
 
 Go to a source directly only when:
   - this digest flagged it ABSENT (then rebuild or create it per AGENTS.md),
@@ -132,15 +129,16 @@ Go to a source directly only when:
   - an individual full status log is needed for older wake-event history, or a
     status line was capped and its tail matters (each task's full log path is
     printed with its tail),
+  - a lane's omitted metadata is needed (@HOME@/state/<id>.meta),
   - a full task body or hold reason is needed (bin/fm-tasks-axi.sh show <id> --full, or data/backlog.md),
   - the backlog listing disclosed omitted held or queued items and this turn needs them,
   - secondmate routing or inspection needs the route table (@HOME@/data/secondmates.md),
   - the NETWORK CHECKS section reported its checks still IN PROGRESS and this
     turn needs their verdict (bin/fm-startup-network.sh report),
-  - or a STARTUP TRUNCATED banner named the stage that would have printed it, in
-    which case that stage's sources were never emitted and must be reconciled,
-  - or a context re-emit opened with a read cue because the
-    harness cut the digest short.
+  - a targeted workflow must inspect a source before writing,
+  - or a STARTUP TRUNCATED banner named the stage that would have printed it: the
+    interrupted stage may be incomplete and later stages were not emitted, so
+    follow the banner's recovery instructions and reconcile those stages.
 
 ================================================================================
 FLEET STATE

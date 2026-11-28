@@ -46,8 +46,8 @@
 #                       (bin/fm-branch-outcome.sh seed-tail).
 #   4. supervision-instructions - the one emitted operating block for the
 #                       detected primary harness.
-#   5. read-once contract - the do-not-re-read contract covering every source
-#                       represented by the two digests below.
+#   5. read-once contract - which sources each digest section replaces, and
+#                       when to go to a source directly.
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing
 #                       (tasks-axi omits hold reasons, deduplicates overlapping
 #                       in-flight/held rows, and bounds held and ready queued
@@ -101,11 +101,10 @@
 # PROGRESS" and names exactly which checks are not yet confirmed, instead of
 # waiting for them. It never reports an unconfirmed check as passed.
 #
-# ORDERING, and why FLEET STATE now runs before CONTEXT: this digest is
-# delivered through a harness that truncates an oversized payload from the TAIL,
-# and it has really been truncated in practice - a 70KB digest arrived as lines
-# 1-435 of 578, cutting off eight lines before the live-task inventory. What a
-# truncated tail drops must therefore be the CHEAPEST thing to lose. Curated
+# ORDERING, and why FLEET STATE now runs before CONTEXT: a digest cut short by
+# the runtime bound, or by a harness preview when it prints inline because the
+# digest file or the parent-owned summary file is unavailable, loses its TAIL,
+# so what a truncated tail drops must be the CHEAPEST thing to lose. Curated
 # memory is stable session to session, is already governed by a captain-set
 # budget (config/startup-memory-budget), and is recoverable with one targeted
 # read; live fleet identity - which tasks exist, their windows, worktrees,
@@ -1225,8 +1224,7 @@ stage read-once
 summary_line 'read-once contract (%s)\n' "$(digest_line_ref)"
 section "READ-ONCE CONTRACT"
 cat <<EOF
-This digest compacts fleet records and summarizes data/secondmates.md, while
-keeping safety and memory inputs in full:
+Fleet records are compacted here:
   - each lane has a one-line meta summary (identity, endpoint, location and delivery pointers);
     read $STATE/<id>.meta for its full metadata, or bin/fm-crew-state.sh <id> for current state;
   - declared paused/held lanes show only their latest status event, with a full log path;
@@ -1236,10 +1234,8 @@ keeping safety and memory inputs in full:
   - data/secondmates.md is listed as its path and entry count rather than full text;
     read $DATA/secondmates.md directly when routing or inspecting secondmate routes.
 Wake queue, open decisions, unread status, supervision instructions, data/projects.md,
-data/captain.md, data/captain-shared.md, and data/learnings.md are printed in full.
-Do NOT re-read any of them after reading this digest, and do NOT bulk-read
-data/backlog.md, state/*.meta, or state/*.status: targeted full records above remain
-available when recovery needs omitted details.
+data/captain.md, data/captain-shared.md, and data/learnings.md are printed here in full,
+so a section read here replaces reading its source.
 
 Go to a source directly only when:
   - this digest flagged it ABSENT (then rebuild or create it per AGENTS.md),
@@ -1247,15 +1243,16 @@ Go to a source directly only when:
   - an individual full status log is needed for older wake-event history, or a
     status line was capped and its tail matters (each task's full log path is
     printed with its tail),
+  - a lane's omitted metadata is needed ($STATE/<id>.meta),
   - a full task body or hold reason is needed (bin/fm-tasks-axi.sh show <id> --full, or data/backlog.md),
   - the backlog listing disclosed omitted held or queued items and this turn needs them,
   - secondmate routing or inspection needs the route table ($DATA/secondmates.md),
   - the NETWORK CHECKS section reported its checks still IN PROGRESS and this
     turn needs their verdict (bin/fm-startup-network.sh report),
-  - or a STARTUP TRUNCATED banner named the stage that would have printed it, in
-    which case that stage's sources were never emitted and must be reconciled,
-  - or a context re-emit opened with a read cue because the
-    harness cut the digest short.
+  - a targeted workflow must inspect a source before writing,
+  - or a STARTUP TRUNCATED banner named the stage that would have printed it: the
+    interrupted stage may be incomplete and later stages were not emitted, so
+    follow the banner's recovery instructions and reconcile those stages.
 EOF
 
 # --- 6. fleet-state digest ---------------------------------------------

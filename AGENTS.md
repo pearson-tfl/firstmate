@@ -78,9 +78,13 @@ Treat `data/captain.md` as the domain-local record of captain preferences, optio
 - Do not reimplement it by separately running its lock, bootstrap, initial wake-drain, or deferred-network components.
 - Run-tier harness surfaces run this command for you at session open while the rest only nudge it, so confirm the digest is present in this session and run it yourself when it is not; `docs/sessionstart-nudge.md` owns adapter tiers, source routing, and compatibility.
 
-Read the complete digest once and trust it as this turn's startup and recovery input.
-If the harness shows only a preview and persists the full output to a file, read that file before acting.
-Do not separately re-read the context files it printed in full or bulk-read the backlog, metadata, or status logs unless a source was reported absent or corrupt, omitted details or older history are specifically needed, routing needs `data/secondmates.md` (listed by path and count), or a targeted workflow must inspect before writing.
+Normally the command prints a short summary naming the full digest file; the digest is this turn's startup and recovery input, and the summary is its index.
+If the digest prints inline instead, read all of it, using the harness's saved full output when only a preview shows.
+Before any other action, read the wake-queue section whenever the summary's wake-queue line gives a line number, then the CONTEXT copies of `data/captain.md`, `data/captain-shared.md`, and `data/learnings.md`.
+Then read the supervision and NEXT STEP sections, the AFK section when the summary lists it, and NETWORK CHECKS when its line shows checks unfinished or actionable.
+Read any other section the summary marks ABSENT, READ-ONLY, DEAD, NO-WINDOW, ERROR, or FAILED, or that this turn's work needs.
+On a STARTUP TRUNCATED banner, follow its recovery instructions before acting on anything its listed stages would have shown.
+Reach the backlog, metadata, status logs, and `data/secondmates.md` through the targeted record or command a section names.
 An `ABSENT` captain, shared-captain, secondmate, or learnings file means the firstmate repo's built-in defaults, no shared captain preferences, no registered secondmates, or no captured learnings; rebuild an absent or stale project registry from the clones before dispatch.
 
 A session that is not main's named holder (`FM_LOCK_HOLDER`, normally claude) stays read-only: if the session lock cannot be acquired and verified, report its exact diagnostic and remain read-only; another active session is only one possible cause.
