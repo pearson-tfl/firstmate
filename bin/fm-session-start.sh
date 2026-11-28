@@ -714,7 +714,7 @@ print_backlog_tasks_axi_compact() {
     check_captain_board "$path"
     BACKLOG_SUMMARY=$(
       printf 'in flight: %s; held: %s (bin/fm-tasks-axi.sh list --state held); blocked queued: %s; ready queued: %s' \
-        "$(printf '%s\n' "$in_flight" | strip_axi_help | axi_row_ids)" \
+        "$(printf '%s\n' "$in_flight" | strip_axi_help | axi_row_ids | cap_words 30)" \
         "$(print_deduped_held "$in_flight" "$held" | axi_row_count)" \
         "$(printf '%s\n' "$blocked" | strip_axi_help | axi_row_count)" \
         "$(printf '%s\n' "$ready" | awk '/^help\[/ { exit } /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { n++; next } { r = 0 } END { print n + 0 }')"
@@ -749,6 +749,15 @@ axi_row_ids() {
 }
 axi_row_count() { awk '/^  / { n++ } END { print n + 0 }'; }
 
+# cap_words <max>: at most <max> space-separated words of stdin and at most 200
+# characters, then "+N more", so no summary list can push the summary past the
+# hook preview.
+cap_words() {
+  awk -v max="$1" '{ for (i = 1; i <= NF; i++) { n++
+      if (n <= max && length(out) + length($i) < 200) { out = out (out ? " " : "") $i; kept++ } } }
+    END { if (n > kept) out = out " +" (n - kept) " more"; print out }'
+}
+
 # Sets BACKLOG_SUMMARY, the one backlog line for the stdout summary.
 print_backlog_compact() {
   local path=$1 label=$2 listing
@@ -765,7 +774,12 @@ print_backlog_compact() {
           listing=$(print_backlog_manual_compact "$path" "tasks-axi unavailable or incompatible")
         fi
         printf '%s\n' "$listing"
-        BACKLOG_SUMMARY=$(printf '%s\n' "$listing" | grep '^(shown ' | tr '\n' ' ')
+        BACKLOG_SUMMARY=$(printf 'in flight: %s; %s' \
+          "$(printf '%s\n' "$listing" | awk '
+            /^##[[:space:]]+/ { f = ($0 ~ /^##[[:space:]]+In flight[[:space:]]*$/); next }
+            f && /^[-*][[:space:]]+/ { l = $0; sub(/^[-*][[:space:]]+(\[.\][[:space:]]+)?/, "", l); sub(/[[:space:]].*/, "", l); out = out (out ? " " : "") l }
+            END { print (out ? out : "none") }' | cap_words 30)" \
+          "$(printf '%s\n' "$listing" | grep '^(shown ' | tr '\n' ' ')")
       fi
       [ -n "$BACKLOG_SUMMARY" ] || BACKLOG_SUMMARY='listing printed there'
       print_backlog_pointer
@@ -933,24 +947,24 @@ elif ! { : > "$DIGEST_FILE" && chmod 600 "$DIGEST_FILE"; } 2>/dev/null || ! exec
   DIGEST_FILE=
 fi
 # shellcheck disable=SC2059 # callers pass the format string
-say() { [ -z "$SUMMARY_FILE" ] || printf "$@" >> "$SUMMARY_FILE"; }
-# here: the digest line where the next section starts, for a summary pointer.
-here() {
+summary_line() { [ -z "$SUMMARY_FILE" ] || printf "$@" >> "$SUMMARY_FILE"; }
+# digest_line_ref: the digest line where the next section starts, for a summary pointer.
+digest_line_ref() {
   local n
   [ -n "$DIGEST_FILE" ] || { printf 'inline'; return 0; }
   n=$(wc -l < "$DIGEST_FILE" 2>/dev/null) || n=0
   printf 'L%d' "$((n + 2))"
 }
 if [ "$REEMIT" -eq 1 ]; then
-  say 'SESSION START (context re-emit) - %s\n' "$FM_HOME"
+  summary_line 'SESSION START (context re-emit) - %s\n' "$FM_HOME"
 else
-  say 'SESSION START - %s\n' "$FM_HOME"
+  summary_line 'SESSION START - %s\n' "$FM_HOME"
 fi
 if [ -n "$DIGEST_FILE" ]; then
-  say 'Full digest: %s (each line below names the digest line, Lnn, where its section starts)\n' "$DIGEST_FILE"
+  summary_line 'Full digest: %s (each line below names the digest line, Lnn, where its section starts)\n' "$DIGEST_FILE"
 fi
 # shellcheck disable=SC2016 # Backticks are literal prompt markup.
-say 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
+summary_line 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
 
 if [ "$REEMIT" -eq 1 ]; then
   section "SESSION START (CONTEXT RE-EMIT) - $FM_HOME"
@@ -965,11 +979,11 @@ else
 fi
 # shellcheck disable=SC2016 # Backticks are literal prompt markup.
 printf 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
-say 'lock (%s): %s\n' "$(here)" "$(printf '%s' "$LOCK_OUT" | tr '\n' ' ')"
+summary_line 'lock (%s): %s\n' "$(digest_line_ref)" "$(printf '%s' "$LOCK_OUT" | tr '\n' ' ' | cut -c1-200)"
 subsection "LOCK"
 printf '%s\n' "$LOCK_OUT"
 if [ "$READ_ONLY" -eq 1 ]; then
-  say 'READ-ONLY SESSION: fleet lock ownership was not verified, so every mutating step was skipped; do not spawn, steer, merge, drain, or otherwise mutate fleet state from this session.\n'
+  summary_line 'READ-ONLY SESSION: fleet lock ownership was not verified, so every mutating step was skipped; do not spawn, steer, merge, drain, or otherwise mutate fleet state from this session.\n'
   BAR='●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
     printf '%s\n' "$BAR"
@@ -1009,7 +1023,7 @@ subsection "HOME ROLE"
 ROLE_OUT=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null) \
   || ROLE_OUT='fm-role: unknown (bin/fm-role.sh report failed)'
 printf '%s\n' "$ROLE_OUT"
-say '%s\n' "$ROLE_OUT"
+summary_line '%s\n' "$ROLE_OUT"
 
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
@@ -1042,7 +1056,7 @@ fi
 # the deferred stage above is running right now, and running it twice would both
 # re-block this digest and race the worker's sweeps against themselves.
 stage bootstrap
-BOOT_AT=$(here)
+BOOT_AT=$(digest_line_ref)
 subsection "BOOTSTRAP"
 if [ "$READ_ONLY" -eq 1 ]; then
   BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
@@ -1062,10 +1076,10 @@ else
 fi
 if [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
-  say 'bootstrap (%s): %s diagnostic line(s)\n' "$BOOT_AT" "$(printf '%s\n' "$BOOT_OUT" | grep -c .)"
+  summary_line 'bootstrap (%s): %s diagnostic line(s)\n' "$BOOT_AT" "$(printf '%s\n' "$BOOT_OUT" | grep -c .)"
 else
   printf '(silent - all good)\n'
-  say 'bootstrap: silent - all good\n'
+  summary_line 'bootstrap: silent - all good\n'
 fi
 
 # --- 3. wake-drain ---------------------------------------------------------
@@ -1083,7 +1097,7 @@ fi
 # fm-guard.sh directly with non-mutating advisory text, so the same alarms
 # surface without repair commands.
 stage wake-queue
-WAKE_AT=$(here)
+WAKE_AT=$(digest_line_ref)
 subsection "WAKE QUEUE"
 QLEN=0
 [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
@@ -1092,9 +1106,9 @@ if [ "$READ_ONLY" -eq 1 ]; then
   GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
   if [ -n "$GUARD_OUT" ]; then
-    say 'wake queue (%s): skipped (read-only) - %s record(s) remain queued; guard alarms printed there\n' "$WAKE_AT" "$QLEN"
+    summary_line 'wake queue (%s): skipped (read-only) - %s record(s) remain queued; guard alarms printed there\n' "$WAKE_AT" "$QLEN"
   else
-    say 'wake queue: skipped (read-only) - %s record(s) remain queued\n' "$QLEN"
+    summary_line 'wake queue: skipped (read-only) - %s record(s) remain queued\n' "$QLEN"
   fi
 else
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
@@ -1124,17 +1138,17 @@ else
       END { n = split("OPEN DECISIONS,UNREAD STATUS,RECORD DIVERGENCE,BRANCH OUTCOMES,WAKE_ACK_REQUIRED", o, ",")
         for (i = 1; i <= n; i++) if (o[i] in p) out = out (out ? ", " : "") o[i]
         print out }')
-    say 'wake queue (%s): %s queued record(s)%s\n' \
+    summary_line 'wake queue (%s): %s queued record(s)%s\n' \
       "$WAKE_AT" "$QLEN" "${WAKE_PARTS:+; includes $WAKE_PARTS}"
   else
     printf '(no queued wakes)\n'
-    say 'wake queue: none queued\n'
+    summary_line 'wake queue: none queued\n'
   fi
 fi
 
 # --- 4. supervision operating instructions ----------------------------------
 stage supervision-instructions
-SUP_AT=$(here)
+SUP_AT=$(digest_line_ref)
 AFK_PRESENT=0
 [ -e "$STATE/.afk" ] && AFK_PRESENT=1
 AFK_MODE=$(fm_afk_mode "$STATE")
@@ -1198,7 +1212,7 @@ SUP_NOTE=
 if [ -n "$DIGEST_FILE" ] && grep -q '^\(PI\|OMP\)_WATCH_EXTENSION:' "$DIGEST_FILE" 2>/dev/null; then
   SUP_NOTE='; a primary extension is NOT loaded - its restart line is there'
 fi
-say 'supervision (%s): the operating block for harness %s%s\n' \
+summary_line 'supervision (%s): the operating block for harness %s%s\n' \
   "$SUP_AT" "$PRIMARY_HARNESS" "$SUP_NOTE"
 
 # --- 5. read-once contract -------------------------------------------------
@@ -1208,7 +1222,7 @@ say 'supervision (%s): the operating block for harness %s%s\n' \
 # arrives BEFORE its subject, it also names the one condition that voids it -
 # a stage that never ran, which the truncation banner names by stage.
 stage read-once
-say 'read-once contract (%s)\n' "$(here)"
+summary_line 'read-once contract (%s)\n' "$(digest_line_ref)"
 section "READ-ONCE CONTRACT"
 cat <<EOF
 This digest compacts fleet records and summarizes data/secondmates.md, while
@@ -1248,12 +1262,12 @@ EOF
 # Before CONTEXT: see this file's ORDERING note. Live fleet identity is what a
 # truncated tail must never take.
 stage fleet-state
-FLEET_AT=$(here)
+FLEET_AT=$(digest_line_ref)
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
-say 'backlog (%s): %s\n' "$FLEET_AT" "$BACKLOG_SUMMARY"
+summary_line 'backlog (%s): %s\n' "$FLEET_AT" "$BACKLOG_SUMMARY"
 
-LANES_AT=$(here)
+LANES_AT=$(digest_line_ref)
 subsection "Work under way (state/*.meta)"
 META_FOUND=0
 LANES=
@@ -1297,9 +1311,9 @@ for meta in "$STATE"/*.meta; do
   fi
 done
 [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
-say 'lanes (%s):%s\n' "$LANES_AT" "${LANES:- none}"
+summary_line 'lanes (%s): %s\n' "$LANES_AT" "$(printf '%s' "${LANES:-none}" | cap_words 25)"
 
-ORPHANS_AT=$(here)
+ORPHANS_AT=$(digest_line_ref)
 subsection "Orphan status logs (state/*.status without matching .meta)"
 ORPHAN_STATUS_FOUND=0
 ORPHANS=
@@ -1313,9 +1327,9 @@ for status in "$STATE"/*.status; do
   print_status_tail "$status" 0
 done
 [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
-[ -z "$ORPHANS" ] || say 'orphan status logs (%s):%s\n' "$ORPHANS_AT" "$ORPHANS"
+[ -z "$ORPHANS" ] || summary_line 'orphan status logs (%s): %s\n' "$ORPHANS_AT" "$(printf '%s' "$ORPHANS" | cap_words 10)"
 
-AFK_AT=$(here)
+AFK_AT=$(digest_line_ref)
 subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
 # still marks a running daemon on the harnesses that launch one.
@@ -1348,7 +1362,7 @@ else
   printf 'absent\n'
 fi
 if [ -n "$DIGEST_FILE" ] && [ "$(tail -n 1 "$DIGEST_FILE")" != absent ]; then
-  say 'afk (%s): %s\n' "$AFK_AT" "$(tail -n 1 "$DIGEST_FILE" | cut -c1-160)"
+  summary_line 'afk (%s): %s\n' "$AFK_AT" "$(tail -n 1 "$DIGEST_FILE" | cut -c1-160)"
 fi
 
 # Public commitments made through the myfirstmate relay. A promise to reply in a
@@ -1360,7 +1374,7 @@ if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
   PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
   if [ -n "$PUBLIC_FOLLOWUP" ]; then
-    say 'public commitments (%s): %s loop(s) still held\n' "$(here)" "$(printf '%s\n' "$PUBLIC_FOLLOWUP" | grep -c .)"
+    summary_line 'public commitments (%s): %s loop(s) still held\n' "$(digest_line_ref)" "$(printf '%s\n' "$PUBLIC_FOLLOWUP" | grep -c .)"
     subsection "Public commitments"
     printf '%s\n' "$PUBLIC_FOLLOWUP"
     printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
@@ -1379,10 +1393,10 @@ fi
 # is a NON-BLOCKING read either way - whatever the worker has published by now is
 # printed, and whatever it has not is named as not yet confirmed.
 stage network-checks
-NET_AT=$(here)
+NET_AT=$(digest_line_ref)
 section "NETWORK CHECKS"
 if [ "$READ_ONLY" -eq 1 ]; then
-  say 'network checks: skipped (read-only session)\n'
+  summary_line 'network checks: skipped (read-only session)\n'
 
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
@@ -1392,7 +1406,7 @@ else
   NET_OUT=$("$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ 2>&1) || true
   printf '%s\n' "$NET_OUT"
   NET_ACTION=$(printf '%s\n' "$NET_OUT" | grep -c '^NETWORK_CHECKS:')
-  say 'network checks (%s): %s%s\n' "$NET_AT" "$(printf '%s\n' "$NET_OUT" | head -n 1 | cut -c1-120)" \
+  summary_line 'network checks (%s): %s%s\n' "$NET_AT" "$(printf '%s\n' "$NET_OUT" | head -n 1 | cut -c1-120)" \
     "$([ "$NET_ACTION" -eq 0 ] || printf '; %s actionable NETWORK_CHECKS line(s)' "$NET_ACTION")"
 fi
 
@@ -1402,7 +1416,7 @@ fi
 # with one targeted read, so it is the cheapest thing for a truncated tail to
 # take (see this file's ORDERING note).
 stage context
-CONTEXT_AT=$(here)
+CONTEXT_AT=$(digest_line_ref)
 section "CONTEXT"
 print_file_or_absent "$DATA/projects.md" "data/projects.md"
 print_secondmates_summary "$DATA/secondmates.md" "data/secondmates.md"
@@ -1419,11 +1433,11 @@ for f in projects secondmates captain captain-shared learnings; do
     CONTEXT_LIST="$CONTEXT_LIST $f.md"
   fi
 done
-say 'context (%s): %s/{%s}\n' "$CONTEXT_AT" "$DATA" "$(printf '%s' "${CONTEXT_LIST# }" | tr ' ' ',')"
+summary_line 'context (%s): %s/{%s}\n' "$CONTEXT_AT" "$DATA" "$(printf '%s' "${CONTEXT_LIST# }" | tr ' ' ',')"
 
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
-say 'next step (%s)\n' "$(here)"
+summary_line 'next step (%s)\n' "$(digest_line_ref)"
 section "NEXT STEP"
 if [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'

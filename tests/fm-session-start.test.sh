@@ -2237,6 +2237,8 @@ EOF
   assert_contains "$out" "## In flight" "manual compact rendering omitted the in-flight section heading"
   assert_contains "$out" "- [ ] compact-startup - Compact startup digest" \
     "manual compact rendering omitted the in-flight title line"
+  assert_contains "$out" "backlog (L" "manual compact rendering lost its summary line"
+  assert_contains "$out" "in flight: compact-startup;" "manual compact rendering dropped the in-flight ids from the summary"
   assert_contains "$out" "(hold: captain choice pending) (hold-kind: captain)" \
     "manual compact rendering omitted hold metadata"
   assert_contains "$out" "blocked-by: compact-startup - waits for implementation" \
@@ -2678,6 +2680,11 @@ FIXTURE
   printf '# Backlog\n' > "$home/data/backlog.md"
   awk 'BEGIN { for (i = 0; i < 400; i++) printf "preference line %04d padding padding padding\n", i }' > "$home/data/captain.md"
   digest="$home/state/.session-start-digest"
+  # A large fleet: every lane and orphan list must stay bounded in the summary.
+  for i in $(seq 1 60); do
+    printf 'kind=ship\nwindow=\n' > "$home/state/lane-with-a-long-identifier-$i.meta"
+    printf 'working: x\n' > "$home/state/orphan-with-a-long-identifier-$i.status"
+  done
 
   # Raw stdout, not the test helper: the hook output is exactly what a harness previews.
   normal=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
@@ -2687,6 +2694,8 @@ FIXTURE
   assert_contains "$normal" "Full digest: $digest" "a normal start does not name its digest file"
   assert_contains "$normal" "held: 1 (bin/fm-tasks-axi.sh list --state held)" "held rows are not one count line plus the listing command"
   assert_contains "$normal" "in flight: compact-startup" "in-flight ids left the summary"
+  assert_contains "$(printf '%s\n' "$normal" | grep '^lanes ')" " more" "a 60-lane fleet's lane list was not bounded"
+  assert_contains "$(printf '%s\n' "$normal" | grep '^orphan status logs ')" " more" "a 60-orphan list was not bounded"
   assert_contains "$normal" "captain.md" "the summary does not point at data/captain.md"
   assert_not_contains "$normal" "preference line 0001" "memory text leaked into the summary"
   assert_contains "$(cat "$digest")" "preference line 0399" "the digest file lost data/captain.md"
