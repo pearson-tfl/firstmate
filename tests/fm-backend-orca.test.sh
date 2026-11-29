@@ -1220,6 +1220,48 @@ test_busy_and_agent_state_read_orca_agent_listing() {
   pass "fm_backend_busy_state/agent_state: Orca's listing for the terminal's own pane decides busy, waiting, idle, and presence"
 }
 
+# A running terminal Orca lists no agent on (an orphaned pane) is alive only
+# when a harness process under an Orca terminal host on this machine works in
+# the terminal's folder; a shell there, or a harness outside Orca, is not proof.
+test_agent_state_unlisted_orca_agent_reads_local_process() {
+  local case_name out want
+  for case_name in seat-process no-seat-process; do
+    orca_case "unlisted-$case_name"
+    orca_probe_responses 1 none
+    printf '{"ok":true,"result":{"terminal":{"worktreePath":"/orca/wt-a","executionHostId":"local"}}}\n' > "$RESP/4.out"
+    {
+      printf '50\t1\tOrca Agents\t/x/Orca Agents.app/Contents/MacOS/Orca Agents\n'
+      printf '51\t50\tlogin\tlogin -fp me\n'
+      printf '52\t51\tzsh\t-zsh\n'
+      printf '60\t1\tomp\tomp --other-seat\n'
+      [ "$case_name" = no-seat-process ] || printf '53\t52\tomp\tomp --profile sub2\n'
+    } > "$CASE_DIR/ps"
+    printf 'p52\nn/orca/wt-a\np53\nn/orca/wt-a\np60\nn/orca/wt-a\n' > "$CASE_DIR/lsof"
+    cat > "$FB/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o comm= -p "*) awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  "-ww -o args= -p "*) awk -F'\t' -v p="${5}" '$1 == p { print $4; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+    # Like lsof -p, answer only for the requested pids.
+    cat > "$FB/lsof" <<'SH'
+#!/usr/bin/env bash
+awk -v ps=",${*: -1}," '/^p/ { on = index(ps, "," substr($0, 2) ",") } on' "$FM_FAKE_LSOF"
+SH
+    chmod +x "$FB/ps" "$FB/lsof"
+    out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+      bash -c '. "$0/bin/fm-backend.sh"; fm_backend_agent_state orca term-a' "$ROOT" )
+    want=unverified
+    [ "$case_name" = no-seat-process ] || want=alive
+    assert_equals "$want" "$out" "unlisted Orca agent with $case_name should read $want"
+  done
+  pass "fm_backend_agent_state: an Orca terminal with no listed agent is alive only from a harness process in its folder under Orca"
+}
+
 # An Orca terminal that has exited is no longer a live endpoint.
 test_target_exists_rejects_exited_orca_terminal() {
   local status
@@ -1986,4 +2028,5 @@ test_ship_teardown_stops_when_the_orca_close_fails
 test_teardown_refuses_orca_worktree_without_terminal_handle
 test_secondmate_force_teardown_removes_orca_child_via_orca
 test_secondmate_force_teardown_refuses_orca_child_id_path_mismatch
+test_agent_state_unlisted_orca_agent_reads_local_process
 test_secondmate_force_teardown_refuses_partial_orca_child

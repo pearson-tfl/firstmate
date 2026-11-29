@@ -14,6 +14,8 @@
 . "$(dirname -- "${BASH_SOURCE[0]}")/../fm-composer-lib.sh"
 # shellcheck source=bin/fm-credential-source-lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../fm-credential-source-lib.sh"
+# shellcheck source=bin/fm-agent-process-lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../fm-agent-process-lib.sh"
 
 # fm_backend_orca_bin: resolve the Orca CLI. macOS names it `orca`; Linux names
 # it `orca-ide` because GNOME's screen reader owns `orca`. Lookup order:
@@ -487,6 +489,8 @@ fm_backend_orca_terminal_status() {  # <terminal-id>
 # fm_backend_orca_agent_json: the JSON reads behind the agent probe.
 #   terminal-status  read JSON  -> running|exited|stale (fails otherwise)
 #   pane             show JSON  -> "<worktree-id>\t<tab-id>:<leaf-id>"
+#   local-path       show JSON  -> the terminal's worktree folder, only when it
+#                                  runs on this machine (fails otherwise)
 #   state <pane-key> list JSON  -> the newest terminal agent's state on that
 #                                  pane, or none when Orca lists no agent there
 #   live-terminals  terminal list JSON -> how many live terminals Orca lists
@@ -513,6 +517,13 @@ if (mode === "pane") {
   const ok = (v) => typeof v === "string" && v !== "" && !/[\t\n]/.test(v);
   if (!ok(t.worktreeId) || !ok(t.tabId) || !ok(t.leafId)) process.exit(1);
   process.stdout.write(t.worktreeId + "\t" + t.tabId + ":" + t.leafId);
+  process.exit(0);
+}
+if (mode === "local-path") {
+  const t = r.terminal || {};
+  const p = t.worktreePath;
+  if (t.executionHostId !== "local" || typeof p !== "string" || !p.startsWith("/") || /[\t\n]/.test(p)) process.exit(1);
+  process.stdout.write(p);
   process.exit(0);
 }
 if (mode === "live-terminals") {
@@ -573,19 +584,48 @@ fm_backend_orca_busy_state() {  # <terminal-id> -> busy|idle|blocked|unknown
   esac
 }
 
+# fm_backend_orca_local_agent_in: whether a harness process whose working
+# folder is <dir> runs under an Orca terminal host on this machine.
+# shortcut: the host is matched by its macOS process name `Orca Agents` (Orca
+# 1.4, Nov 2026); elsewhere nothing matches and the seat stays unverified.
+fm_backend_orca_local_agent_in() {  # <dir>
+  local dir=$1 pids pid comm args
+  pids=$(ps -axo pid=,ppid=,comm= 2>/dev/null | awk '
+    { p = $1; pp[p] = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); host[p] = ($0 ~ /(^|\/)Orca Agents$/) }
+    END { for (p in pp) { q = pp[p]; for (n = 0; q > 1 && n < 64; n++) { if (host[q]) { printf "%s%s", sep, p; sep = ","; break } q = pp[q] } } }')
+  [ -n "$pids" ] || return 1
+  for pid in $(lsof -a -d cwd -Fpn -p "$pids" 2>/dev/null \
+    | awk -v d="$dir" '/^p/ { p = substr($0, 2) } /^n/ && substr($0, 2) == d { print p }'); do
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || continue
+    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || continue
+    [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] && return 0
+  done
+  return 1
+}
+
 # fm_backend_orca_agent_state: the recovery-grade contract in bin/fm-backend.sh.
-# alive rests on Orca's listing, which Orca clears when the agent ends, not on
-# a Firstmate process read: the terminal's processes belong to the Orca host.
-# A running terminal with no listed agent - a harness Orca does not hook, one
-# that has not reported yet, or one that ended and left its shell - is beyond
-# that listing, so it stays unverified, as every Orca terminal read before it,
-# and dead is never claimed. Firstmate's Orca launch ends the terminal with the
-# agent (route A), which makes an ended agent read missing.
+# alive rests on Orca's listing, which Orca clears when the agent ends. A
+# running terminal with no listed agent - a harness Orca does not hook, one
+# that has not reported yet, one whose pane Orca orphaned, or one that ended and
+# left its shell - is alive only when the terminal runs on this machine and a
+# harness process under an Orca terminal host works in the terminal's folder
+# (fm_backend_orca_local_agent_in); otherwise it stays unverified, and dead is
+# never claimed. Firstmate's Orca launch ends the terminal with the agent
+# (route A), which makes an ended agent read missing.
 fm_backend_orca_agent_state() {  # <terminal-id>
+  local out dir
   case "$(fm_backend_orca_agent_probe "$1")" in
     missing) printf 'missing' ;;
     unreadable) printf 'unreadable' ;;
-    none) printf 'unverified' ;;
+    none)
+      if out=$(fm_backend_orca_cli terminal show --terminal "$1" --json 2>/dev/null) \
+        && dir=$(printf '%s' "$out" | fm_backend_orca_agent_json local-path 2>/dev/null) \
+        && fm_backend_orca_local_agent_in "$dir"; then
+        printf 'alive'
+      else
+        printf 'unverified'
+      fi
+      ;;
     *) printf 'alive' ;;
   esac
 }
