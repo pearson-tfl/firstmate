@@ -4809,6 +4809,7 @@ EOF
             exit 1
           fi
           retire_merged_pr_poll "$id"
+          "$SCRIPT_DIR/fm-landed-cleanup.sh" "$id" || true
           pr_poll_control_release || watcher_fail_exit
           touch "$STATE/.last-check"
           if [ "$FM_MERGE_OUTCOME_ALREADY_RECORDED" = true ]; then

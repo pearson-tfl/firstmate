@@ -155,8 +155,8 @@
 # queued paths are refused while away. Two confused-agent-grade limitations are
 # accepted rather than hidden: queue or base changes after GitHub's preflight can
 # still enqueue, and killing this shell can orphan a forge child after stale-lock
-# recovery. docs/architecture.md owns those away-merge limits, while
-# docs/captain-hold-lifecycle.md owns the separate merge-to-cleanup residual.
+# recovery. docs/architecture.md owns those away-merge limits.
+# bin/fm-landed-cleanup.sh then releases the isolated copy.
 # A failed forge command releases the lock after it returns. A successful one
 # retains the lock until the accepted merge authority is persisted against the
 # still-matching task metadata.
@@ -1849,3 +1849,4 @@ case "$outcome_rc" in
     printf 'actionable: merged %s but could not record the outcome for supervision\n' "$URL" >&2
     ;;
 esac
+"$SCRIPT_DIR/fm-landed-cleanup.sh" "$ID" || true

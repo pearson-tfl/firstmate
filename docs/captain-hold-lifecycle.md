@@ -507,6 +507,7 @@ It then finishes any still-recorded dependency-edge cleanup without rewriting th
 The focused end-to-end regression suite is `tests/fm-captain-hold-lifecycle.test.sh`, using only synthetic identities and decision text.
 It proves the behaviors below.
 The suite does not test the accepted merge-to-cleanup re-hold window or asynchronous queued-forge landing because those events occur after the locally serialized merge command has returned.
+Post-merge copy release is owned by `bin/fm-landed-cleanup.sh`.
 
 ### Cleanup of a captain-held row
 

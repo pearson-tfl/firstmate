@@ -98,7 +98,9 @@
 #          (bin/fm-backlog-transition-lib.sh), so this sweep exists for the
 #          crash window inside those scripts and for drift a home was already
 #          carrying: it finishes the authoritative close or captain-call
-#          retention an interrupted cleanup recorded, and marks In flight any
+#          retention an interrupted cleanup recorded, retries cleanup for copies
+#          whose landing is already recorded (bin/fm-landed-cleanup.sh --sweep),
+#          and marks In flight any
 #          item this home already owns a worker for. The worker-record sweep
 #          never starts a captain-held or closed item, and reconciliation never
 #          reads or writes another home; the fleet snapshot's classifier and
@@ -1365,6 +1367,8 @@ backlog_record_reconcile() {
     fm_lock_release "$meta_lock"
     fm_lock_release "$control_lock"
   done
+
+  "$SCRIPT_DIR/fm-landed-cleanup.sh" --sweep
 
   # A home that owns no records has nothing to pair, so it never pays for a
   # backlog read. A pending close remains authoritative even when replay failed:

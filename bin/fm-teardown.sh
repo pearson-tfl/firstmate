@@ -114,7 +114,12 @@
 # - or a version 1 attempt whose workspace is still present or unreadable - may
 # name a live quarantined space and is retained for that sweep.
 # data/<id>/ is deliberately left in place: a successor spawn reads brief.md
-# from it.
+# from it. After every landed/discard-work refusal has passed, teardown removes
+# git review clones at data/<id>/copy-* when the landed-work test passed, the
+# copy is declared scout scratch, or --force discards this task's work.
+# Removal is confined to directories named copy-* under this task's data dir
+# that hold a .git entry; a symlink at the copy name is skipped rather than
+# followed. The rest of that directory stays.
 # Worktree-slot ownership (teardown-slot-collision): a treehouse pool slot is
 # reused across tasks, so a stale, duplicated, or drifted worktree= record can
 # name a slot a DIFFERENT live task now holds. Cleanup kills every process under
@@ -2813,6 +2818,29 @@ safe_rm_rf() {
   rm -rf -- "$target"
 }
 
+# Implements the header's review-clone removal.
+teardown_remove_review_copies() {
+  local copies_root copy abs_root abs_copy
+  copies_root="$DATA/$ID"
+  [ -d "$copies_root" ] || return 0
+  abs_root=$(cd "$copies_root" && pwd -P) || return 0
+  for copy in "$copies_root"/copy-*; do
+    [ -e "$copy" ] || [ -L "$copy" ] || continue
+    [ ! -L "$copy" ] || continue
+    [ -d "$copy" ] || continue
+    [ -e "$copy/.git" ] || [ -L "$copy/.git" ] || continue
+    abs_copy=$(cd "$copy" && pwd -P) || continue
+    case "$abs_copy" in
+      "$abs_root"/copy-*) ;;
+      *)
+        echo "warning: skipping review copy $copy; it resolves outside $copies_root" >&2
+        continue
+        ;;
+    esac
+    rm -rf -- "$copy" || echo "warning: could not remove review copy $copy; cleanup continues" >&2
+  done
+}
+
 safe_rm_rf_child_worktree() {
   local target=$1 project=$2
   validate_child_worktree_for_removal "$target" "$project" >/dev/null || return 1
@@ -3829,8 +3857,7 @@ else
   fi
 fi
 
-# Every landed/discard-work refusal above has now passed (or --force skipped
-# them). Fix 1 and Fix 2 (see script header) run here, unconditionally on
+# Fix 1 and Fix 2 (see script header) run here, unconditionally on
 # --force, and before ANY destructive step below - a still-parked run or a
 # leaked process can own live work in this exact worktree. Not for
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
@@ -3846,6 +3873,11 @@ if [ "$KIND" = ship ] && teardown_owns_worktree && [ -e "$CONFIG/pipeline-spend"
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-pipeline-spend.sh" record "$ID" >/dev/null \
     || echo "warning: could not record $ID's no-mistakes pipeline spend; cleanup continues" >&2
+fi
+
+# Review clones: see the script header.
+if [ "$TEARDOWN_WORK_LANDED" = 1 ] || [ "$FORCE" = "--force" ] || [ "$KIND" = scout ]; then
+  teardown_remove_review_copies
 fi
 
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
