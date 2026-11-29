@@ -1024,24 +1024,29 @@ case "$2" in
   v1/data_sources/abc123/query)
     case "$*" in
       *'"start_cursor":"p2"'*)
-        printf '{"results":[{"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"%s"}],"next_cursor":null}' \
-          "${FM_TEST_CC_EDITED:-2026-11-25T21:00:00.000Z}" ;;
+        extra=
+        [ -z "${FM_TEST_EXTRA_CARD:-}" ] || extra=',{"id":"dd","url":"https://www.notion.so/dd","last_edited_time":"2026-11-25T08:00:00.000Z"}'
+        printf '{"results":[{"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"%s"}%s],"next_cursor":null}' \
+          "${FM_TEST_CC_EDITED:-2026-11-25T21:00:00.000Z}" "$extra" ;;
       *) printf '%s' '{"next_cursor":"p2","results":[
         {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"},
         {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"}]}' ;;
     esac ;;
   v1/blocks/*/children)
     n=${2#v1/blocks/}; n=${n%/children}
-    case "$n" in aa) n=1 ;; bb) n=2 ;; *) n=3 ;; esac
+    [ "$n" != dd ] || [ -z "${FM_TEST_BAD_BODY:-}" ] || { printf 'not json'; exit 0; }
+    case "$n" in aa) n=1 ;; bb) n=2 ;; dd) n=4 ;; *) n=3 ;; esac
     printf '{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"PR","href":"https://github.com/o/r/pull/%s"}]}}]}' "$n" ;;
   *) exit 2 ;;
 esac
 SH
   cat > "$WORLD/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >> "${0%/fakebin/gh}/gh.log"
 case "$*" in
+  *pull/1' '*) [ -z "${FM_TEST_GH_FAIL1:-}" ] || exit 1; echo OPEN ;;
   'pr view https://github.com/o/r/pull/2 --json state --jq .state') echo MERGED ;;
-  'pr view https://github.com/o/r/pull/'[13]' --json state --jq .state') echo OPEN ;;
+  'pr view https://github.com/o/r/pull/'[34]' --json state --jq .state') echo OPEN ;;
   *) exit 2 ;;
 esac
 SH
@@ -1070,6 +1075,24 @@ SH
   [ -z "$out" ] || fail "a failed check was retried within half an hour: $out"
   out=$(scan "$MAIN" $((day + 3600))) || fail "approved scan failed"
   assert_contains "$out" 'pull/1 (card' "a failed check is retried after an hour"
+  # An unfinished check reports nothing, then continues with only its unread cards.
+  day=$((T0 + 3 * 86400 + 3600))
+  out=$(FM_TEST_GH_FAIL1=1 scan "$MAIN" "$day") || fail "approved scan failed"
+  assert_contains "$out" 'PR https://github.com/o/r/pull/1 unreadable' "an unreadable PR is reported"
+  case "$out" in *'approved but unmerged'*) fail "an unfinished check asked for a card: $out" ;; esac
+  : > "$WORLD/gh.log"
+  out=$(scan "$MAIN" $((day + 3600))) || fail "approved scan failed"
+  assert_contains "$out" 'pull/1 (card' "the continued check reports the PR it could not read before"
+  assert_contains "$out" 'pull/3 (card' "the continued check keeps the PRs it read before"
+  [ "$(cat "$WORLD/gh.log")" = 'pr view https://github.com/o/r/pull/1 --json state --jq .state' ] ||
+    fail "the continued check re-read PRs it already read: $(cat "$WORLD/gh.log")"
+  # An unreadable card body is a failed read, retried an hour later.
+  day=$((T0 + 4 * 86400 + 7200))
+  out=$(FM_TEST_EXTRA_CARD=1 FM_TEST_BAD_BODY=1 scan "$MAIN" "$day") || fail "approved scan failed"
+  assert_contains "$out" 'card https://www.notion.so/dd unreadable' "an unreadable card body is reported"
+  case "$out" in *'approved but unmerged'*) fail "a check with an unreadable card asked for a card: $out" ;; esac
+  out=$(FM_TEST_EXTRA_CARD=1 scan "$MAIN" $((day + 3600))) || fail "approved scan failed"
+  assert_contains "$out" 'pull/4 (card https://www.notion.so/dd)' "the card is read again an hour later"
   pass "approved merge cards whose PR stays open over 12h wake the home once a day"
 }
 test_gone_worker_is_skipped_quietly() {

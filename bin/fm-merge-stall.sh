@@ -70,10 +70,11 @@
 # config/captain-board, once a day, Merge cards on its notion-cards board with
 # Approve ticked over 12h ago (dated by the card's last edit when first seen
 # approved), whose first GitHub PR link still reads OPEN, print one line
-# telling the home to post one Captain's Calls card listing them. A failed
-# read is a diagnostic and the check is retried an hour later; the check stops
-# starting reads after 2 x FM_MERGE_STALL_READ_TIMEOUT, within the extra read
-# allowance bin/fm-watch.sh merge_stall_scan gives a captain's-board home.
+# telling the home to post one Captain's Calls card listing them, once the
+# day's check has read every such card. A failed read is a diagnostic, and the
+# check stops starting reads after 2 x FM_MERGE_STALL_READ_TIMEOUT, within the
+# extra allowance bin/fm-watch.sh merge_stall_scan gives a captain's-board
+# home; an unfinished check continues an hour later from its unread cards.
 # state/.approved-unmerged holds its record (format at its code).
 #
 # Nothing here merges, comments, or changes a PR. A task whose evidence is
@@ -495,10 +496,12 @@ done
 save_ledger "$rounds" "$ROUNDS_LEDGER" || exit 1
 
 # Approved-but-unmerged check, on a home with config/captain-board.
-# state/.approved-unmerged holds "checked<TAB><epoch>" (last complete check),
-# "attempted<TAB><epoch>" (last failed try) and "card<TAB><page><TAB><since>"
-# rows. A card's since is its last edit when first seen approved: that bounds
-# the tick from above, and keeping it means a later edit never restarts the clock.
+# state/.approved-unmerged holds "checked<TAB><epoch>" (last completed check),
+# "cycle<TAB><epoch>" (start of an unfinished check), "attempted<TAB><epoch>"
+# (last unfinished try) and, per approved card,
+# "card<TAB><page><TAB><since><TAB><pr><TAB><read-at><TAB><state>". A card's
+# since is its last edit when first seen approved: that bounds the tick from
+# above, and keeping it means a later edit never restarts the clock.
 APPROVED_LEDGER="$STATE/.approved-unmerged"
 BOARD="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/captain-board"
 APPROVED_QUERY='{"filter":{"and":[{"property":"Kind","select":{"equals":"Merge"}},{"property":"Approve","checkbox":{"equals":true}},{"property":"State","select":{"does_not_equal":"Done"}}]},"page_size":100'
@@ -515,11 +518,12 @@ approved_read() {  # <command...>
   approved_out=$(fm_exec_timed "$READ_TIMEOUT" 1 "$@" </dev/null 2>&1)
 }
 
-# Sets approved to "<pr> (card <card>)" for each open PR of a Merge card
-# approved over 12h ago, joined by ", ", and approved_cards to this read's card
-# rows. Returns 1 when a read failed or the budget ran out.
+# Reads the board and every card approved over 12h ago not yet read in this
+# check (least recently read first), setting approved_cards to the updated
+# card rows and approved to "<pr> (card <url>)" for each open PR, joined by
+# ", ". Returns 1 while any card is left unread, so the check continues later.
 approved_unmerged() {
-  local ds ntn rows cards='' cursor='' page card edited since pr rc=0 r
+  local ds ntn rows cards='' cursor='' page url since pr read_at state rc=0 r=0
   approved='' approved_cards=''
   ds=$(sed -n 's/^notion-cards=//p' "$BOARD" | tail -n 1)
   ntn=$(sed -n 's/^ntn=//p' "$BOARD" | tail -n 1)
@@ -534,45 +538,65 @@ approved_unmerged() {
     cursor=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "next" { print $2 }')
     [ -n "$cursor" ] || break
   done
-  while IFS=$'\t' read -r _ page card edited; do
+  # Current cards joined with their recorded rows: page since pr read-at state url,
+  # "-" marking an unknown PR or state, since read splits runs of tabs as one.
+  cards=$(printf '%s\n' "$approved_old" | awk -F '\t' -v OFS='\t' -v now="$NOW" '
+    NR == FNR { if ($1 == "card") old[$2] = $3 OFS $4 OFS $5 OFS $6; next }
+    $1 == "card" && NF >= 4 {
+      if ($2 in old) print $2, old[$2], $3
+      else print $2, ($4 <= now ? $4 : now), "-", 0, "-", $3
+    }' - <(printf '%s' "$cards"))
+  while IFS=$'\t' read -r page since pr read_at state url; do
     [ -n "$page" ] || continue
-    since=$(printf '%s\n' "$approved_old" | awk -F '\t' -v p="$page" '$1 == "card" && $2 == p { print $3; exit }')
-    case "$since" in ''|*[!0-9]*) since=$edited; [ "$since" -le "$NOW" ] || since=$NOW ;; esac
-    approved_cards="${approved_cards}card"$'\t'"$page"$'\t'"$since"$'\n'
-    [ $((NOW - since)) -ge 43200 ] || continue
-    approved_read "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET ||
-      { r=$?; approved_note "card $card unreadable: $approved_out"; rc=1; [ "$r" != 2 ] || break; continue; }
-    pr=$(printf '%s' "$approved_out" | jq -r '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
-      | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // empty' 2>/dev/null)
-    [ -n "$pr" ] || { approved_note "card $card names no PR"; continue; }
-    approved_read gh pr view "$pr" --json state --jq .state ||
-      { r=$?; approved_note "PR $pr unreadable: $approved_out"; rc=1; [ "$r" != 2 ] || break; continue; }
-    [ "$approved_out" != OPEN ] || approved="${approved:+$approved, }$pr (card $card)"
+    [ "$pr" != - ] || pr=''
+    if [ $((NOW - since)) -ge 43200 ] && [ "$read_at" -lt "$approved_cycle" ] && [ "$r" != 2 ]; then
+      r=0
+      if [ -z "$pr" ]; then
+        approved_read "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET || r=$?
+        [ "$r" != 0 ] || pr=$(printf '%s' "$approved_out" | jq -er '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
+          | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // ""' 2>/dev/null) || r=1
+        [ "$r" = 0 ] || { approved_note "card $url unreadable: $approved_out"; rc=1; }
+      fi
+      if [ "$r" = 0 ] && [ -z "$pr" ]; then
+        approved_note "card $url names no PR"
+        read_at=$NOW state=none
+      elif [ "$r" = 0 ]; then
+        approved_read gh pr view "$pr" --json state --jq .state || r=$?
+        if [ "$r" = 0 ]; then read_at=$NOW state=$approved_out; else approved_note "PR $pr unreadable: $approved_out"; rc=1; fi
+      fi
+    fi
+    approved_cards="${approved_cards}card"$'\t'"$page"$'\t'"$since"$'\t'"${pr:--}"$'\t'"$read_at"$'\t'"${state:--}"$'\n'
+    [ $((NOW - since)) -lt 43200 ] || [ "$state" != OPEN ] || approved="${approved:+$approved, }$pr (card $url)"
   done <<EOF
-$cards
+$(printf '%s\n' "$cards" | sort -t "$(printf '\t')" -k4,4n)
 EOF
+  [ "$r" != 2 ] || rc=1
   return "$rc"
 }
 
-# Due once a day after a complete check, or an hour after a failed one.
+# Due once a day after a completed check; an unfinished one continues an hour
+# later from its least recently read card, and only a completed one reports.
 if [ -f "$BOARD" ]; then
   approved_old=
   [ ! -f "$APPROVED_LEDGER" ] || approved_old=$(cat "$APPROVED_LEDGER") || { echo 'fm-merge-stall: approved ledger read failed' >&2; exit 1; }
   checked=$(printf '%s\n' "$approved_old" | awk -F '\t' '$1 == "checked" { print $2 }')
   attempted=$(printf '%s\n' "$approved_old" | awk -F '\t' '$1 == "attempted" { print $2 }')
+  approved_cycle=$(printf '%s\n' "$approved_old" | awk -F '\t' '$1 == "cycle" { print $2 }')
   case "$checked" in ''|*[!0-9]*) checked=0 ;; esac
   case "$attempted" in ''|*[!0-9]*) attempted=0 ;; esac
+  case "$approved_cycle" in ''|0|*[!0-9]*) approved_cycle=$NOW ;; esac
   if [ $((NOW - checked)) -ge 86400 ] && [ $((NOW - attempted)) -ge 3600 ]; then
     approved_start=$SECONDS
     if approved_unmerged; then
       approved_ledger="checked"$'\t'"$NOW"$'\n'"$approved_cards"
+      [ -z "$approved" ] ||
+        out="${out:+$out; }approved but unmerged over 12h: $approved; post one Captain's Calls card listing them for the captain"
     else
-      approved_ledger="checked"$'\t'"$checked"$'\n'"attempted"$'\t'"$NOW"$'\n'$(
-        printf '%s%s\n' "$approved_cards" "$approved_old" | awk -F '\t' '$1 == "card" && !seen[$2]++')$'\n'
+      # A failed board read keeps the recorded cards; otherwise this read's rows replace them.
+      [ -n "$approved_cards" ] || approved_cards=$(printf '%s\n' "$approved_old" | grep '^card')$'\n'
+      approved_ledger="checked"$'\t'"$checked"$'\n'"cycle"$'\t'"$approved_cycle"$'\n'"attempted"$'\t'"$NOW"$'\n'"$approved_cards"
     fi
     save_ledger "$approved_ledger" "$APPROVED_LEDGER" || exit 1
-    [ -z "$approved" ] ||
-      out="${out:+$out; }approved but unmerged over 12h: $approved; post one Captain's Calls card listing them for the captain"
   fi
 fi
 
