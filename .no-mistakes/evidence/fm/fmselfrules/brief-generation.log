@@ -1,0 +1,23 @@
+$ bash bin/fm-brief.sh checkpoint-scout synthetic-project --scout
+scaffolded: {run-worktree}/.brief-validation-9zp4bgjh/data/checkpoint-scout/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+scout: emitted checkpoint matches R1 oracle, including all three stop conditions and all three authority sources.
+
+$ bash bin/fm-brief.sh checkpoint-no-mistakes synthetic-project --mode no-mistakes
+scaffolded: {run-worktree}/.brief-validation-9zp4bgjh/data/checkpoint-no-mistakes/brief.md (ship, mode=no-mistakes; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+no-mistakes: emitted checkpoint matches R1 oracle, including all three stop conditions and all three authority sources.
+
+$ bash bin/fm-brief.sh checkpoint-direct-PR synthetic-project --mode direct-PR
+scaffolded: {run-worktree}/.brief-validation-9zp4bgjh/data/checkpoint-direct-PR/brief.md (ship, mode=direct-PR; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+direct-PR: emitted checkpoint matches R1 oracle, including all three stop conditions and all three authority sources.
+
+$ bash bin/fm-brief.sh checkpoint-local-only synthetic-project --mode local-only
+scaffolded: {run-worktree}/.brief-validation-9zp4bgjh/data/checkpoint-local-only/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+local-only: emitted checkpoint matches R1 oracle, including all three stop conditions and all three authority sources.
