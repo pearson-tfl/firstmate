@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Regression test: this fork runs no "PR must be raised via no-mistakes" gate.
-# A direct-PR task's pull request could never pass that check, so it sat red
-# until the captain typed a waiver; the captain agreed on 2026-11-24 to drop it.
+# Regression test: this fork runs no "PR must be raised via no-mistakes" gate,
+# which a direct-PR task's pull request can never pass. Every workflow is
+# parsed as YAML and no job may use the shared gate action or carry its name.
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-hits=$(grep -rl 'require-no-mistakes' "$ROOT/.github" 2>/dev/null)
-[ -z "$hits" ] || fail "a workflow still runs the no-mistakes gate: $hits"
-[ ! -e "$ROOT/.github/workflows/no-mistakes-required.yml" ] || fail "no-mistakes-required.yml is back"
+command -v ruby >/dev/null 2>&1 || fail "ruby is required to parse the workflows as YAML"
+found=$(ruby -ryaml -e '
+  ARGV.each do |path|
+    (YAML.safe_load(File.read(path), aliases: true)["jobs"] || {}).each do |id, job|
+      uses = (job["steps"] || []).map { |s| s["uses"].to_s } << job["uses"].to_s
+      gate = uses.any? { |u| u.include?("/.github/actions/require-no-mistakes") }
+      puts "#{path}: job #{id}" if gate || job["name"] == "PR must be raised via no-mistakes"
+    end
+  end' "$ROOT"/.github/workflows/*.yml 2>&1) || fail "workflow YAML unreadable: $found"
+[ -z "$found" ] || fail "a workflow still runs the no-mistakes gate: $found"
 pass "no workflow runs the no-mistakes gate"

@@ -3,8 +3,9 @@
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
-the Mac; exits 1 with the refusal on stderr. Either outcome appends
-"<UTC time> <task> mac: <reason>" or "<task> refused: <why>" to --log.
+the Mac; exits 1 with the refusal on stderr. Either outcome appends one
+"<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
+line to --log.
 """
 
 import argparse

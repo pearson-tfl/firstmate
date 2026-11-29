@@ -3973,6 +3973,8 @@ merge_stall_scan() {
   done
   task_budget=$((CHECK_TIMEOUT + 4 * (read_timeout + 1)))
   scan_budget=$((CHECK_TIMEOUT + task_count * task_budget))
+  # The approved-but-unmerged board check spends at most 3 reads' time.
+  [ ! -f "$CONFIG/captain-board" ] || scan_budget=$((scan_budget + task_budget))
   fm_exec_timed "$scan_budget" 2 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     bash "$SCRIPT_DIR/fm-merge-stall.sh" scan 2>&1
 }

@@ -1013,7 +1013,7 @@ test_review_round_count() {
 }
 
 test_approved_unmerged_check() {
-  local out
+  local out day=$((T0 + 2 * 86400))
   # Merge cards the captain ticked Approve over 12h ago whose PR is still open
   # wake a captain's-board home once a day to post one Captain's Calls card.
   make_world approved
@@ -1022,10 +1022,14 @@ test_approved_unmerged_check() {
 printf '%s\n' "$*" >> "${0%/fakebin/ntn}/ntn.log"
 case "$2" in
   v1/data_sources/abc123/query)
-    printf '%s' '{"results":[
-      {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"},
-      {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"},
-      {"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"2026-11-25T21:00:00.000Z"}]}' ;;
+    case "$*" in
+      *'"start_cursor":"p2"'*)
+        printf '{"results":[{"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"%s"}],"next_cursor":null}' \
+          "${FM_TEST_CC_EDITED:-2026-11-25T21:00:00.000Z}" ;;
+      *) printf '%s' '{"next_cursor":"p2","results":[
+        {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"},
+        {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"}]}' ;;
+    esac ;;
   v1/blocks/*/children)
     n=${2#v1/blocks/}; n=${n%/children}
     case "$n" in aa) n=1 ;; bb) n=2 ;; *) n=3 ;; esac
@@ -1049,18 +1053,25 @@ SH
   out=$(scan "$MAIN" "$T0") || fail "approved scan failed"
   [ "$out" = "approved but unmerged over 12h: https://github.com/o/r/pull/1 (card https://www.notion.so/aa); post one Captain's Calls card listing them for the captain" ] ||
     fail "approved-unmerged wake wrong: $out"
+  grep -q '"property":"Approve","checkbox":{"equals":true}' "$WORLD/ntn.log" || fail "the card query does not ask for approved cards"
+  grep -q '"start_cursor":"p2"' "$WORLD/ntn.log" || fail "the card query did not read the second page"
   out=$(scan "$MAIN" $((T0 + 3600))) || fail "approved scan failed"
   [ -z "$out" ] || fail "the approved check ran twice in a day: $out"
-  out=$(scan "$MAIN" $((T0 + 86400))) || fail "approved scan failed"
+  # A card edited after its tick keeps the age it had when first seen approved.
+  out=$(FM_TEST_CC_EDITED=2026-11-26T17:00:00.000Z scan "$MAIN" $((T0 + 86400))) || fail "approved scan failed"
   assert_contains "$out" 'pull/1 (card' "the approved check runs again the next day"
-  assert_contains "$out" 'pull/3 (card' "a card approved under 12h ago is listed once it is old enough"
-  grep -q '"property":"Approve","checkbox":{"equals":true}' "$WORLD/ntn.log" || fail "the card query does not ask for approved cards"
+  assert_contains "$out" 'pull/3 (card' "a later edit does not restart a card's approval age"
+  # A failed check is retried within the hour rather than the next day.
   printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/missing-ntn" > "$MAIN/config/captain-board"
-  out=$(scan "$MAIN" $((T0 + 2 * 86400))) || fail "approved scan failed"
+  out=$(scan "$MAIN" "$day") || fail "approved scan failed"
   assert_contains "$out" 'evidence unavailable: approved-unmerged check: card query failed' "an unreadable board is reported"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
+  out=$(scan "$MAIN" $((day + 1800))) || fail "approved scan failed"
+  [ -z "$out" ] || fail "a failed check was retried within half an hour: $out"
+  out=$(scan "$MAIN" $((day + 3600))) || fail "approved scan failed"
+  assert_contains "$out" 'pull/1 (card' "a failed check is retried after an hour"
   pass "approved merge cards whose PR stays open over 12h wake the home once a day"
 }
-
 test_gone_worker_is_skipped_quietly() {
   local state out route channel key before after unknown_line idx=0
   # 1. Parked yolo ship lane whose worktree and window are gone (real crew-state):
