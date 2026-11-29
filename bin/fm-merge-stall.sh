@@ -558,6 +558,9 @@ approved_unmerged() {
       { [ "$read_at" -lt "$approved_cycle" ] || [ "$state" = - ]; }; then
       r=0
       approved_read "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET || r=$?
+      # A tried card moves to the back of the next try, even when the allowance
+      # then stops before its PR read; a failed or unfinished one stays due.
+      [ "$r" = 2 ] || read_at=$NOW
       [ "$r" != 0 ] || pr=$(printf '%s' "$approved_out" | jq -er '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
         | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // ""' 2>/dev/null) || r=1
       if [ "$r" = 1 ]; then
@@ -567,10 +570,12 @@ approved_unmerged() {
         state=none
       elif [ "$r" = 0 ]; then
         approved_read gh pr view "$pr" --json state --jq .state || r=$?
-        if [ "$r" = 0 ]; then state=$approved_out; else approved_note "PR $pr unreadable: $approved_out"; fi
+        case "$r" in
+          0) state=$approved_out ;;
+          1) approved_note "PR $pr unreadable: $approved_out" ;;
+          *) state=- ;;
+        esac
       fi
-      # A tried card moves to the back of the next try; a failed one stays due.
-      if [ "$r" != 2 ]; then read_at=$NOW; fi
       if [ "$r" = 1 ]; then state=- rc=1; fi
     fi
     approved_cards="${approved_cards}card"$'\t'"$page"$'\t'"$since"$'\t'"${pr:--}"$'\t'"$read_at"$'\t'"${state:--}"$'\n'

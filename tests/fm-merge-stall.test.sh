@@ -1137,6 +1137,40 @@ SH
   pass "cards whose reads keep timing out cannot starve the cards after them"
 }
 
+test_approved_unmerged_allowance_between_reads() {
+  local hour
+  # When the read allowance runs out after a card's body read and before its PR
+  # read, that card still goes to the back, so the next try starts with another.
+  make_world approved-between
+  cat > "$WORLD/fakebin/ntn" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >> "${0%/fakebin/ntn}/ntn.log"
+case "$2" in
+  v1/data_sources/abc123/query)
+    sleep 1.25
+    case "$*" in
+      *'"start_cursor":"p2"'*) printf '%s' '{"next_cursor":null,"results":[
+        {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"}]}' ;;
+      *) printf '%s' '{"next_cursor":"p2","results":[
+        {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"}]}' ;;
+    esac ;;
+  v1/blocks/*/children)
+    sleep 1.9
+    printf '{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"PR","href":"https://github.com/o/r/pull/1"}]}}]}' ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$WORLD/fakebin/ntn"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
+  # Two 1.25s board pages and a 1.9s body read spend the 4s allowance of a 2s read timeout.
+  for hour in 0 1; do
+    FM_MERGE_STALL_READ_TIMEOUT=2 scan "$MAIN" $((T0 + hour * 3600)) >/dev/null || fail "approved scan failed"
+  done
+  grep -qx 'v1/blocks/bb/children' "$WORLD/ntn.log" ||
+    fail "a card stopped between its reads stayed first: $(tr '\n' ' ' < "$WORLD/ntn.log")"
+  pass "a card stopped between its body and PR reads goes to the back of the next try"
+}
+
 test_gone_worker_is_skipped_quietly() {
   local state out route channel key before after unknown_line idx=0
   # 1. Parked yolo ship lane whose worktree and window are gone (real crew-state):
@@ -1424,3 +1458,4 @@ test_gone_worker_is_skipped_quietly
 test_review_round_count
 test_approved_unmerged_check
 test_approved_unmerged_slow_cards
+test_approved_unmerged_allowance_between_reads
