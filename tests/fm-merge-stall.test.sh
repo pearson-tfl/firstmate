@@ -992,6 +992,75 @@ real_crew_state() {  # <home> <task>
     bash "$ROOT/bin/fm-crew-state.sh" "$2"
 }
 
+test_review_round_count() {
+  local out
+  # A task past three review rounds wakes the home once per new count; three rounds is not past.
+  make_world rounds
+  write_task "$MAIN" loop off "working [at=$T0]: fixing round findings"
+  mkdir -p "$MAIN/data/loop/review-scratch"/round{1,2,3}
+  out=$(scan "$MAIN" $((T0 + 60))) || fail "round scan failed"
+  [ -z "$out" ] || fail "three review rounds woke the home: $out"
+  mkdir "$MAIN/data/loop/review-scratch/round4"
+  out=$(scan "$MAIN" $((T0 + 120))) || fail "round scan failed"
+  [ "$out" = 'loop passed 3 review rounds: stop the loop and hand the open findings to the captain.' ] ||
+    fail "a fourth review round did not wake the home: $out"
+  out=$(scan "$MAIN" $((T0 + 180))) || fail "round scan failed"
+  [ -z "$out" ] || fail "the same round count woke the home twice: $out"
+  mkdir "$MAIN/data/loop/review-scratch/round5"
+  out=$(scan "$MAIN" $((T0 + 240))) || fail "round scan failed"
+  assert_contains "$out" 'loop passed 3 review rounds' "a further round wakes the home again"
+  pass "a task past three review rounds wakes the home once per new round"
+}
+
+test_approved_unmerged_check() {
+  local out
+  # Merge cards the captain ticked Approve over 12h ago whose PR is still open
+  # wake a captain's-board home once a day to post one Captain's Calls card.
+  make_world approved
+  cat > "$WORLD/fakebin/ntn" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${0%/fakebin/ntn}/ntn.log"
+case "$2" in
+  v1/data_sources/abc123/query)
+    printf '%s' '{"results":[
+      {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"},
+      {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"},
+      {"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"2026-11-25T21:00:00.000Z"}]}' ;;
+  v1/blocks/*/children)
+    n=${2#v1/blocks/}; n=${n%/children}
+    case "$n" in aa) n=1 ;; bb) n=2 ;; *) n=3 ;; esac
+    printf '{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"PR","href":"https://github.com/o/r/pull/%s"}]}}]}' "$n" ;;
+  *) exit 2 ;;
+esac
+SH
+  cat > "$WORLD/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'pr view https://github.com/o/r/pull/2 --json state --jq .state') echo MERGED ;;
+  'pr view https://github.com/o/r/pull/'[13]' --json state --jq .state') echo OPEN ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$WORLD/fakebin/ntn" "$WORLD/fakebin/gh"
+  out=$(scan "$MAIN" "$T0") || fail "approved scan failed"
+  [ -z "$out" ] || fail "a home with no captain's board ran the approved check: $out"
+  [ ! -e "$WORLD/ntn.log" ] || fail "a home with no captain's board read Notion"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
+  out=$(scan "$MAIN" "$T0") || fail "approved scan failed"
+  [ "$out" = "approved but unmerged over 12h: https://github.com/o/r/pull/1 (card https://www.notion.so/aa); post one Captain's Calls card listing them for the captain" ] ||
+    fail "approved-unmerged wake wrong: $out"
+  out=$(scan "$MAIN" $((T0 + 3600))) || fail "approved scan failed"
+  [ -z "$out" ] || fail "the approved check ran twice in a day: $out"
+  out=$(scan "$MAIN" $((T0 + 86400))) || fail "approved scan failed"
+  assert_contains "$out" 'pull/1 (card' "the approved check runs again the next day"
+  assert_contains "$out" 'pull/3 (card' "a card approved under 12h ago is listed once it is old enough"
+  grep -q '"property":"Approve","checkbox":{"equals":true}' "$WORLD/ntn.log" || fail "the card query does not ask for approved cards"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/missing-ntn" > "$MAIN/config/captain-board"
+  out=$(scan "$MAIN" $((T0 + 2 * 86400))) || fail "approved scan failed"
+  assert_contains "$out" 'evidence unavailable: approved-unmerged check: card query failed' "an unreadable board is reported"
+  pass "approved merge cards whose PR stays open over 12h wake the home once a day"
+}
+
 test_gone_worker_is_skipped_quietly() {
   local state out route channel key before after unknown_line idx=0
   # 1. Parked yolo ship lane whose worktree and window are gone (real crew-state):
@@ -1276,3 +1345,5 @@ test_terminal_state_retires_held_stalls
 test_later_pr_after_terminal_recorded_pr
 test_discovered_pr_identity_is_bound
 test_gone_worker_is_skipped_quietly
+test_review_round_count
+test_approved_unmerged_check

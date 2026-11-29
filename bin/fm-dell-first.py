@@ -3,7 +3,8 @@
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
-the Mac; exits 1 with the refusal on stderr.
+the Mac; exits 1 with the refusal on stderr. Either outcome appends
+"<UTC time> <task> mac: <reason>" or "<task> refused: <why>" to --log.
 """
 
 import argparse
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 # Importing the external probe must not create files in its checkout.
@@ -149,6 +151,16 @@ def place(args):
                      "(or --needs-tool <tool> for a lane tool the Dell lacks)")
 
 
+def log(path, task, outcome):
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {task} {one_line(outcome)}\n")
+    except OSError as exc:
+        print(f"warning: cannot write the placement log {path}: {exc}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
@@ -156,6 +168,7 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("--mac-reason", default="")
     parser.add_argument("--needs-tool", action="append", default=[])
+    parser.add_argument("--log", default="")
     args = parser.parse_args()
     try:
         reason = place(args)
@@ -164,8 +177,10 @@ def main():
         print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
     except ValueError as exc:
         print(f"error: spawn refused: {exc}", file=sys.stderr)
+        log(args.log, args.task, f"refused: {exc}")
         return 1
     print(f"fm-spawn: Mac start, mac_reason={reason}", file=sys.stderr)
+    log(args.log, args.task, f"mac: {reason}")
     print(reason)
     return 0
 

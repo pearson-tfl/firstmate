@@ -108,6 +108,12 @@ refused() {
   [ ! -e "$HOME_DIR/state/$ID.meta" ] || fail "refused worker has a task record"
 }
 
+# One placement line per spawn decision: <UTC time> <task> <outcome>.
+logged() {
+  grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z $ID $1" "$HOME_DIR/state/mac-placement.log" ||
+    fail "mac-placement.log lacks '$ID $1': $(cat "$HOME_DIR/state/mac-placement.log" 2>&1)"
+}
+
 launched_with() {
   expect_code 0 "$STATUS" "spawn should launch: $OUT"
   [ -s "$LAUNCH_LOG" ] || fail "admitted worker received no launch"
@@ -122,7 +128,8 @@ refused 'the Dell has room'
 assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate room-ship' 'refusal names the Dell partner route'
 assert_contains "$OUT" '--mac-reason' 'refusal names the way through'
 [ -s "$PROBE_LOG" ] || fail 'Mac spawn must read the Dell first'
-pass 'Mac ship with Dell room and no reason is refused toward the Dell partner'
+logged 'refused: the Dell has room'
+pass 'Mac ship with Dell room and no reason is refused toward the Dell partner, and the refusal is logged'
 
 make_case room-scout
 rm "$HOME_DIR/data/secondmates.md"
@@ -153,7 +160,8 @@ OUT=$(ship --mac-reason $'Mac-only files:\n~/Documents/x')
 STATUS=$?
 launched_with 'Mac-only files: ~/Documents/x'
 [ ! -e "$PROBE_LOG" ] || fail 'a written reason needs no Dell read'
-pass 'a written reason starts on the Mac and lands in meta as one line'
+logged 'mac: Mac-only files: ~/Documents/x$'
+pass 'a written reason starts on the Mac, lands in meta as one line, and is logged'
 
 make_case low
 printf '%s\n' "$LOW" > "$READING"
@@ -167,6 +175,7 @@ OUT=$(FM_TEST_SSH_FAILURE=1 ship)
 STATUS=$?
 launched_with 'Dell not readable: the Dell did not answer'
 assert_contains "$OUT" 'warning' 'an unreadable Dell warns'
+logged 'mac: Dell not readable: the Dell did not answer$'
 pass 'an unreadable Dell warns and starts on the Mac with mac_reason'
 
 make_case no-placement

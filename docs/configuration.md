@@ -123,7 +123,8 @@ Each effective `FM_HOME` contains private operational directories.
 - Task metadata, append-only status events, and endpoint signals.
 - Watcher and wake-queue coordination, away-mode state, and generated Relay artifacts.
 - Inactive terminal-outcome receipts under `state/terminal-outcomes/`.
-- Merge-stall episodes under `state/.merge-stall` ([`bin/fm-merge-stall.sh`](../bin/fm-merge-stall.sh)).
+- Merge-stall episodes under `state/.merge-stall`, review-round counts under `state/.merge-stall-rounds`, and the last approved-but-unmerged check time under `state/.approved-unmerged` ([`bin/fm-merge-stall.sh`](../bin/fm-merge-stall.sh)).
+- Dell-first placement decisions in `state/mac-placement.log` ([Dell-first placement](#dell-first-placement)).
 - Enabled extension working namespaces under `state/extensions/`.
 - Parent-side remote ledger copies under `state/secondmate-summary-cache/`.
 - Shared per-task current-state results under `state/.crew-state-cache/` ([`bin/fm-crew-state.sh`](../bin/fm-crew-state.sh)).
@@ -1846,6 +1847,7 @@ Independently of this file, ship and scout workers on a pane backend also start 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
 The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>`, when a `--needs-tool <lane-tool>` names a tool the Dell's `lane-tools.py --check` line reports absent (`tool missing on Dell: <tool>`), when the Dell has no room by placement's limits, or, with a warning, when the Dell or the probe cannot be read.
 Otherwise the Dell has room and the spawn refuses, naming the hand-off to the home's Dell partner: a remote secondmate in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route that names it.
+Each decision appends one `<UTC time> <task> mac: <reason>` or `<UTC time> <task> refused: <why>` line to `state/mac-placement.log`.
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
 A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on the Dell and a secondmate launch are never placed.
 

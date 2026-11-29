@@ -63,6 +63,16 @@
 # One line per scan, for the least recently notified due stall, oldest first
 # among ties; terminal PRs never consume that slot.
 #
+# Two further checks share that line, joined by "; ". A task whose
+# data/<task>/review-scratch/ holds more than three round* entries prints
+# "<task> passed 3 review rounds: stop the loop and hand the open findings to
+# the captain." once per new count (state/.merge-stall-rounds). On a home with
+# config/captain-board, once a day (state/.approved-unmerged), Merge cards on
+# its notion-cards board with Approve ticked and a last edit over 12h old,
+# whose first GitHub PR link still reads OPEN, print one line telling the home
+# to post one Captain's Calls card listing them; an unreadable card or PR is a
+# diagnostic.
+#
 # Nothing here merges, comments, or changes a PR. A task whose evidence is
 # unreadable keeps only its logged rows for its current waiting episode, minus
 # any PR this scan read ended or whose merge was notified, so unknown evidence
@@ -83,6 +93,8 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LEDGER="$STATE/.merge-stall"
+ROUNDS_LEDGER="$STATE/.merge-stall-rounds"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 PR_STATE_BIN="${FM_MERGE_STALL_PR_STATE_BIN:-$SCRIPT_DIR/fm-pr-state.sh}"
 CAPTAIN_HOLD_BIN="${FM_MERGE_STALL_CAPTAIN_HOLD_BIN:-$SCRIPT_DIR/fm-captain-hold.sh}"
 CREW_STATE_BIN="${FM_MERGE_STALL_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
@@ -154,10 +166,10 @@ parent_report() {  # <line>
   return 1
 }
 
-save_ledger() {
+save_ledger() {  # <content> [<ledger>]
   local tmp
   tmp=$(mktemp "$STATE/.merge-stall.XXXXXX") || { echo 'fm-merge-stall: ledger temporary file creation failed' >&2; return 1; }
-  if ! printf '%s' "$1" > "$tmp" || ! mv -f "$tmp" "$LEDGER"; then
+  if ! printf '%s' "$1" > "$tmp" || ! mv -f "$tmp" "${2:-$LEDGER}"; then
     rm -f -- "$tmp"
     echo 'fm-merge-stall: ledger write failed' >&2
     return 1
@@ -462,6 +474,72 @@ EOF
 fi
 
 save_ledger "$rows" || exit 1
+
+# Review-loop cap: more than three data/<task>/review-scratch/round* entries
+# wake the home once per new count, recorded in state/.merge-stall-rounds.
+rounds_old=
+[ ! -f "$ROUNDS_LEDGER" ] || rounds_old=$(cat "$ROUNDS_LEDGER") || { echo 'fm-merge-stall: rounds ledger read failed' >&2; exit 1; }
+rounds=
+for meta in "$STATE"/*.meta; do
+  [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+  id=${meta##*/}; id=${id%.meta}
+  round_dirs=("$DATA/$id/review-scratch"/round*)
+  [ -e "${round_dirs[0]}" ] && [ "${#round_dirs[@]}" -gt 3 ] || continue
+  rounds="$rounds$id"$'\t'"${#round_dirs[@]}"$'\n'
+  case $'\n'"$rounds_old"$'\n' in *$'\n'"$id"$'\t'"${#round_dirs[@]}"$'\n'*) continue ;; esac
+  out="${out:+$out; }$id passed 3 review rounds: stop the loop and hand the open findings to the captain."
+done
+save_ledger "$rounds" "$ROUNDS_LEDGER" || exit 1
+
+approved_note() { diagnostics=$(fm_parent_channel_clean_note "${diagnostics:+$diagnostics; }approved-unmerged check: $*"); }
+
+# Sets approved to the open PRs of Merge cards the captain ticked Approve over
+# 12h ago, as "<pr> (card <card>)" joined by ", ". A card's last edit bounds its tick from
+# above, so a card edited after the tick is listed late, never early.
+approved_unmerged() {
+  local ds ntn cards page card body pr state
+  approved=
+  ds=$(sed -n 's/^notion-cards=//p' "$BOARD" | tail -n 1)
+  ntn=$(sed -n 's/^ntn=//p' "$BOARD" | tail -n 1)
+  [ -n "$ds" ] || { approved_note "$BOARD names no notion-cards data source"; return 0; }
+  # shortcut: reads only the first 100 open approved Merge cards; page through if a board ever holds more.
+  cards=$(fm_exec_timed "$READ_TIMEOUT" 1 "${ntn:-ntn}" api "v1/data_sources/$ds/query" -X POST -d \
+    '{"filter":{"and":[{"property":"Kind","select":{"equals":"Merge"}},{"property":"Approve","checkbox":{"equals":true}},{"property":"State","select":{"does_not_equal":"Done"}}]},"page_size":100}' \
+    </dev/null 2>&1) || { approved_note "card query failed: $cards"; return 0; }
+  cards=$(printf '%s' "$cards" | jq -r --argjson cut $((NOW - 43200)) '.results[]
+    | select((.last_edited_time | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) <= $cut) | [.id, .url] | @tsv' 2>&1) ||
+    { approved_note "card query unreadable: $cards"; return 0; }
+  while IFS=$'\t' read -r page card; do
+    [ -n "$page" ] || continue
+    body=$(fm_exec_timed "$READ_TIMEOUT" 1 "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET </dev/null 2>&1) ||
+      { approved_note "card $card unreadable: $body"; continue; }
+    pr=$(printf '%s' "$body" | jq -r '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
+      | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // empty' 2>/dev/null)
+    [ -n "$pr" ] || { approved_note "card $card names no PR"; continue; }
+    state=$(fm_exec_timed "$READ_TIMEOUT" 1 gh pr view "$pr" --json state --jq .state </dev/null 2>&1) ||
+      { approved_note "PR $pr unreadable: $state"; continue; }
+    [ "$state" != OPEN ] || approved="${approved:+$approved, }$pr (card $card)"
+  done <<EOF
+$cards
+EOF
+}
+
+# Once a day on a captain's-board home, approved Merge cards whose PR is still
+# open wake the home to post one Captain's Calls card (state/.approved-unmerged
+# holds the last check's time).
+BOARD="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/captain-board"
+APPROVED_STAMP="$STATE/.approved-unmerged"
+if [ -f "$BOARD" ]; then
+  last_check=$(cat "$APPROVED_STAMP" 2>/dev/null) || last_check=0
+  case "$last_check" in ''|*[!0-9]*) last_check=0 ;; esac
+  if [ $((NOW - last_check)) -ge 86400 ]; then
+    save_ledger "$NOW" "$APPROVED_STAMP" || exit 1
+    approved_unmerged
+    [ -z "$approved" ] ||
+      out="${out:+$out; }approved but unmerged over 12h: $approved; post one Captain's Calls card listing them for the captain"
+  fi
+fi
+
 [ -z "$diagnostics" ] || out="${out:+$out; }evidence unavailable: $diagnostics"
 [ -z "$out" ] || printf '%s\n' "$out"
 exit 0
