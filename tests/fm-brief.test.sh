@@ -1784,6 +1784,31 @@ test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
 
+# One shared self-set-rules checkpoint, rendered identically into every ship
+# and scout brief so stuck-crewmate recovery can steer with the same line.
+test_ship_and_scout_share_self_set_rules_checkpoint() {
+  local home="$TMP_ROOT/self-rules-home" mode brief scout_rule ship_rule
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" self-rules-scout alpha --scout >/dev/null 2>&1 \
+    || fail "fm-brief.sh --scout exited non-zero"
+  scout_rule=$(grep '^9\. ' "$home/data/self-rules-scout/brief.md")
+  case "$scout_rule" in
+    *"list the rules you set yourself"*"cannot trace to your brief, a project file, or the captain"*) ;;
+    *) fail "scout brief has no self-set-rules checkpoint as rule 9 (got '$scout_rule')" ;;
+  esac
+  for mode in no-mistakes direct-PR local-only; do
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "self-rules-$mode" alpha --mode "$mode" >/dev/null 2>&1 \
+      || fail "fm-brief.sh --mode $mode exited non-zero"
+    brief="$home/data/self-rules-$mode/brief.md"
+    ship_rule=$(grep '^9\. ' "$brief")
+    [ "$ship_rule" = "$scout_rule" ] \
+      || fail "$mode ship brief self-set-rules checkpoint differs from the scout brief (got '$ship_rule')"
+  done
+  pass "fm-brief.sh: ship and scout briefs carry one identical self-set-rules checkpoint"
+}
+
+test_ship_and_scout_share_self_set_rules_checkpoint
+
 # Exercise the scaffold and public launch renderer, including the provenance
 # parser, rather than inspecting implementation bytes.
 test_workflow_skill_openers() {

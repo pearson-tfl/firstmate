@@ -727,6 +727,10 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# One shared line keeps the ship and scout self-set-rules checkpoint identical;
+# stuck-crewmate-recovery steers with the text after "9. " verbatim.
+SHARED_SELF_RULES_RULE='9. Before you report blocked, needs-decision, or done with work still open, list the rules you set yourself during this task and drop any you cannot trace to your brief, a project file, or the captain.'
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of $REPO, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -776,6 +780,7 @@ $CREWMATE_PAUSE_INSTRUCTIONS
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+$SHARED_SELF_RULES_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -859,6 +864,7 @@ $ASK_USER_BLOCK
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+$SHARED_SELF_RULES_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
