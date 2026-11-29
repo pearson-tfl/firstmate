@@ -1371,6 +1371,21 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
   esac
 }
 
+# fm_backend_remote_endpoint_state <id>: print a remote secondmate's endpoint
+# state as its own host reports it (the last line of
+# fm-remote-secondmate-control.sh state over bin/fm-on.sh, e.g. alive, dead, or
+# missing), or nothing when the host is unreachable or the read failed. A
+# remote mate's recorded window names a pane on that host, so
+# fm_backend_target_exists can never see it locally. Empty output is NOT proof
+# of death: only the host's own dead/missing verdict says the endpoint is gone.
+# fm-crew-state.sh and the session-start digest both read remote liveness here.
+fm_backend_remote_endpoint_state() {  # <id>
+  local out
+  out=$(FM_HOME="$FM_HOME" "$FM_BACKEND_LIB_DIR/fm-on.sh" "$1" \
+    fm-remote-secondmate-control.sh state "$1" < /dev/null 2>/dev/null) || out=
+  printf '%s\n' "$out" | tail -1
+}
+
 # fm_backend_agent_state: the single recovery-grade agent/endpoint state
 # contract. It is deliberately richer than fm_backend_target_exists's cheap
 # pane-presence read and prints exactly one of:

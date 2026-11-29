@@ -1521,6 +1521,56 @@ EOF
   pass "herdr endpoint liveness is reported per task: alive, dead for exit 1, dead for any other probe status"
 }
 
+# A remote secondmate's recorded window names a pane on its own host, so a local
+# backend read always misses it. The digest must ask the remote host, over the
+# real fm-on.sh route with only the ssh transport stubbed (FM_SSH_BIN): the stub
+# answers the remote state verb per mate and refuses every other remote command.
+test_endpoint_liveness_remote_secondmate() {
+  local rec root home fakebin out id
+  rec=$(new_world liveness-remote)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  make_fake_tmux "$fakebin" "no-session:no-window"
+  cat > "$fakebin/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+argv=$(printf '%s' "${!#}" | base64 -d 2>/dev/null | tr '\0' ' ')
+case "$argv" in
+  'fm-remote-secondmate-control.sh state rsm-live ') echo alive ;;
+  'fm-remote-secondmate-control.sh state rsm-dead ') echo dead ;;
+  'fm-remote-secondmate-control.sh state rsm-gone ') exit 255 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/fake-ssh"
+  # fm-on.sh only routes a command tracked in the code root it runs under.
+  mkdir -p "$root/bin"
+  cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$root/bin/"
+  git -C "$root" add bin && git -C "$root" commit -q -m 'remote control script'
+  : > "$home/data/secondmates.md"
+  for id in rsm-live rsm-dead rsm-gone; do
+    printf 'window=remote:%s\nkind=secondmate\nmode=secondmate\nharness=claude\nremote_host=remote-%s\nremote_backend=herdr\n' \
+      "$id" "$id" > "$home/state/$id.meta"
+    printf -- '- %s - remote test domain (host: remote-%s; root: /remote/root; home: /remote/home; scope: remote testing; projects: alpha; added 2026-08-02)\n' \
+      "$id" "$id" >> "$home/data/secondmates.md"
+  done
+
+  out=$(FM_SSH_BIN="$fakebin/fake-ssh" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "endpoint: alive (backend=tmux window=remote:rsm-live remote_host=remote-rsm-live)" \
+    "a live remote secondmate was not reported alive"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=remote:rsm-dead remote_host=remote-rsm-dead)" \
+    "a remote secondmate its host reports dead was not reported dead"
+  assert_contains "$out" "endpoint: error (backend=tmux window=remote:rsm-gone remote_host=remote-rsm-gone - the remote host was unreachable or its endpoint unreadable; not proof of death)" \
+    "an unreachable remote host was not reported as a failed read"
+  assert_not_contains "$out" "endpoint: dead (backend=tmux window=remote:rsm-gone" \
+    "an unreachable remote host was misread as a dead endpoint"
+
+  pass "remote secondmate endpoint liveness is read from its own host: alive, dead, and unreachable-not-dead"
+}
+
 test_endpoint_read_death_is_isolated_and_reported() {
   local rec root home fakebin out status=0
   [ -r /proc/self/stat ] || { echo "skip: /proc not readable (the read-death shape needs process ancestry)"; return 0; }
@@ -3416,6 +3466,7 @@ test_status_tail_line_cap
 test_orphan_status_logs_are_printed
 test_endpoint_liveness_tmux
 test_endpoint_liveness_herdr
+test_endpoint_liveness_remote_secondmate
 test_endpoint_read_death_is_isolated_and_reported
 test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero

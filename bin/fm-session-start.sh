@@ -836,13 +836,23 @@ print_meta_summary() {
 # surprise in one task's read into that task's own endpoint line - never a
 # silently missing rest of digest. The inner bash re-sources fm-backend.sh
 # per read; that cost is a few milliseconds per task and buys the isolation.
-fm_session_start_endpoint_read() {  # <backend> <target> [expected-label]
-  local backend=$1 target=$2 label=${3:-}
+# A remote secondmate (its meta records remote_host=) is read on its own host
+# through fm_backend_remote_endpoint_state instead: exit 0 alive, 1 when the
+# host itself says dead or missing, 2 when the host or endpoint gave no verdict.
+fm_session_start_endpoint_read() {  # <backend> <target> [expected-label] [remote-id]
+  local backend=$1 target=$2 label=${3:-} remote_id=${4:-}
   # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
-  fm_run_timed "$ENDPOINT_TIMEOUT" bash -c '
+  fm_run_timed "$ENDPOINT_TIMEOUT" env FM_HOME="$FM_HOME" bash -c '
     . "$1"
+    if [ -n "$5" ]; then
+      case "$(fm_backend_remote_endpoint_state "$5")" in
+        alive) exit 0 ;;
+        dead|missing) exit 1 ;;
+        *) exit 2 ;;
+      esac
+    fi
     fm_backend_target_exists "$2" "$3" "$4"
-  ' _ "$SCRIPT_DIR/fm-backend.sh" "$backend" "$target" "$label"
+  ' _ "$SCRIPT_DIR/fm-backend.sh" "$backend" "$target" "$label" "$remote_id"
 }
 
 hash_file_sha256() {
@@ -1279,20 +1289,26 @@ for meta in "$STATE"/*.meta; do
   target=$(fm_backend_target_of_meta "$meta")
   if [ -n "$window" ]; then
     backend=$(fm_backend_of_meta "$meta")
+    remote_host=$(fm_meta_get "$meta" remote_host)
+    where="backend=$backend window=$window${remote_host:+ remote_host=$remote_host}"
     endpoint_rc=0
-    fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
+    fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" "${remote_host:+$id}" || endpoint_rc=$?
     # Only the timeout owner's own statuses mean the read itself failed: 124 is
     # the bound firing and >=128 is a signal death. Every other nonzero status
-    # is the probe's own verdict that the endpoint is gone.
+    # is the probe's own verdict that the endpoint is gone, except a remote
+    # read's 2, which means its host gave no verdict and is never proof of death.
     if [ "$endpoint_rc" -eq 0 ]; then
-      printf 'endpoint: alive (backend=%s window=%s)\n' "$backend" "$window"
+      printf 'endpoint: alive (%s)\n' "$where"
       LANES="$LANES $id=alive"
     elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
-      printf 'endpoint: error (backend=%s window=%s - the endpoint read died or hit its %ss bound; the digest continued past it)\n' \
-        "$backend" "$window" "$ENDPOINT_TIMEOUT"
+      printf 'endpoint: error (%s - the endpoint read died or hit its %ss bound; the digest continued past it)\n' \
+        "$where" "$ENDPOINT_TIMEOUT"
+      LANES="$LANES $id=ERROR"
+    elif [ -n "$remote_host" ] && [ "$endpoint_rc" -eq 2 ]; then
+      printf 'endpoint: error (%s - the remote host was unreachable or its endpoint unreadable; not proof of death)\n' "$where"
       LANES="$LANES $id=ERROR"
     else
-      printf 'endpoint: dead (backend=%s window=%s)\n' "$backend" "$window"
+      printf 'endpoint: dead (%s)\n' "$where"
       LANES="$LANES $id=DEAD"
     fi
   else
