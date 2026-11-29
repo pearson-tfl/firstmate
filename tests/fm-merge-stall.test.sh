@@ -1035,7 +1035,7 @@ case "$2" in
   v1/blocks/*/children)
     n=${2#v1/blocks/}; n=${n%/children}
     [ "$n" != dd ] || [ -z "${FM_TEST_BAD_BODY:-}" ] || { printf 'not json'; exit 0; }
-    case "$n" in aa) n=1 ;; bb) n=2 ;; dd) n=4 ;; *) n=3 ;; esac
+    case "$n" in aa) n=${FM_TEST_AA_PR:-1} ;; bb) n=2 ;; dd) n=4 ;; *) n=3 ;; esac
     printf '{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"PR","href":"https://github.com/o/r/pull/%s"}]}}]}' "$n" ;;
   *) exit 2 ;;
 esac
@@ -1046,7 +1046,7 @@ printf '%s\n' "$*" >> "${0%/fakebin/gh}/gh.log"
 case "$*" in
   *pull/1' '*) [ -z "${FM_TEST_GH_FAIL1:-}" ] || exit 1; echo OPEN ;;
   'pr view https://github.com/o/r/pull/2 --json state --jq .state') echo MERGED ;;
-  'pr view https://github.com/o/r/pull/'[34]' --json state --jq .state') echo OPEN ;;
+  'pr view https://github.com/o/r/pull/'[345]' --json state --jq .state') echo OPEN ;;
   *) exit 2 ;;
 esac
 SH
@@ -1093,8 +1093,50 @@ SH
   case "$out" in *'approved but unmerged'*) fail "a check with an unreadable card asked for a card: $out" ;; esac
   out=$(FM_TEST_EXTRA_CARD=1 scan "$MAIN" $((day + 3600))) || fail "approved scan failed"
   assert_contains "$out" 'pull/4 (card https://www.notion.so/dd)' "the card is read again an hour later"
+  # A card re-pointed at another PR is checked against its new PR.
+  out=$(FM_TEST_EXTRA_CARD=1 FM_TEST_AA_PR=5 scan "$MAIN" $((T0 + 5 * 86400 + 10800))) || fail "approved scan failed"
+  assert_contains "$out" 'pull/5 (card https://www.notion.so/aa)' "a re-pointed card is checked against its new PR"
+  case "$out" in *'pull/1 '*) fail "a re-pointed card was checked against its old PR: $out" ;; esac
   pass "approved merge cards whose PR stays open over 12h wake the home once a day"
 }
+test_approved_unmerged_slow_cards() {
+  local out hour all=
+  # Cards whose reads keep timing out go to the back of the next try, so they
+  # cannot use the whole read allowance every hour and starve the cards after them.
+  make_world approved-slow
+  cat > "$WORLD/fakebin/ntn" <<'SH'
+#!/usr/bin/env bash
+case "$2" in
+  v1/data_sources/abc123/query)
+    printf '%s' '{"next_cursor":null,"results":[
+      {"id":"aa","url":"https://www.notion.so/aa","last_edited_time":"2026-11-25T08:00:00.000Z"},
+      {"id":"bb","url":"https://www.notion.so/bb","last_edited_time":"2026-11-25T08:00:00.000Z"},
+      {"id":"cc","url":"https://www.notion.so/cc","last_edited_time":"2026-11-25T08:00:00.000Z"}]}' ;;
+  v1/blocks/*/children)
+    n=${2#v1/blocks/}; n=${n%/children}
+    case "$n" in aa) n=1 ;; bb) n=2 ;; *) n=3 ;; esac
+    printf '{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"PR","href":"https://github.com/o/r/pull/%s"}]}}]}' "$n" ;;
+  *) exit 2 ;;
+esac
+SH
+  cat > "$WORLD/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${0%/fakebin/gh}/gh.log"
+case "$*" in *pull/[12]' '*) sleep 5 ;; esac
+echo OPEN
+SH
+  chmod +x "$WORLD/fakebin/ntn" "$WORLD/fakebin/gh"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
+  for hour in 0 1 2; do
+    out=$(FM_MERGE_STALL_READ_TIMEOUT=1 scan "$MAIN" $((T0 + hour * 3600))) || fail "approved scan failed"
+    case "$out" in *'approved but unmerged'*) fail "a check with timed-out reads asked for a card: $out" ;; esac
+    all="$all$out"
+  done
+  assert_contains "$all" 'PR https://github.com/o/r/pull/1 unreadable' "a timed-out read is reported"
+  grep -q 'pull/3 ' "$WORLD/gh.log" || fail "two slow cards starved the card after them: $(cat "$WORLD/gh.log")"
+  pass "cards whose reads keep timing out cannot starve the cards after them"
+}
+
 test_gone_worker_is_skipped_quietly() {
   local state out route channel key before after unknown_line idx=0
   # 1. Parked yolo ship lane whose worktree and window are gone (real crew-state):
@@ -1381,3 +1423,4 @@ test_discovered_pr_identity_is_bound
 test_gone_worker_is_skipped_quietly
 test_review_round_count
 test_approved_unmerged_check
+test_approved_unmerged_slow_cards

@@ -74,7 +74,8 @@
 # day's check has read every such card. A failed read is a diagnostic, and the
 # check stops starting reads after 2 x FM_MERGE_STALL_READ_TIMEOUT, within the
 # extra allowance bin/fm-watch.sh merge_stall_scan gives a captain's-board
-# home; an unfinished check continues an hour later from its unread cards.
+# home; an unfinished check continues an hour later from its unread cards,
+# with cards whose last read failed tried after the rest.
 # state/.approved-unmerged holds its record (format at its code).
 #
 # Nothing here merges, comments, or changes a PR. A task whose evidence is
@@ -499,7 +500,8 @@ save_ledger "$rounds" "$ROUNDS_LEDGER" || exit 1
 # state/.approved-unmerged holds "checked<TAB><epoch>" (last completed check),
 # "cycle<TAB><epoch>" (start of an unfinished check), "attempted<TAB><epoch>"
 # (last unfinished try) and, per approved card,
-# "card<TAB><page><TAB><since><TAB><pr><TAB><read-at><TAB><state>". A card's
+# "card<TAB><page><TAB><since><TAB><pr><TAB><read-at><TAB><state>", read-at
+# being its last try and state "-" after a failed one. A card's
 # since is its last edit when first seen approved: that bounds the tick from
 # above, and keeping it means a later edit never restarts the clock.
 APPROVED_LEDGER="$STATE/.approved-unmerged"
@@ -508,20 +510,21 @@ APPROVED_QUERY='{"filter":{"and":[{"property":"Kind","select":{"equals":"Merge"}
 
 approved_note() { diagnostics=$(fm_parent_channel_clean_note "${diagnostics:+$diagnostics; }approved-unmerged check: $*"); }
 
-# One timed read into approved_out. Returns 2 without reading once the check
-# has spent 2 x READ_TIMEOUT, keeping it inside the watcher's allowance.
+# One timed read into approved_out: 1 when it fails or times out, 2 without
+# reading once the check has spent 2 x READ_TIMEOUT (the watcher's allowance).
 approved_read() {  # <command...>
   if [ $((SECONDS - approved_start)) -ge $((2 * READ_TIMEOUT)) ]; then
     approved_out='time budget spent'
     return 2
   fi
-  approved_out=$(fm_exec_timed "$READ_TIMEOUT" 1 "$@" </dev/null 2>&1)
+  approved_out=$(fm_exec_timed "$READ_TIMEOUT" 1 "$@" </dev/null 2>&1) || return 1
 }
 
 # Reads the board and every card approved over 12h ago not yet read in this
 # check (least recently read first), setting approved_cards to the updated
 # card rows and approved to "<pr> (card <url>)" for each open PR, joined by
-# ", ". Returns 1 while any card is left unread, so the check continues later.
+# ", ". Returns 1 while any card is left unread or its last read failed, so the
+# check continues later.
 approved_unmerged() {
   local ds ntn rows cards='' cursor='' page url since pr read_at state rc=0 r=0
   approved='' approved_cards=''
@@ -549,21 +552,26 @@ approved_unmerged() {
   while IFS=$'\t' read -r page since pr read_at state url; do
     [ -n "$page" ] || continue
     [ "$pr" != - ] || pr=''
-    if [ $((NOW - since)) -ge 43200 ] && [ "$read_at" -lt "$approved_cycle" ] && [ "$r" != 2 ]; then
+    # Due: not read since this check began, or its last try failed (state -).
+    # The link is re-read every time, so a card re-pointed at another PR counts that PR.
+    if [ $((NOW - since)) -ge 43200 ] && [ "$r" != 2 ] &&
+      { [ "$read_at" -lt "$approved_cycle" ] || [ "$state" = - ]; }; then
       r=0
-      if [ -z "$pr" ]; then
-        approved_read "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET || r=$?
-        [ "$r" != 0 ] || pr=$(printf '%s' "$approved_out" | jq -er '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
-          | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // ""' 2>/dev/null) || r=1
-        [ "$r" = 0 ] || { approved_note "card $url unreadable: $approved_out"; rc=1; }
-      fi
-      if [ "$r" = 0 ] && [ -z "$pr" ]; then
+      approved_read "${ntn:-ntn}" api "v1/blocks/$page/children" -X GET || r=$?
+      [ "$r" != 0 ] || pr=$(printf '%s' "$approved_out" | jq -er '[.results[] | (.[.type].rich_text? // [])[] | .href // empty
+        | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$"))] | first // ""' 2>/dev/null) || r=1
+      if [ "$r" = 1 ]; then
+        approved_note "card $url unreadable: $approved_out"
+      elif [ "$r" = 0 ] && [ -z "$pr" ]; then
         approved_note "card $url names no PR"
-        read_at=$NOW state=none
+        state=none
       elif [ "$r" = 0 ]; then
         approved_read gh pr view "$pr" --json state --jq .state || r=$?
-        if [ "$r" = 0 ]; then read_at=$NOW state=$approved_out; else approved_note "PR $pr unreadable: $approved_out"; rc=1; fi
+        if [ "$r" = 0 ]; then state=$approved_out; else approved_note "PR $pr unreadable: $approved_out"; fi
       fi
+      # A tried card moves to the back of the next try; a failed one stays due.
+      if [ "$r" != 2 ]; then read_at=$NOW; fi
+      if [ "$r" = 1 ]; then state=- rc=1; fi
     fi
     approved_cards="${approved_cards}card"$'\t'"$page"$'\t'"$since"$'\t'"${pr:--}"$'\t'"$read_at"$'\t'"${state:--}"$'\n'
     [ $((NOW - since)) -lt 43200 ] || [ "$state" != OPEN ] || approved="${approved:+$approved, }$pr (card $url)"
