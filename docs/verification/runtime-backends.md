@@ -2510,7 +2510,7 @@ bash bin/fm-test-run.sh tests/fm-spawn-orca-worktree.test.sh
 ```
 
 An ordinary Claude pin (`~/.claude`) is still refused before provisioning.
-A cswap lane pin launches: the staged command wraps `cswap run`, spawn writes a pin record for the seat working directory, and `bin/fm-orca-claude-pin.sh` exports that root as `CLAUDE_CONFIG_DIR` when `ORCA_TERMINAL_HANDLE` is set.
+A cswap lane pin launches: the staged command wraps `cswap run` and drops Orca's profile pointer and injected config dir, spawn writes a pin record for the seat working directory and installs the login-shell snippet, and `bin/fm-orca-claude-pin.sh` exports that root as `CLAUDE_CONFIG_DIR` when `ORCA_TERMINAL_HANDLE` is set, while a `default` record unsets it and disarms the wrapper so the managed profile cannot win.
 
 The case does not claim a live Orca quit-and-reopen; that proof is the scratch-seat readback under the #6586 pin route.
 

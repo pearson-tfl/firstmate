@@ -558,8 +558,9 @@
 #   in this launching home, then falls back to its home-wide pin when absent.
 #   Pins are never inherited; remote per-mate overrides refuse locally.
 #   T3 Code refuses a pin because its provider instance owns the account.
-#   On Orca a Claude pin is launched with the tmux wrap and a per-cwd pin record
-#   for bin/fm-orca-claude-pin.sh: the root, or `default` when the pin is the
+#   On Orca a Claude pin is launched with the tmux wrap, drops Orca's profile
+#   pointer and injected config dir, and writes a per-cwd pin record for
+#   bin/fm-orca-claude-pin.sh: the root, or `default` when the pin is the
 #   ordinary ~/.claude login, which the snippet keeps by unsetting the variable.
 #   bin/fm-worker-account-lib.sh owns parsing, the check, and the shed list.
 # Account rules (config/account-rules): when present, a Claude launch chooses
@@ -7998,7 +7999,7 @@ elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
 fi
 # Orca reopen types `claude --resume` without this wrap. Record the pinned
 # root (`default` for the ordinary login) against the seat cwd so
-# bin/fm-orca-claude-pin.sh can export it, or unset it over Orca's profile.
+# bin/fm-orca-claude-pin.sh can restore it over Orca's profile.
 if [ "$BACKEND" = orca ] && [ "$HARNESS" = claude ] && [ -n "$WORKER_ACCOUNT" ]; then
   ORCA_PIN_CWD=$WT
   [ "$KIND" = secondmate ] && ORCA_PIN_CWD=$PROJ_ABS
@@ -8006,6 +8007,7 @@ if [ "$BACKEND" = orca ] && [ "$HARNESS" = claude ] && [ -n "$WORKER_ACCOUNT" ];
     echo "error: backend=orca cannot write the Claude pin record because the seat working directory is unknown" >&2
     exit 1
   fi
+  LAUNCH="env -u ORCA_CLAUDE_PROFILE_POINTER -u ORCA_CLAUDE_INJECTED_CONFIG_DIR $LAUNCH"
   fm_worker_account_orca_pin_write "$ORCA_PIN_CWD" "${WORKER_ACCOUNT_ROOT:-default}" || exit 1
 fi
 # Every launch names its home and clears this process's overrides: a pane

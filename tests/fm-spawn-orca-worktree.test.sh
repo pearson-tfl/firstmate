@@ -1160,9 +1160,11 @@ test_orca_pin_record_formats() {
   dir="$case_dir/seat"
   mkdir -p "$dir"
   snippet() {
+    local snip=$case_dir/xdg-state/firstmate/orca-claude-pin.sh
+    [ -r "$snip" ] || { printf missing-snippet; return 0; }
     # shellcheck disable=SC2016 # sh -c must expand $1/$2, not this test shell
     env CLAUDE_CONFIG_DIR=/orca/managed ORCA_TERMINAL_HANDLE=term-1 XDG_STATE_HOME="$case_dir/xdg-state" \
-      /bin/sh -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' sh "$dir" "$ROOT/bin/fm-orca-claude-pin.sh"
+      /bin/sh -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' sh "$dir" "$snip"
   }
   write() {
     XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
@@ -1177,7 +1179,126 @@ test_orca_pin_record_formats() {
   [ "$(snippet)" = unset ] || fail "a refused write must keep the previous record"
   printf 'relative/root\n' > "$(find "$case_dir/xdg-state/firstmate/orca-claude-pin" -type f)"
   [ "$(snippet)" = /orca/managed ] || fail "a malformed record must change nothing"
+  [ -r "$case_dir/xdg-state/firstmate/orca-claude-pin.sh" ] \
+    || fail "writing a pin record must install the login-shell snippet next to the records"
   pass "Orca pin records: absolute exports, default unsets, malformed is inert, the writer refuses a relative root"
+}
+
+# Orca's posix `claude` wrapper (claude-shell-function.js): pass through only
+# when CLAUDE_CONFIG_DIR is set, differs from the injected profile, and is not
+# the user-default home. Otherwise it execs with the pointer's profile.
+orca_wrapper_chosen_dir() {
+  local pointer=${ORCA_CLAUDE_PROFILE_POINTER-} home
+  if [ -z "$pointer" ]; then
+    printf %s "${CLAUDE_CONFIG_DIR-unset}"
+    return 0
+  fi
+  home=$(cat "$pointer" 2>/dev/null || :)
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ "$CLAUDE_CONFIG_DIR" != "${ORCA_CLAUDE_INJECTED_CONFIG_DIR:-}" ] &&
+    { [ -z "${ORCA_CLAUDE_USER_CONFIG_DIR:-}" ] || [ "${CLAUDE_CONFIG_DIR%/}" != "${ORCA_CLAUDE_USER_CONFIG_DIR%/}" ]; }; then
+    printf %s "$CLAUDE_CONFIG_DIR"
+    return 0
+  fi
+  if [ -z "$home" ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -n "${ORCA_CLAUDE_USER_CONFIG_DIR:-}" ]; then
+    printf %s "$ORCA_CLAUDE_USER_CONFIG_DIR"
+    return 0
+  fi
+  if [ -z "$home" ]; then
+    printf unset
+    return 0
+  fi
+  printf %s "$home"
+}
+
+# An Orca login shell sources ~/.zshenv with PWD still the operator home;
+# ORCA_WORKTREE_ID already names the seat. The snippet must still apply the pin.
+test_orca_pin_snippet_uses_worktree_id_when_cwd_is_not_the_seat() {
+  local case_dir seat other out
+  case_dir="$TMP_ROOT/orca-pin-worktree-id"
+  seat="$case_dir/seat"
+  other="$case_dir/not-the-seat"
+  mkdir -p "$seat" "$other"
+  XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
+    bash "$ROOT/bin/fm-worker-account-lib.sh" "$seat" /pinned/root >/dev/null \
+    || fail "the writer must accept an absolute root"
+  # shellcheck disable=SC2016 # sh -c must expand $1/$2, not this test shell
+  out=$(
+    env CLAUDE_CONFIG_DIR=/orca/injected ORCA_CLAUDE_INJECTED_CONFIG_DIR=/orca/injected \
+      ORCA_CLAUDE_USER_CONFIG_DIR=/Users/me/.claude ORCA_TERMINAL_HANDLE=term-1 \
+      ORCA_WORKTREE_ID="repo-id::$seat" XDG_STATE_HOME="$case_dir/xdg-state" \
+      /bin/sh -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' \
+      sh "$other" "$ROOT/bin/fm-orca-claude-pin.sh"
+  )
+  [ "$out" = /pinned/root ] || fail "ORCA_WORKTREE_ID must select the pin when PWD is not the seat, got $out"
+  pass "Orca pin snippet applies the seat record via ORCA_WORKTREE_ID when PWD is not the seat"
+}
+
+# When cwd has its own pin, the seat named in ORCA_WORKTREE_ID still wins.
+test_orca_pin_snippet_prefers_worktree_id_over_cwd_record() {
+  local case_dir seat other out
+  case_dir="$TMP_ROOT/orca-pin-worktree-id-wins"
+  seat="$case_dir/seat"
+  other="$case_dir/not-the-seat"
+  mkdir -p "$seat" "$other"
+  XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
+    bash "$ROOT/bin/fm-worker-account-lib.sh" "$other" /cwd/root >/dev/null \
+    || fail "the writer must accept an absolute root for cwd"
+  XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
+    bash "$ROOT/bin/fm-worker-account-lib.sh" "$seat" /seat/root >/dev/null \
+    || fail "the writer must accept an absolute root for the seat"
+  # shellcheck disable=SC2016 # sh -c must expand $1/$2, not this test shell
+  out=$(
+    env CLAUDE_CONFIG_DIR=/orca/injected ORCA_CLAUDE_INJECTED_CONFIG_DIR=/orca/injected \
+      ORCA_TERMINAL_HANDLE=term-1 ORCA_WORKTREE_ID="repo-id::$seat" \
+      XDG_STATE_HOME="$case_dir/xdg-state" \
+      /bin/sh -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' \
+      sh "$other" "$ROOT/bin/fm-orca-claude-pin.sh"
+  )
+  [ "$out" = /seat/root ] || fail "ORCA_WORKTREE_ID must beat a different cwd pin, got $out"
+  pass "Orca pin snippet prefers the ORCA_WORKTREE_ID seat over a cwd pin"
+}
+
+# Unsetting CLAUDE_CONFIG_DIR for a default record is required (#6627 / Keychain).
+# Orca's wrapper then treats that as "use the selected profile" unless the snippet
+# also disarms the pointer. After the snippet, the wrapper must not force inject.
+test_orca_pin_snippet_stops_wrapper_forcing_injected_profile() {
+  local case_dir dir pointer out
+  case_dir="$TMP_ROOT/orca-pin-wrapper"
+  dir="$case_dir/seat"
+  pointer="$case_dir/selected-host"
+  mkdir -p "$dir"
+  printf '%s\n' /orca/injected > "$pointer"
+  XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
+    bash "$ROOT/bin/fm-worker-account-lib.sh" "$dir" default >/dev/null \
+    || fail "the writer must accept default"
+  out=$(
+    CLAUDE_CONFIG_DIR=/orca/injected
+    ORCA_CLAUDE_INJECTED_CONFIG_DIR=/orca/injected
+    ORCA_CLAUDE_USER_CONFIG_DIR=/Users/me/.claude
+    ORCA_CLAUDE_PROFILE_POINTER=$pointer
+    ORCA_TERMINAL_HANDLE=term-1
+    XDG_STATE_HOME=$case_dir/xdg-state
+    export CLAUDE_CONFIG_DIR ORCA_CLAUDE_INJECTED_CONFIG_DIR ORCA_CLAUDE_USER_CONFIG_DIR \
+      ORCA_CLAUDE_PROFILE_POINTER ORCA_TERMINAL_HANDLE XDG_STATE_HOME
+    ( cd -- "$dir" && . "$ROOT/bin/fm-orca-claude-pin.sh" && orca_wrapper_chosen_dir )
+  )
+  [ "$out" = unset ] || fail "a default pin must keep the ordinary login through Orca's wrapper, got $out"
+  XDG_STATE_HOME="$case_dir/xdg-state" bash -c '. "$1" && fm_worker_account_orca_pin_write "$2" "$3"' \
+    bash "$ROOT/bin/fm-worker-account-lib.sh" "$dir" /pinned/root >/dev/null \
+    || fail "the writer must accept an absolute root"
+  out=$(
+    CLAUDE_CONFIG_DIR=/orca/injected
+    ORCA_CLAUDE_INJECTED_CONFIG_DIR=/orca/injected
+    ORCA_CLAUDE_USER_CONFIG_DIR=/Users/me/.claude
+    ORCA_CLAUDE_PROFILE_POINTER=$pointer
+    ORCA_TERMINAL_HANDLE=term-1
+    XDG_STATE_HOME=$case_dir/xdg-state
+    export CLAUDE_CONFIG_DIR ORCA_CLAUDE_INJECTED_CONFIG_DIR ORCA_CLAUDE_USER_CONFIG_DIR \
+      ORCA_CLAUDE_PROFILE_POINTER ORCA_TERMINAL_HANDLE XDG_STATE_HOME
+    ( cd -- "$dir" && . "$ROOT/bin/fm-orca-claude-pin.sh" && orca_wrapper_chosen_dir )
+  )
+  [ "$out" = /pinned/root ] || fail "an absolute pin must keep the chosen root through Orca's wrapper, got $out"
+  pass "Orca pin snippet stops the claude wrapper forcing the injected profile"
 }
 
 # A cswap lane pin has its own config root. Spawn must wrap the launch with
@@ -1210,6 +1331,8 @@ test_orca_cswap_pin_reaches_launch_and_resume_env() {
   for i in $(seq 1 50); do [ -f "$staged.copy" ] && break; sleep 0.1; done
   [ -f "$staged.copy" ] || fail "Orca did not receive the staged launch path"
   assert_contains "$(cat "$staged.copy")" 'cswap run 2 --share-history --' "the launch must wrap claude with the cswap pin"
+  assert_contains "$(cat "$staged.copy")" '-u ORCA_CLAUDE_PROFILE_POINTER' "the launch must drop Orca's profile pointer so the wrapper cannot re-force it"
+  assert_contains "$(cat "$staged.copy")" '-u ORCA_CLAUDE_INJECTED_CONFIG_DIR' "the launch must drop Orca's injected config dir so the wrapper cannot re-force it"
   pin_root=$case_dir/sessions/2
   [ -d "$case_dir/xdg-state/firstmate/orca-claude-pin" ] || fail "spawn did not write an Orca Claude pin record directory"
   grep -RFx "$pin_root" "$case_dir/xdg-state/firstmate/orca-claude-pin" >/dev/null \
@@ -1293,6 +1416,9 @@ test_orca_control_unresolvable_pin_relaunch_refuses_before_stop
 test_orca_pinned_claude_relaunch_preserves_existing_work
 test_orca_ordinary_claude_pin_writes_default_record
 test_orca_pin_record_formats
+test_orca_pin_snippet_uses_worktree_id_when_cwd_is_not_the_seat
+test_orca_pin_snippet_prefers_worktree_id_over_cwd_record
+test_orca_pin_snippet_stops_wrapper_forcing_injected_profile
 test_orca_cswap_pin_reaches_launch_and_resume_env
 test_orca_source_preserves_values_without_utf8_locale
 test_orca_launch_uses_controlled_tmux_environment

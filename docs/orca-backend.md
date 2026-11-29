@@ -187,6 +187,10 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
 - No real agent has run as a second mate on Orca, and away mode's `start` has no Orca launch (code).
 - A Claude worker account pin (an ordinary pin, a cswap lane pin, an account-rules cswap choice, or an explicit config root) is launched with the same wrap as tmux, and a pin record for the seat working directory is written so the login-shell snippet (`bin/fm-orca-claude-pin.sh`) restores it on Orca reopen, where Orca types plain `claude --resume` over its managed-profile `CLAUDE_CONFIG_DIR` (code).
   The record holds the config root, which the snippet exports, or `default` when the pin is the ordinary `~/.claude` login, which the snippet keeps by unsetting `CLAUDE_CONFIG_DIR`; setting it to `$HOME/.claude` would make Claude read a differently keyed Keychain item.
+  Orca has no per-seat account flag (`orca account select` is host-wide).
+  The snippet (`bin/fm-orca-claude-pin.sh`) restores the launch-time login over Orca's managed profile, including when the login shell's cwd is not yet the seat.
+  Spawn drops Orca's profile pointer and injected config dir on the first-launch wrap.
+  Writing a pin record installs the snippet next to the records.
 - An interrupt is reported delivered with its cancellation unconfirmed unless the harness keeps its own confirmation record (muse confirms from its session log), and an interrupt for a harness that must read its screen between or after presses (Devin and Command Code) is refused because Orca's screen read has never been verified with a real Devin or Command Code on it (code); [`agent-control.md`](agent-control.md) owns the per-backend control matrix.
 - `exit` and `relaunch` act only on an agent Orca lists; a running terminal with no listed agent reads unverified and refuses (code).
 - `exit` and `relaunch` have not yet run against a real agent on real Orca.

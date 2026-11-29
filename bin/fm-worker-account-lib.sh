@@ -9,7 +9,8 @@
 # Orca reopen cannot re-run the launch wrap: spawn writes a pin record keyed by
 # the seat working directory, the login-shell snippet in bin/fm-orca-claude-pin.sh
 # exports that root as CLAUDE_CONFIG_DIR (or unsets it for a `default` record,
-# the ordinary ~/.claude login), and teardown clears the record.
+# the ordinary ~/.claude login), writing a record also installs that snippet
+# next to the records directory, and teardown clears the record.
 #
 # Pinnable runners, each a credential store inside a root its vendor lets a
 # process select:
@@ -90,9 +91,31 @@ fm_worker_account_orca_pin_key() {
   printf '%s\n' "$hash"
 }
 
+# fm_worker_account_orca_pin_install_snippet
+# Copies bin/fm-orca-claude-pin.sh to firstmate/orca-claude-pin.sh next to the
+# records directory, the path an Orca login shell sources.
+fm_worker_account_orca_pin_install_snippet() {
+  local src dest tmp state
+  src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-orca-claude-pin.sh"
+  [ -r "$src" ] || {
+    echo "error: Orca Claude pin snippet is missing at $src" >&2
+    return 1
+  }
+  state=$(fm_worker_account_orca_pin_state) || return 1
+  dest="$(dirname "$state")/orca-claude-pin.sh"
+  mkdir -p "$(dirname "$dest")" || return 1
+  if [ -r "$dest" ] && command -v cmp >/dev/null 2>&1 && cmp -s "$src" "$dest"; then
+    return 0
+  fi
+  tmp="$dest.tmp.$$"
+  (umask 077; cat "$src" > "$tmp") || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$dest"
+}
+
 # fm_worker_account_orca_pin_write <workdir> <root>
 # Writes the absolute Claude config root for this seat working directory, or
-# `default` for the ordinary login (CLAUDE_CONFIG_DIR unset).
+# `default` for the ordinary login (CLAUDE_CONFIG_DIR unset), and installs the
+# login-shell snippet next to the records.
 fm_worker_account_orca_pin_write() {
   local dir=$1 root=$2 state key dest tmp
   case "$root" in
@@ -105,7 +128,8 @@ fm_worker_account_orca_pin_write() {
   dest="$state/$key"
   tmp="$dest.tmp.$$"
   (umask 077; printf '%s\n' "$root" > "$tmp") || return 1
-  mv "$tmp" "$dest"
+  mv "$tmp" "$dest" || return 1
+  fm_worker_account_orca_pin_install_snippet
 }
 
 # fm_worker_account_orca_pin_clear <workdir>
