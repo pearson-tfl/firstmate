@@ -19,7 +19,8 @@
 #   <worktree>  the isolated task worktree this spawn launches into
 #   <project>   the primary checkout that worktree belongs to
 #   <home>      the seeded secondmate home this spawn launches into
-#   <id>        the secondmate id that home must already be marked for
+#   <id>        the secondmate id that home must already be marked for, or
+#               in --task-channel mode the ship or scout task id
 #   --lab-home  the disposable lab home bin/fm-live-lab.sh launches a lab
 #               primary in
 #   <inbox>     the parent home's state/<id>.inbox steering channel a Claude
@@ -435,13 +436,15 @@ if [ "$MODE" = worktree ]; then
 elif [ "$MODE" = secondmate-inbox ] || [ "$MODE" = task-channel ]; then
   [ -n "$SUB_ID" ] || refuse "no task id was supplied, so '$TARGET_REAL' cannot be matched against its channel name"
   channel=$(basename -- "$TARGET_REAL")
+  # A steering inbox is recognised by the handled/ directory bin/fm-spawn.sh makes for it.
+  requires_handled=1
   if [ "$MODE" = task-channel ]; then
     case "$channel" in
       "$SUB_ID.inbox") ;;
-      operational-inbox | "$SUB_ID") channel= ;;
+      operational-inbox | "$SUB_ID") requires_handled=0 ;;
       skills) [ "$(basename -- "$(dirname -- "$TARGET_REAL")")" = .agents ] \
         || refuse "'$TARGET_REAL' is not a .agents/skills directory, so it is not a task channel of '$SUB_ID'"
-        channel= ;;
+        requires_handled=0 ;;
       *) refuse "'$TARGET_REAL' is not named '$SUB_ID.inbox', 'operational-inbox', '$SUB_ID' or '.agents/skills', so it is not a task channel of '$SUB_ID'" ;;
     esac
   else
@@ -449,8 +452,7 @@ elif [ "$MODE" = secondmate-inbox ] || [ "$MODE" = task-channel ]; then
       || refuse "'$TARGET_REAL' is not named '$SUB_ID.inbox', so it is not secondmate '$SUB_ID''s steering inbox"
   fi
   [ -O "$TARGET_REAL" ] || refuse "'$TARGET_REAL' is not owned by this user"
-  # A steering inbox is recognised by the handled/ directory bin/fm-spawn.sh makes for it.
-  [ -z "$channel" ] || { [ -d "$TARGET_REAL/handled" ] && [ ! -L "$TARGET_REAL/handled" ]; } \
+  [ "$requires_handled" = 0 ] || { [ -d "$TARGET_REAL/handled" ] && [ ! -L "$TARGET_REAL/handled" ]; } \
     || refuse "'$TARGET_REAL' has no handled/ directory, so it is not a steering inbox"
   for inbox_cfg in .claude CLAUDE.md CLAUDE.local.md .mcp.json; do
     if [ -e "$TARGET_REAL/$inbox_cfg" ] || [ -L "$TARGET_REAL/$inbox_cfg" ]; then

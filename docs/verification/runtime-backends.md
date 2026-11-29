@@ -688,6 +688,7 @@ The control arm built the lab from `origin/main` before the task-channel registr
 ```
 
 The treatment arm built the lab from the tree with `bin/fm-spawn.sh` calling `bin/fm-claude-trust.sh --task-channel` for each channel; the scratch store held trusted entries for the worktree, the project, and exactly the four channels, and the worker pane reached its composer with the launch instructions submitted and no dialog.
+`bin/fm-live-lab.sh down` then removed each lab's task temp directory, its Claude project entries (6 in the treatment arm), and the lab root.
 `tests/fm-account-rules.test.sh` pins that each channel lands in the store of the profile the launch runs on, a cswap account's profile included, and not in the default login's store.
 
 `bin/fm-spawn.sh` therefore pre-registers the directory every claude launch starts in through `bin/fm-claude-trust.sh` before launch, and `tests/fm-claude-trust.test.sh` pins both halves of the scope contract for each shape: a fresh worktree, a seeded secondmate home, a secondmate's steering inbox, and a ship or scout task channel are trusted, and an out-of-scope path is refused.
