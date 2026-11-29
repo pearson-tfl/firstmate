@@ -729,8 +729,9 @@
 # claude is the one harness whose pre-launch setup can REFUSE the spawn: before
 # any per-task state exists, and before its busy hooks are written, every
 # claude launch pre-registers its launch directory -
-# the task worktree, or the secondmate home and its --add-dir steering inbox
-# for a --secondmate spawn - in the launching user's own Claude trust store through bin/fm-claude-trust.sh,
+# the task worktree and its --add-dir task channels, or the secondmate home and
+# its --add-dir steering inbox for a --secondmate spawn - in the Claude trust
+# store of the profile the launch runs on through bin/fm-claude-trust.sh,
 # because Claude's interactive workspace-trust dialog gates a folder it has never
 # seen and firstmate cannot answer it. That helper's header owns the structural
 # scope test for every shape and every refusal; a failed registration stops this

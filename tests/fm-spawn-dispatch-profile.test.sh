@@ -369,14 +369,17 @@ test_claude_spawn_refuses_when_the_brief_record_cannot_publish() {
   id="brief-doorbell-refused-z3"
   rec=$(make_spawn_case brief-doorbell-refused claude "$id")
   read_case_record "$rec"
-  mkdir -p "$HOME_DIR/state"
-  : > "$HOME_DIR/state/operational-inbox"
+  # An unwritable channel directory passes the spawn's trust registration and
+  # fails only at publication, the step this case is about.
+  mkdir -p "$HOME_DIR/state/operational-inbox"
+  chmod 555 "$HOME_DIR/state/operational-inbox"
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "a claude spawn whose launch-brief record cannot publish succeeded"$'\n'"$out"
   assert_contains "$out" "could not publish the launch brief for $id" \
     "the refused spawn did not name the record publication failure"
+  chmod 755 "$HOME_DIR/state/operational-inbox"
   [ ! -s "$LAUNCH_LOG" ] || fail "a launch was sent despite the unpublished brief record: $(cat "$LAUNCH_LOG")"
   pass "a claude spawn whose launch-brief record cannot publish stops with a clear error and sends no launch"
 }

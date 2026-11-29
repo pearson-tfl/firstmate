@@ -672,7 +672,25 @@ The treatment arm built the lab from the tree with `bin/fm-spawn.sh` calling `bi
 No dialog appeared and the launch instructions were submitted; the login notice is the scratch profile's own absence of credentials.
 A direct `claude --add-dir` launch against scratch profiles showed the same split: an entry for the exact inbox path, its `state/` directory, or the repository root each suppressed the dialog, and a profile trusting only the launch directory did not.
 
-`bin/fm-spawn.sh` therefore pre-registers the directory every claude launch starts in through `bin/fm-claude-trust.sh` before launch, and `tests/fm-claude-trust.test.sh` pins both halves of the scope contract for each shape: a fresh worktree, a seeded secondmate home, and a secondmate's steering inbox are trusted, and an out-of-scope path is refused.
+### Ship and scout task channels
+
+Verified 2026-11-29 on a Linux host with Claude Code 2.1.332.
+A Claude ship or scout launch passes `--add-dir` for four task channels: `state/operational-inbox`, `state/<id>.inbox`, `data/<id>`, and the code root's `.agents/skills`.
+Both arms ran `bin/fm-live-lab.sh up --harness claude --worker` against a fresh scratch `CLAUDE_CONFIG_DIR` holding only `{"hasCompletedOnboarding": true}`.
+The control arm built the lab from `origin/main` before the task-channel registration, and the worker pane stopped on the first channel:
+
+```
+ Adding a new directory:
+ /tmp/fmlab-adddir-before/home/state/operational-inbox
+ This directory is part of the repository at /tmp/fmlab-adddir-before/home. ...
+ ❯ No, exit
+   Yes, add it
+```
+
+The treatment arm built the lab from the tree with `bin/fm-spawn.sh` calling `bin/fm-claude-trust.sh --task-channel` for each channel; the scratch store held trusted entries for the worktree, the project, and exactly the four channels, and the worker pane reached its composer with the launch instructions submitted and no dialog.
+`tests/fm-account-rules.test.sh` pins that each channel lands in the store of the profile the launch runs on, a cswap account's profile included, and not in the default login's store.
+
+`bin/fm-spawn.sh` therefore pre-registers the directory every claude launch starts in through `bin/fm-claude-trust.sh` before launch, and `tests/fm-claude-trust.test.sh` pins both halves of the scope contract for each shape: a fresh worktree, a seeded secondmate home, a secondmate's steering inbox, and a ship or scout task channel are trusted, and an out-of-scope path is refused.
 That automated spawn case runs against a fake claude, so it asserts the store entry and the launch command and nothing more; the live arms above are what establish that the entry actually suppresses the dialog.
 The composer-classification record below observes the same gate from the other side, where an untrusted worktree left Claude, Grok, and Muse unverified because the guard reads a first-launch trust dialog as an unreadable composer.
 
