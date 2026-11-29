@@ -919,6 +919,29 @@ test_secondmate_inbox_trust_refuses_everything_but_the_channel() {
   pass "fm-claude-trust.sh: inbox trust is refused for everything but this secondmate's steering inbox"
 }
 
+# Task-channel mode accepts exactly the four directories a ship or scout launch
+# grants for its id, each as a trust-only entry, and refuses any other name.
+test_task_channel_trust_accepts_only_the_channels() {
+  local case_dir config home target out
+  case_dir="$TMP_ROOT/task-channel"
+  config="$case_dir/claude-config"
+  home="$case_dir/home"
+  mkdir -p "$config" "$home/state/operational-inbox" "$home/state/tc-n1.inbox/handled" \
+    "$home/data/tc-n1" "$home/code/.agents/skills" "$home/data/other-n1" "$home/code/skills"
+  home=$(cd "$home" && pwd -P)
+  for target in "$home/state/operational-inbox" "$home/state/tc-n1.inbox" "$home/data/tc-n1" "$home/code/.agents/skills"; do
+    out=$(CLAUDE_CONFIG_DIR="$config" HOME="$config" "$TRUST" --task-channel "$target" tc-n1 2>&1)
+    expect_code 0 $? "task channel $target must be accepted: $out"
+    assert_trusted "$config/.claude.json" "$target" "task channel $target was not trusted"
+  done
+  for target in "$home/data/other-n1" "$home/code/skills" "$home/state"; do
+    out=$(CLAUDE_CONFIG_DIR="$config" HOME="$config" "$TRUST" --task-channel "$target" tc-n1 2>&1)
+    expect_code 1 $? "non-channel $target must be refused: $out"
+    assert_not_trusted "$config/.claude.json" "$target" "non-channel $target was trusted"
+  done
+  pass "fm-claude-trust.sh: task-channel trust accepts only this task's four channel directories"
+}
+
 # The fail-closed half for the inbox: a spawn whose inbox registration is
 # refused must not launch a pane that would wedge on the add-directory dialog.
 test_secondmate_spawn_fails_closed_when_inbox_trust_is_refused() {
@@ -1099,6 +1122,7 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded
 test_secondmate_spawn_pretrusts_its_steering_inbox
 test_secondmate_inbox_trust_refuses_everything_but_the_channel
 test_secondmate_spawn_fails_closed_when_inbox_trust_is_refused
+test_task_channel_trust_accepts_only_the_channels
 
 test_main_home_is_trusted
 test_main_home_trust_refuses_everything_else

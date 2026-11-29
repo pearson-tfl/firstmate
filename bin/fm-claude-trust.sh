@@ -14,6 +14,7 @@
 #        fm-claude-trust.sh --secondmate-home <home> <id>
 #        fm-claude-trust.sh --lab-home <home>
 #        fm-claude-trust.sh --secondmate-inbox <inbox> <id>
+#        fm-claude-trust.sh --task-channel <dir> <id>
 #        fm-claude-trust.sh --main-home <home>
 #   <worktree>  the isolated task worktree this spawn launches into
 #   <project>   the primary checkout that worktree belongs to
@@ -26,6 +27,9 @@
 #               for any relauncher that carries that grant onto another profile,
 #               run with CLAUDE_CONFIG_DIR naming the profile the launch will
 #               use, after the inbox and its handled/ directory exist
+#   <dir>       one task-channel directory a Claude ship or scout launch for
+#               <id> grants with --add-dir (bin/fm-spawn.sh claude_add_dirs),
+#               run with CLAUDE_CONFIG_DIR naming the profile the launch uses
 #   --main-home the primary firstmate home an unattended launcher starts the
 #               main session in
 # Prints one line naming what it registered; refuses loudly on anything else.
@@ -182,6 +186,16 @@
 # record grants nothing beyond the file access --add-dir already grants.
 # Trust-only, like the other home modes.
 #
+# TASK-CHANNEL MODE. A Claude ship or scout launch passes --add-dir for each of
+# its Firstmate channel directories, and each meets the same "Adding a new
+# directory" dialog as a secondmate inbox on a profile that never trusted it.
+# The scope test is the channel's own name for <id>: the steering inbox
+# <id>.inbox holding its handled/ directory, the launch-record channel
+# operational-inbox, the brief directory <id>, or the code root's
+# .agents/skills. Like secondmate-inbox mode it must be a directory this user
+# owns carrying no Claude project configuration, only that exact directory is
+# registered, and it is trust-only.
+#
 # MAIN-HOME MODE. An unattended launcher starts the main session in the primary
 # firstmate home, which bin/fm-spawn.sh never launches into, so nothing else
 # registers it. The home has two legitimate shapes (docs/configuration.md
@@ -228,6 +242,7 @@ usage() {
   echo "       fm-claude-trust.sh --secondmate-home <home> <id>" >&2
   echo "       fm-claude-trust.sh --lab-home <home>" >&2
   echo "       fm-claude-trust.sh --secondmate-inbox <inbox> <id>" >&2
+  echo "       fm-claude-trust.sh --task-channel <dir> <id>" >&2
   echo "       fm-claude-trust.sh --main-home <home>" >&2
   exit 2
 }
@@ -259,6 +274,14 @@ case "${1:-}" in
     SUB_ID=$3
     PROJ_ARG=
     SCOPE_NOUN="secondmate inbox"
+    ;;
+  --task-channel)
+    [ "$#" -eq 3 ] || usage
+    MODE=task-channel
+    TARGET_ARG=$2
+    SUB_ID=$3
+    PROJ_ARG=
+    SCOPE_NOUN="task channel"
     ;;
   --main-home)
     [ "$#" -eq 2 ] || usage
@@ -409,12 +432,25 @@ if [ "$MODE" = worktree ]; then
     [ -n "$CANON_GIT_DIR" ] && [ "$CANON_GIT_DIR" = "$PROJ_COMMON" ] \
       || refuse "project '$PROJ_REAL' is a linked worktree whose primary checkout could not be resolved"
   fi
-elif [ "$MODE" = secondmate-inbox ]; then
-  [ -n "$SUB_ID" ] || refuse "no secondmate id was supplied, so '$TARGET_REAL' cannot be matched against its channel name"
-  [ "$(basename -- "$TARGET_REAL")" = "$SUB_ID.inbox" ] \
-    || refuse "'$TARGET_REAL' is not named '$SUB_ID.inbox', so it is not secondmate '$SUB_ID''s steering inbox"
+elif [ "$MODE" = secondmate-inbox ] || [ "$MODE" = task-channel ]; then
+  [ -n "$SUB_ID" ] || refuse "no task id was supplied, so '$TARGET_REAL' cannot be matched against its channel name"
+  channel=$(basename -- "$TARGET_REAL")
+  if [ "$MODE" = task-channel ]; then
+    case "$channel" in
+      "$SUB_ID.inbox") ;;
+      operational-inbox | "$SUB_ID") channel= ;;
+      skills) [ "$(basename -- "$(dirname -- "$TARGET_REAL")")" = .agents ] \
+        || refuse "'$TARGET_REAL' is not a .agents/skills directory, so it is not a task channel of '$SUB_ID'"
+        channel= ;;
+      *) refuse "'$TARGET_REAL' is not named '$SUB_ID.inbox', 'operational-inbox', '$SUB_ID' or '.agents/skills', so it is not a task channel of '$SUB_ID'" ;;
+    esac
+  else
+    [ "$channel" = "$SUB_ID.inbox" ] \
+      || refuse "'$TARGET_REAL' is not named '$SUB_ID.inbox', so it is not secondmate '$SUB_ID''s steering inbox"
+  fi
   [ -O "$TARGET_REAL" ] || refuse "'$TARGET_REAL' is not owned by this user"
-  [ -d "$TARGET_REAL/handled" ] && [ ! -L "$TARGET_REAL/handled" ] \
+  # A steering inbox is recognised by the handled/ directory bin/fm-spawn.sh makes for it.
+  [ -z "$channel" ] || { [ -d "$TARGET_REAL/handled" ] && [ ! -L "$TARGET_REAL/handled" ]; } \
     || refuse "'$TARGET_REAL' has no handled/ directory, so it is not a steering inbox"
   for inbox_cfg in .claude CLAUDE.md CLAUDE.local.md .mcp.json; do
     if [ -e "$TARGET_REAL/$inbox_cfg" ] || [ -L "$TARGET_REAL/$inbox_cfg" ]; then

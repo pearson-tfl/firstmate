@@ -4241,10 +4241,11 @@ rovo_config_override_flag() {
 # lazily by their first record, so they are made here: an --add-dir naming a
 # directory that does not exist at launch would leave the channel created
 # later outside the grant. The grant never covers the whole state/ (watcher
-# internals live there) or anything wider.
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+# internals live there) or anything wider. claude_add_dirs prints the
+# directories one per line; the spawn's trust registration walks the same list.
+claude_add_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
-  local state_real data_real root_real out='' d
+  local state_real data_real root_real
   local dirs=()
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
@@ -4260,9 +4261,15 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
     dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills")
     ;;
   esac
-  for d in "${dirs[@]}"; do
+  printf '%s\n' "${dirs[@]}"
+}
+
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+  local dirs out='' d
+  dirs=$(claude_add_dirs "$@") || return 1
+  while IFS= read -r d; do
     out="$out--add-dir $(shell_quote "$d") "
-  done
+  done <<<"$dirs"
   printf '%s' "$out"
 }
 
@@ -6540,6 +6547,25 @@ claude*)
       echo "error: could not pre-register Claude trust for $ID's steering inbox; refusing to launch a claude secondmate that would wedge on the add-directory dialog; $(spawn_endpoint_hint)" >&2
       exit 1
     fi
+  else
+    # A ship or scout launch grants its task channels the same way, so each one
+    # is registered on the profile this launch runs on: CLAUDE_CONFIG_DIR is
+    # already the worker account root (cswap profile included) or unset here.
+    case "$LAUNCH" in
+    *__CLAUDEADDDIRS__*)
+      channel_dirs=$(claude_add_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || channel_dirs=
+      [ -n "$channel_dirs" ] || {
+        echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant; $(spawn_endpoint_hint)" >&2
+        exit 1
+      }
+      while IFS= read -r channel_dir; do
+        "$FM_ROOT/bin/fm-claude-trust.sh" --task-channel "$channel_dir" "$ID" >/dev/null || {
+          echo "error: could not pre-register Claude trust for $ID's task channel $channel_dir; refusing to launch a claude worker that would wedge on the add-directory dialog; $(spawn_endpoint_hint)" >&2
+          exit 1
+        }
+      done <<<"$channel_dirs"
+      ;;
+    esac
   fi
   ;;
 agy)

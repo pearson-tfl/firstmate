@@ -94,6 +94,35 @@ test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one() {
   pass "rules pick the least-used allowed account, skip a forbidden one, and report the pick"
 }
 
+# Claude meets every --add-dir its profile has never trusted on an "Adding a new
+# directory" dialog firstmate cannot answer, so each directory the launch grants
+# must be trusted in the store of the profile that launch runs on - here the
+# chosen account's cswap profile - and not in the default login's store.
+test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile() {
+  local out rc id=rules-adddir dirs
+  new_case adddir
+  fm_test_cswap_accounts "$CASE" 1 1:50:50 4:0:0
+  write_rules 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a spawn under valid rules should succeed: $out"
+  assert_contains "$out" "account=cswap:4" "the spawn should launch on account 4"
+  dirs=$(python3 -c 'import shlex, sys
+a = shlex.split(sys.stdin.read())
+print("\n".join(a[i + 1] for i, x in enumerate(a) if x == "--add-dir"))' < "$CASE/launch.log")
+  [ "$(printf '%s\n' "$dirs" | grep -c .)" = 4 ] || fail "the launch should grant four task-channel dirs: $dirs"
+  python3 - "$CASE/sessions/4/.claude.json" "$HOME_DIR/user-home/.claude.json" "$dirs" <<'PY' || fail "the added dirs were not trusted on the launch's own profile"
+import json, os, sys
+store, default, dirs = sys.argv[1], sys.argv[2], sys.argv[3].split("\n")
+projects = json.load(open(store)).get("projects", {})
+missing = [d for d in dirs if projects.get(d, {}).get("hasTrustDialogAccepted") is not True]
+assert not missing, f"untrusted in {store}: {missing}"
+if os.path.exists(default):
+    leaked = [d for d in dirs if d in json.load(open(default)).get("projects", {})]
+    assert not leaked, f"leaked into the default store: {leaked}"
+PY
+  pass "a cswap launch trusts every --add-dir it grants on that account's own profile"
+}
+
 test_a_project_rule_limits_the_choice_to_its_accounts() {
   local out rc
   new_case project bb-signal-prototype
@@ -230,6 +259,7 @@ test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn()
 }
 
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
+test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
 test_a_project_rule_limits_the_choice_to_its_accounts
 test_the_per_home_claude_setting_is_refused_under_rules
 test_rules_apply_without_terminal_approval
