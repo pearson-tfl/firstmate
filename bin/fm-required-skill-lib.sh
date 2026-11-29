@@ -10,6 +10,7 @@
 # Records:
 #   a task         state/<id>.meta carries required_skills=<a,b> (bin/fm-spawn.sh
 #                  --required-skill, agreeing with the brief's machine line)
+#                  and, once relaunched, required_skills_window=<n>
 #   a brief, a     the machine line "Required skills: <a,b>" at a line start,
 #   request, or    rendered by fm_required_skills_section (bin/fm-brief.sh
 #   inbox record   --required-skill, bin/fm-send.sh --required-skill)
@@ -26,7 +27,11 @@
 # per required skill, before any other recipient report; for a marked request,
 # ordering is scoped to its correlation. Infrastructure events tagged
 # [source=firstmate] before the colon neither prove a skill nor break that
-# initial block. Helper metadata is stripped before checking that the routing
+# initial block. A task's proof window opens after the first
+# required_skills_window= status lines (absent: 0): every relaunch records the
+# current line count there (bin/fm-spawn.sh), so the replacement session must
+# prove afresh and an earlier session's lines neither satisfy nor close its
+# window. Helper metadata is stripped before checking that the routing
 # decision and shaped explanation contain non-whitespace text.
 # tests/fm-required-skill.test.sh covers these proof and ordering boundaries.
 #
@@ -104,6 +109,20 @@ fm_required_skills_from_meta() {  # <meta>
   grep '^required_skills=' "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
 
+# The task's proof-window start from <meta>: status lines before it are
+# ignored by the proof checks. 0 when unrecorded or malformed.
+fm_required_skills_window_from_meta() {  # <meta>
+  local n
+  n=$(grep '^required_skills_window=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  printf '%s' "$n"
+}
+
+# The window start a relaunch records: the current line count of <status-file>.
+fm_required_skills_window_mark() {  # <status-file>
+  if [ -f "$1" ]; then awk 'END { print NR }' "$1"; else printf '0\n'; fi
+}
+
 # 0 when <line> is a valid <kind> proof (start|shaped) for <name>, carrying
 # [corr=<corr>] before the colon when <corr> is given.
 fm_required_skill_line_proves() {  # <line> <start|shaped> <name> [corr]
@@ -149,15 +168,20 @@ fm_required_skill_line_is_proof() {  # <line>
   fm_required_skill_note_is_proof "$(status_line_note "$1")"
 }
 
-# Print, one per line, each skill in <list> with no <kind> proof in <status-file>.
-fm_required_skills_missing() {  # <status-file> <start|shaped> <comma-list> [corr]
-  local status=$1 kind=$2 list=$3 corr=${4:-} name line found candidate valid
+# Print, one per line, each skill in <list> with no <kind> proof in <status-file>,
+# reading only the lines after the first <window> (default 0).
+fm_required_skills_missing() {  # <status-file> <start|shaped> <comma-list> [corr] [window]
+  local status=$1 kind=$2 list=$3 corr=${4:-} window=${5:-0} name line found candidate valid n
+  case "$window" in *[!0-9]*) window=0 ;; esac
   local IFS=,
   for name in $list; do
     [ -n "$name" ] || continue
     found=0
+    n=0
     if [ -f "$status" ]; then
       while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        [ "$n" -gt "$window" ] || continue
         [ -n "${line//[[:space:]]/}" ] || continue
         case "${line%%:*}" in *"[source=firstmate]"*) continue ;; esac
         if [ -n "$corr" ]; then
@@ -203,11 +227,11 @@ fm_required_skill_proof_form() {  # <start|shaped> <name> [helper [corr]]
 # The done gate. Prints a one-line refusal naming every skill missing its
 # start or shaped proof and the exact form that satisfies each, and returns 1;
 # returns 0 when <list> is empty or every skill has both proofs.
-fm_required_skills_done_refusal() {  # <status-file> <comma-list> [corr]
-  local status=$1 list=$2 corr=${3:-} kind missing name what='' forms=''
+fm_required_skills_done_refusal() {  # <status-file> <comma-list> [corr] [window]
+  local status=$1 list=$2 corr=${3:-} window=${4:-0} kind missing name what='' forms=''
   [ -n "$list" ] || return 0
   for kind in start shaped; do
-    missing=$(fm_required_skills_missing "$status" "$kind" "$list" "$corr")
+    missing=$(fm_required_skills_missing "$status" "$kind" "$list" "$corr" "$window")
     [ -n "$missing" ] || continue
     case "$kind" in
       start) what="${what}${what:+; }required skill $(printf '%s' "$missing" | paste -sd, -) has no start proof before other status lines" ;;
@@ -225,10 +249,12 @@ EOF
 }
 
 # The ship/scout done gate on a task: reads required_skills= from <meta> and
-# the proofs from <state>/<id>.status. Same output contract as above.
+# the proofs from <state>/<id>.status inside the task's proof window. Same
+# output contract as above.
 fm_required_skills_task_done_refusal() {  # <state> <id> <meta>
   [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 0
-  fm_required_skills_done_refusal "$1/$2.status" "$(fm_required_skills_from_meta "$3")"
+  fm_required_skills_done_refusal "$1/$2.status" "$(fm_required_skills_from_meta "$3")" '' \
+    "$(fm_required_skills_window_from_meta "$3")"
 }
 
 # Worker-facing section carrying the machine line and both proof forms, for a

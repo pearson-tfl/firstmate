@@ -9,7 +9,8 @@
 #   usage line) must name exactly the skills the brief's "Required skills:" line
 #   records, or the spawn refuses; it writes required_skills= to the task's
 #   meta, which a relaunch keeps, and leaves the start-proof record in the
-#   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates).
+#   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates); every
+#   relaunch of such a task restarts its proof window and leaves a fresh record.
 #   --mac-reason <words> and --needs-tool <lane-tool> (repeatable) feed Dell-first
 #   placement of a fresh ship or scout spawn on a Mac home, which records
 #   mac_reason= in the task's meta (docs/configuration.md "Dell-first placement").
@@ -1128,6 +1129,8 @@ WORKFLOWS=
 WORKFLOWS_SET=0
 TRACEPARENT_SET=0
 RELAUNCH=0
+# A relaunched task's recorded required skills (read under its meta lock).
+RELAUNCH_REQUIRED_SKILLS=
 # --resume-session <prompt-file>: relaunch onto the task's recorded agent
 # session instead of a fresh one (bin/fm-control.sh's `resume` verb).
 RESUME_SESSION=0
@@ -7555,6 +7558,7 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
+  RELAUNCH_REQUIRED_SKILLS=$(fm_required_skills_from_meta "$RELAUNCH_META")
 else
   SPAWN_META_TMP="$STATE/.$ID.meta.spawn.${BASHPID:-$$}"
   SPAWN_FRESH_COMMIT_PENDING=1
@@ -7563,7 +7567,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id", keys, " ")
+      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id required_skills_window", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7590,6 +7594,8 @@ preserve_relaunch_meta() {
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   # Read by bin/fm-required-skill-lib.sh's done gate; preserved on relaunch.
   [ -z "$REQUIRED_SKILLS" ] || echo "required_skills=$REQUIRED_SKILLS"
+  # The replacement proves its skills afresh after the lines already written.
+  [ -z "$RELAUNCH_REQUIRED_SKILLS" ] || echo "required_skills_window=$(fm_required_skills_window_mark "$STATE/$ID.status")"
   # Why a Mac home started this worker on the Mac (bin/fm-dell-first.py); kept on relaunch.
   [ -z "$SPAWN_MAC_REASON" ] || echo "mac_reason=$SPAWN_MAC_REASON"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
@@ -8599,6 +8605,7 @@ esac
 # The start-proof record: the watcher's inbox ladder rings it, and keeps
 # ringing after an acknowledgement, until every required skill's start proof
 # is in the status file (bin/fm-task-inbox-lib.sh's proof gate).
+REQUIRED_SKILLS=${REQUIRED_SKILLS:-$RELAUNCH_REQUIRED_SKILLS}
 if [ -n "$REQUIRED_SKILLS" ] && ! fm_task_inbox_write "$STATE" "$ID" "$(fm_required_skills_section "$REQUIRED_SKILLS" task "$HARNESS")
 This is the start-proof record: append each start proof above to your status file, then acknowledge this record." >/dev/null; then
   echo "error: $ID launched, but its required-skill start-proof record could not be written to $STATE/$ID.inbox, so nothing will ring for the start proof; the done gate still holds - write the record with bin/fm-send.sh $ID or inspect the inbox directory" >&2

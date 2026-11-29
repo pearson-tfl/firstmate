@@ -702,16 +702,18 @@ EOF
 # The start-proof gate (bin/fm-required-skill-lib.sh owns the proof forms).
 # A record whose body carries the required-skills machine line is indexed in
 # .proof-pending when written. Its acknowledgement counts only once the task's
-# status file holds a start proof for every listed skill - carrying the
-# request's corr= token when the record is a marked secondmate request - so an
+# status file holds a start proof for every listed skill inside the task's
+# proof window - carrying the request's corr= token when the record is a
+# marked secondmate request - so an
 # acknowledged but unproven record is moved back out of handled/ and the
 # ordinary ladder above keeps ringing it and then escalates. Proven or vanished
 # entries leave the index. Runs under .seq.lock so it never races an enqueue.
 fm_task_inbox_reopen_unproven() {  # <state-dir> <task-id>
-  local state=$1 task=$2 dir idx lock name body list corr keep='' status=0
+  local state=$1 task=$2 dir idx lock name body list corr window keep='' status=0
   dir=$(fm_task_inbox_dir "$state" "$task")
   idx="$dir/.proof-pending"
   [ -s "$idx" ] || return 0
+  window=$(fm_required_skills_window_from_meta "$state/$task.meta")
   # Lazy and undirected: only a task with a start-proof record pays for it.
   # shellcheck source=/dev/null
   declare -F fm_pending_reply_extract_corr >/dev/null ||
@@ -728,7 +730,7 @@ fm_task_inbox_reopen_unproven() {  # <state-dir> <task-id>
     body=$(fm_task_inbox_body "$dir/handled/$name") || { keep="$keep$name"$'\n'; continue; }
     list=$(fm_required_skills_from_text "$body")
     corr=$(fm_pending_reply_extract_corr "$body")
-    [ -n "$(fm_required_skills_missing "$state/$task.status" start "$list" "$corr")" ] || continue
+    [ -n "$(fm_required_skills_missing "$state/$task.status" start "$list" "$corr" "$window")" ] || continue
     mv "$dir/handled/$name" "$dir/$name" || status=1
     keep="$keep$name"$'\n'
   done < "$idx"

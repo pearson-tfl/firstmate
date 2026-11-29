@@ -29,6 +29,10 @@ set -u
 . "$ROOT/bin/fm-trace-context-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-tasks-axi-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-task-inbox-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-required-skill-lib.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SPAWN="$ROOT/bin/fm-spawn.sh"
@@ -595,6 +599,47 @@ test_relaunch_preserves_durable_task_metadata() {
   fm_pr_poll_artifacts_valid "$dir/home/state" rl19 "$ROOT/bin/fm-pr-poll.sh" \
     || fail "relaunch must keep an armed PR poll authenticated"
   pass "fm-control relaunch: an armed PR poll survives replacement launch publication"
+}
+
+# A relaunch restarts the required-skill proof window: the replacement session
+# must prove its skill load afresh, an earlier session's proofs no longer count,
+# and an earlier session that wrote other lines first cannot expire the window
+# for the replacement.
+test_relaunch_restarts_the_required_skill_proof_window() {
+  local dir out rc id state status prior
+  for prior in proven unproven; do
+    id=rq-$prior
+    dir=$(new_case "reqskill-$prior" "$id")
+    add_ship_task "$dir" "$id" claude
+    state="$dir/home/state"
+    status="$state/$id.status"
+    echo "required_skills=tdd" >> "$state/$id.meta"
+    if [ "$prior" = proven ]; then
+      {
+        printf 'working [at=1]: skill-start tdd path=/s/tdd/SKILL.md route=red test first\n'
+        printf 'working [at=2]: skill-shaped tdd: red test drove the first change\n'
+      } > "$status"
+    else
+      printf 'working [at=1]: started work before proving the skill\n' > "$status"
+    fi
+    out=$(run_control "$dir" "$id" relaunch --note "continue"); rc=$?
+    expect_code 0 "$rc" "a relaunch of a required-skill task should succeed"$'\n'"$out"
+    [ "$(meta_field "$dir" "$id" required_skills)" = tdd ] || fail "the relaunch lost the required skills"
+    fm_required_skills_task_done_refusal "$state" "$id" "$state/$id.meta" >/dev/null \
+      && fail "($prior) a done was accepted before the relaunched session proved its skill"
+    assert_equals ring "$(FM_TASK_INBOX_GRACE_SECS=0 fm_task_inbox_due_action "$state" "$id" | cut -d' ' -f1)" \
+      "($prior) the relaunched session is not rung for its start proof"
+    {
+      printf 'working [at=3]: skill-start tdd path=/s/tdd/SKILL.md route=red test for the relaunch\n'
+      printf 'working [at=4]: skill-shaped tdd: red test drove the relaunch fix\n'
+    } >> "$status"
+    out=$(fm_required_skills_task_done_refusal "$state" "$id" "$state/$id.meta") \
+      || fail "($prior) the relaunched session's own proofs were refused: $out"
+    mv "$state/$id.inbox/"*.msg "$state/$id.inbox/handled/" || fail "could not acknowledge the start-proof record"
+    assert_equals quiet "$(FM_TASK_INBOX_GRACE_SECS=0 fm_task_inbox_due_action "$state" "$id" | cut -d' ' -f1)" \
+      "($prior) a proven acknowledgement still rang after the relaunch"
+  done
+  pass "fm-control relaunch: the required-skill proof window restarts for the replacement session"
 }
 
 test_traced_relaunch_keeps_an_armed_pr_poll_authenticated() {
@@ -3210,6 +3255,7 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_preserves_durable_task_metadata
+test_relaunch_restarts_the_required_skill_proof_window
 test_traced_relaunch_keeps_an_armed_pr_poll_authenticated
 test_relaunch_serializes_concurrent_durable_metadata_publication
 test_disabled_relaunch_clears_prior_trace_context
