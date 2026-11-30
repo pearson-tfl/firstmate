@@ -6,8 +6,10 @@ resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty must
 already be attributed to the exact terminal, never inferred from its screen.
 Create root: record-root <file> <handle> <processId> <workspace> atomically saves
 Orca's local create PID and kernel birth. root-fields <file> <handle> prints
-orca_process_id/orca_process_birth metadata. root-shell <handle> <workspace>
-<file> identifies the same root's childless login shell without typing a probe;
+orca_process_id/orca_process_birth metadata. handle-root <file> <handle>
+<workspace> saves the same record from the sole kernel root whose environment
+names that exact handle, for a terminal Orca opened without a create PID.
+root-shell <handle> <workspace> <file> identifies the same root's childless login shell without typing a probe;
 it does not prove that the shell parser has no unfinished input.
 Screen: empty-prompt <workspace> classifies a candidate bare rendered prompt;
 truncated history is allowed. It cannot distinguish primary from continuation
@@ -426,13 +428,8 @@ def session_census(harness, session, workspace):
     return pids
 
 
-def handle_tree(handle, workspace):
-    """Classify one Orca terminal from processes that name its handle.
-
-    empty: no process names this handle (caller may fall back).
-    shell: the handle's tree is a login shell with no non-shell child.
-    unverified: a non-shell child, several shells, or unreadable facts.
-    """
+def handle_pids(handle):
+    """PIDs of this user's processes whose environment names the exact handle."""
     marker = f'ORCA_TERMINAL_HANDLE={handle}'.encode()
     pids = []
     if sys.platform == 'linux':
@@ -457,6 +454,31 @@ def handle_tree(handle, workspace):
                 continue
             if item and item['env'].get('ORCA_TERMINAL_HANDLE') == handle:
                 pids.append(pid)
+    return pids
+
+
+def handle_root(record, handle, workspace):
+    """Bind a new worktree's first terminal to the sole root naming its handle.
+
+    Orca omits the create PID when worktree creation opens the terminal, but
+    the terminal's shell carries ORCA_TERMINAL_HANDLE. Zero or several roots,
+    or a root outside the workspace, leave the identity unproven.
+    """
+    pids = handle_pids(handle)
+    roots = [pid for pid in pids if (item := kernel(pid)) and item['ppid'] not in pids]
+    if len(roots) != 1 or not same_folder(cwd(roots[0]), workspace):
+        raise ValueError('no unique process root names the terminal handle')
+    record_root(record, handle, roots[0], workspace)
+
+
+def handle_tree(handle, workspace):
+    """Classify one Orca terminal from processes that name its handle.
+
+    empty: no process names this handle (caller may fall back).
+    shell: the handle's tree is a login shell with no non-shell child.
+    unverified: a non-shell child, several shells, or unreadable facts.
+    """
+    pids = handle_pids(handle)
     if not pids:
         return 'empty'
     shells = []
@@ -765,6 +787,12 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['record-root'] and len(sys.argv) == 6:
         try:
             record_root(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['handle-root'] and len(sys.argv) == 5:
+        try:
+            handle_root(*sys.argv[2:])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             raise SystemExit(2)
         raise SystemExit(0)
