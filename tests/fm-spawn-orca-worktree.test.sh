@@ -22,6 +22,9 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 SPAWN="$ROOT/bin/fm-spawn.sh"
+# The Orca login shell is zsh; a host without zsh (the Linux CI runners) checks
+# the same POSIX resume snippet under sh instead.
+if command -v zsh >/dev/null 2>&1; then PIN_SHELL=(zsh -f); else PIN_SHELL=(sh); fi
 TMP_ROOT=$(fm_test_tmproot fm-spawn-orca-worktree)
 
 # make_orca_fakebin <dir>: a fake `orca` CLI that performs a REAL `git
@@ -1140,11 +1143,11 @@ test_orca_ordinary_claude_pin_writes_default_record() {
   [ -n "$wt" ] || fail "meta did not record a worktree"
   grep -RFx default "$case_dir/xdg-state/firstmate/orca-claude-pin" >/dev/null \
     || fail "the pin record for an ordinary pin must be 'default'"
-  # shellcheck disable=SC2016 # zsh -c must expand $1/$2, not this test shell
+  # shellcheck disable=SC2016 # the pin shell must expand $1/$2, not this test shell
   resume_dir=$(
     env CLAUDE_CONFIG_DIR=/orca/managed ORCA_TERMINAL_HANDLE=term-1 XDG_STATE_HOME="$case_dir/xdg-state" \
       HOME="$case_dir/user-home" \
-      /bin/zsh -f -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' \
+      "${PIN_SHELL[@]}" -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-unset}"' \
       zsh "$wt" "$ROOT/bin/fm-orca-claude-pin.sh"
   )
   [ "$resume_dir" = unset ] || fail "a default record must unset CLAUDE_CONFIG_DIR, got $resume_dir"
@@ -1337,19 +1340,19 @@ test_orca_cswap_pin_reaches_launch_and_resume_env() {
   [ -d "$case_dir/xdg-state/firstmate/orca-claude-pin" ] || fail "spawn did not write an Orca Claude pin record directory"
   grep -RFx "$pin_root" "$case_dir/xdg-state/firstmate/orca-claude-pin" >/dev/null \
     || fail "the pin record must contain the cswap root $pin_root"
-  # shellcheck disable=SC2016 # zsh -c must expand $1/$2, not this test shell
+  # shellcheck disable=SC2016 # the pin shell must expand $1/$2, not this test shell
   resume_dir=$(
     env -u CLAUDE_CONFIG_DIR ORCA_TERMINAL_HANDLE=term-1 XDG_STATE_HOME="$case_dir/xdg-state" \
       HOME="$case_dir/user-home" \
-      /bin/zsh -f -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-}"' \
+      "${PIN_SHELL[@]}" -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-}"' \
       zsh "$wt" "$ROOT/bin/fm-orca-claude-pin.sh"
   )
   [ "$resume_dir" = "$pin_root" ] || fail "the resume snippet must export the pinned root, got ${resume_dir:-<empty>}"
-  # shellcheck disable=SC2016 # zsh -c must expand $1/$2, not this test shell
+  # shellcheck disable=SC2016 # the pin shell must expand $1/$2, not this test shell
   resume_dir=$(
     env -u CLAUDE_CONFIG_DIR -u ORCA_TERMINAL_HANDLE XDG_STATE_HOME="$case_dir/xdg-state" \
       HOME="$case_dir/user-home" \
-      /bin/zsh -f -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-}"' \
+      "${PIN_SHELL[@]}" -c 'cd -- "$1" && . "$2" && printf %s "${CLAUDE_CONFIG_DIR-}"' \
       zsh "$wt" "$ROOT/bin/fm-orca-claude-pin.sh"
   )
   [ -z "$resume_dir" ] || fail "the resume snippet must be inert without ORCA_TERMINAL_HANDLE, got $resume_dir"

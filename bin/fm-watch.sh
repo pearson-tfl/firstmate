@@ -4811,8 +4811,15 @@ EOF
             exit 1
           fi
           retire_merged_pr_poll "$id"
-          "$SCRIPT_DIR/fm-landed-cleanup.sh" "$id" || true
+          # Teardown takes this task's control lock itself, so release it first.
+          # Its output stays off this watcher's wake stream.
           pr_poll_control_release || watcher_fail_exit
+          landed_cleanup_rc=0
+          "$SCRIPT_DIR/fm-landed-cleanup.sh" "$id" </dev/null >/dev/null 2>&1 || landed_cleanup_rc=$?
+          case "$landed_cleanup_rc" in
+            0|4) ;;
+            *) triage_log "landed cleanup for $id did not finish (rc=$landed_cleanup_rc); the next session start will retry" ;;
+          esac
           touch "$STATE/.last-check"
           if [ "$FM_MERGE_OUTCOME_ALREADY_RECORDED" = true ]; then
             triage_log "absorbed duplicate merged PR poll result for $id"

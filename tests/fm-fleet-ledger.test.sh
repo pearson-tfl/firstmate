@@ -98,8 +98,9 @@ run_lifecycle() {
   git -C "$WT_DIR" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
     commit -qm 'landed'
   printf 'local_done_head=%s\n' "$(git -C "$WT_DIR" rev-parse HEAD)" >> "$HOME_DIR/state/$TASK.meta"
+  # The local merge runs the ordinary cleanup itself (bin/fm-landed-cleanup.sh).
   out=$(in_home "$ROOT/bin/fm-merge-local.sh" "$TASK" 2>&1) || fail "local merge failed: $out"
-  out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" 2>&1) || fail "teardown failed: $out"
+  [ ! -e "$HOME_DIR/state/$TASK.meta" ] || fail "cleanup did not run after the local merge: $out"
 }
 
 ledger_rows() {  # <jq filter>: print one compact row per ledger record

@@ -157,6 +157,7 @@ SH
   post=$(live_identity)
   [ -n "$post" ] && [ "$post" != "$pre" ] \
     || fail "refresh-retry: the arm's identity did not change across its exec, so the case proves nothing"
+  # shellcheck disable=SC2329 # Polled indirectly by wait_until.
   record_current() {
     now=$(awk -F '\t' -v pid="$arm" '$2 == pid { print $3 }' "$home/state/.supervision-host")
     [ "$now" = "$post" ]

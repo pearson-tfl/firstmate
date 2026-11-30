@@ -74,7 +74,7 @@ case "${1:-}" in
     BEST_EFFORT=${FM_HOME_SUMMARY_WORKER_BEST_EFFORT:-0}
     ;;
   --_after-failure)
-    HOME_SUMMARY_MODE=after-failure
+    HOME_SUMMARY_MODE='after-failure'
     BEST_EFFORT=${FM_HOME_SUMMARY_WORKER_BEST_EFFORT:-0}
     ;;
   -h|--help) usage; exit 0 ;;

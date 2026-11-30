@@ -194,7 +194,12 @@ CACHE_STATE=${FM_STATE_OVERRIDE:-${FM_HOME:+$FM_HOME/state}}
 if [ "$CACHE_TTL" -gt 0 ] && [ -n "$CACHE_STATE" ] && [ -n "${1:-}" ] && [ "${1##*/}" = "$1" ] && [ "${1#.}" = "$1" ]; then
   CACHE_DIR=$CACHE_STATE/.crew-state-cache
   CACHE_FILE=$CACHE_DIR/$1
-  printf -v CACHE_STARTED '%(%s)T' -1
+  # printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 forks date.
+  if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
+    printf -v CACHE_STARTED '%(%s)T' -1
+  else
+    CACHE_STARTED=$(date +%s)
+  fi
   if [ -f "$CACHE_FILE" ] && crew_state_cache_inputs_unchanged "$1" "$CACHE_FILE" "$CACHE_FILE" \
     && { IFS= read -r cached_at && IFS= read -r cached_line; } < "$CACHE_FILE" 2>/dev/null; then
     case "$cached_at" in

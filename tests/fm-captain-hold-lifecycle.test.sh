@@ -2854,9 +2854,9 @@ test_retained_row_artifacts_survive_captain_answers() {
     FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-merge-local.sh" "$local_id" \
     > "$home/local-merge.out" 2> "$home/local-merge.err" \
     || fail "approved local merge failed: $(cat "$home/local-merge.err")"
-  run_teardown "$home" "$local_id" > "$home/local-teardown.out" \
-    2> "$home/local-teardown.err" \
-    || fail "released local cleanup failed: $(cat "$home/local-teardown.err")"
+  # The local merge runs the ordinary cleanup itself (bin/fm-landed-cleanup.sh).
+  [ ! -e "$home/state/$local_id.meta" ] \
+    || fail "released local cleanup did not run after the merge: $(cat "$home/local-merge.err")"
 
   released_id=sample-released-report
   released_pr=https://github.com/sample/sample/pull/24
@@ -3823,7 +3823,7 @@ test_merge_entrypoints_refuse_a_reused_task_incarnation() {
 test_merge_entrypoints_serialize_forced_teardown_before_task_reads() {
   local home id pr repo wt ready release merge_pid teardown_rc merge_rc real_grep
   local local_home local_id local_repo local_wt local_ready local_release local_pid
-  local local_teardown_rc local_merge_rc real_git before after i
+  local local_teardown_rc local_merge_rc real_git before after i refused_kept_meta
 
   home=$(make_home teardown-race-pr-entrypoint)
   configure_merged_github "$home"
@@ -3884,6 +3884,9 @@ SH
     > "$home/race-pr-teardown.out" 2> "$home/race-pr-teardown.err"
   teardown_rc=$?
   set -e
+  # Read before the merge resumes: its own cleanup then removes the record.
+  refused_kept_meta=0
+  [ ! -e "$home/state/$id.meta" ] || refused_kept_meta=1
   : > "$release"
   wait "$merge_pid"
   merge_rc=$?
@@ -3896,7 +3899,7 @@ SH
     "$home/race-pr-teardown.err" \
     "PR cleanup was not refused by the merge's task control lock"
   [ "$merge_rc" -eq 0 ] || fail "the serialized PR merge failed after cleanup was refused"
-  assert_present "$home/state/$id.meta" "the refused PR cleanup removed task metadata"
+  [ "$refused_kept_meta" = 1 ] || fail "the refused PR cleanup removed task metadata"
   assert_grep 'pr merge 33 ' "$home/gh.log" \
     "the serialized PR merge did not reach the forge after cleanup was refused"
 
@@ -3969,6 +3972,9 @@ SH
     > "$local_home/race-local-teardown.out" 2> "$local_home/race-local-teardown.err"
   local_teardown_rc=$?
   set -e
+  # Read before the merge resumes: its own cleanup then removes the record.
+  refused_kept_meta=0
+  [ ! -e "$local_home/state/$local_id.meta" ] || refused_kept_meta=1
   : > "$local_release"
   wait "$local_pid"
   local_merge_rc=$?
@@ -3983,8 +3989,7 @@ SH
     "local cleanup was not refused by the merge's task control lock"
   [ "$local_merge_rc" -eq 0 ] || fail "the serialized local merge failed after cleanup was refused"
   [ "$after" != "$before" ] || fail "the serialized local merge did not fast-forward main"
-  assert_present "$local_home/state/$local_id.meta" \
-    "the refused local cleanup removed task metadata"
+  [ "$refused_kept_meta" = 1 ] || fail "the refused local cleanup removed task metadata"
   pass "merge entrypoints own task state before forced cleanup can retire it"
 }
 
@@ -4019,11 +4024,9 @@ test_released_merge_passes_the_entrypoint_and_lands() {
     "the approved merge remained captain-held after its release"
   run_pr_merge "$home" "$id" "$pr" > "$home/merge.out" 2> "$home/merge.err" \
     || fail "the released merge was refused: $(cat "$home/merge.err")"
-  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
-    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
-    > "$home/teardown.out" 2> "$home/teardown.err" \
-    || fail "the released merge cleanup failed: $(cat "$home/teardown.err")"
+  # The PR merge runs the ordinary cleanup itself (bin/fm-landed-cleanup.sh).
+  [ ! -e "$home/state/$id.meta" ] \
+    || fail "the released merge cleanup did not run after the merge: $(cat "$home/merge.err")"
   json=$(run_bearings "$home") || fail "Bearings failed after the released merge lifecycle"
   printf '%s' "$json" | jq -e --arg id "$id" --arg pr "$pr" \
     '.landed | any(.id == $id and .artifact == $pr)' >/dev/null \
