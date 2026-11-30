@@ -374,6 +374,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/helm-transfer.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/codex-app-backend.md",
       "audience": "operator-current"
     },

@@ -68,8 +68,11 @@ elif args[:2] == ['orchestration', 'send']:
     if os.environ.get('HELM_FIXTURE_DROP_SEND_REPLY') == '1':
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            observed = subprocess.run(['bash', str(code / 'bin/fm-helm-transfer.sh'), 'status'],
-                                      env=env, capture_output=True, text=True, check=True)
+            observer = {key: value for key, value in env.items()
+                        if key not in ('FM_HOME', 'FM_LOCK_HOLDER', 'FM_LOCK_RECEIPT')}
+            observed = subprocess.run(['bash', str(code / 'bin/fm-helm-transfer.sh'),
+                                       'status', '--home', env['FM_HOME']],
+                                      env=observer, capture_output=True, text=True, check=True)
             status = json.loads(observed.stdout)
             if status.get('kernel', {}).get('pid') == child.pid or (root / 'published-receipt').exists():
                 break

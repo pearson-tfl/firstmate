@@ -58,6 +58,10 @@ class Transfer:
         self.args = args
         self.token = secrets.token_hex(16)
         self.tx = None
+        # Refuse before the bot slot, journal, helm, pane or lock can change.
+        # This is observation only; it grants no coordinator permission.
+        self.initial_visibility = (processes.visibility(home.home)
+                                   if args.action in ('forward', 'rollback') else None)
 
     @contextlib.contextmanager
     def bot_fence(self):
@@ -216,10 +220,9 @@ class Transfer:
             return True
         if processes.same(self.tx['original']['server'], item):
             return True
-        # Worker launch explicitly strips the coordinator's holder and receipt.
-        # Preserve the fleet: inheriting FM_HOME alone never authorizes a kill.
-        env = item['env']
-        return bool(env.get('FM_TASK_ID') and env.get('FM_LOCK_HOLDER') != 'claude')
+        # A worker marker is not kernel proof that a home consumer is inert.
+        # Preserve outside workers by refusing, never by killing or hiding them.
+        return False
 
     def stop(self, owner, label, extra_root=None):
         roots = [owner['kernel']]
@@ -257,12 +260,17 @@ class Transfer:
             if processes.same(actor, processes.kernel(actor['pid'])):
                 os.kill(actor['pid'], signal.SIGSTOP)
         permitted = set(expected)
-        unknown = [x for x in self.homes() if x['pid'] not in permitted]
-        if unknown:
+        try:
+            unknown = [x for x in self.homes() if x['pid'] not in permitted]
+            if unknown:
+                raise Refused('unknown home consumer remains: ' + ','.join(str(x['pid']) for x in unknown))
+        except (OSError, Refused):
+            # A visibility loss after freezing must leave the outgoing actors
+            # running, not indefinitely stopped with their claim still held.
             for actor in expected.values():
                 if processes.same(actor, processes.kernel(actor['pid'])):
                     os.kill(actor['pid'], signal.SIGCONT)
-            raise Refused('unknown home consumer remains: ' + ','.join(str(x['pid']) for x in unknown))
+            raise
         put(self.h.private / (label + '-stopping.json'), {'owner': owner, 'tree': list(expected.values())})
         for actor in sorted(expected.values(), key=lambda x: x['pid'] == owner['kernel']['pid']):
             current = processes.kernel(actor['pid'])
@@ -358,6 +366,7 @@ class Transfer:
             self.tx = {'schema': 'fm-helm-transfer.v1', 'home': str(self.h.home),
                        'operator': self.token, 'controller': processes.kernel(os.getpid()),
                        'phase': 'fenced', 'original': snapshot, 'code_root': str(ROOT.parent),
+                       'visibility_before': self.initial_visibility,
                        'helm_before': read(self.h.home / 'config/helm', optional=True),
                        'pin_before': original_pin, 'bot_folder': str(folder),
                        'bot': self.args.bot, 'orca': self.orca_command(),
@@ -427,7 +436,11 @@ class Transfer:
         remaining = self.homes()
         if current or remaining:
             pids = sorted({item['pid'] for item in remaining} | ({current['pid']} if current else set()))
-            raise Refused('outgoing bot/consumer still exists; no cold reacquisition; pids=' + str(pids))
+            details = [{'pid': item['pid'], 'ppid': item['ppid'], 'uid': item['uid'],
+                        'birth': item['birth'], 'executable': Path(item['argv'][0]).name}
+                       for item in remaining]
+            raise Refused('outgoing bot/consumer still exists; no cold reacquisition; pids='
+                          + str(pids) + '; consumers=' + json.dumps(details))
         self.h.claim(owner)
         if read(self.h.state / '.lock-session') != owner['session'] + '\n':
             raise Refused('outgoing bot conversation changed')
@@ -495,7 +508,8 @@ class Transfer:
                     return self.h.status()
             # A reverse explicitly revokes a still-waiting forward controller.
             # That controller checks its nonce before every later mutation.
-            self.tx.update(operator=self.token, controller=processes.kernel(os.getpid()), phase='fenced')
+            self.tx.update(operator=self.token, controller=processes.kernel(os.getpid()),
+                           phase='fenced', reverse_visibility_before=self.initial_visibility)
             self.save()
             text(self.h.home / 'config/helm', 'none\n')
             self.resolve_send()

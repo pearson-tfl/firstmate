@@ -1,7 +1,5 @@
 # Receipt-managed primary transfer
 
-Audience: maintainer/operator.
-
 `bin/fm-helm-transfer.sh` owns an opt-in Claude primary's admission and reversible tmux-to-native-Orca transfer.
 It does not select a worker startup policy, change an Orca global command override, or authorize a live-home move.
 Unmanaged homes retain the existing `fm-lock.sh` and SessionStart behavior.
@@ -18,8 +16,19 @@ FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh forward \
   --socket /absolute/private-tmux.sock --pane %0 \
   --bot firstmate --prompt-file /absolute/scratch-handoff.md
 FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh rollback
-FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh status
+env -u FM_HOME -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT \
+  bin/fm-helm-transfer.sh status --home /absolute/scratch-home
 ```
+
+## Visibility prerequisite
+
+A transition first checks kernel arguments and environment visibility for every live process whose effective UID is the home owner's.
+Zombies cannot act and are skipped; executable names and worker markers never exempt a process.
+Transient unreadable observations are retried for a bounded interval against the same PID and fresh birth identity.
+A persistent unreadable process refuses before bot-slot, journal, helm, pane or claim mutations, naming the PID in its diagnostic.
+A readable home-bound process outside the attributed seat and operator trees refuses rather than being ignored or killed.
+The read-only `visibility` action reports the actual effective-UID and OS scope; it does not grant admission.
+Read-only observers select their resource with `--home` and must not inherit coordinator `FM_HOME`, holder or receipt.
 
 Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, stops the attributed coordinator tree and detached coordinator actors, and proves their absence before conditional release through `fm-lock.sh`.
@@ -81,5 +90,14 @@ Its declared CLI version and emitted hook JSON are fixture data, not vendor evid
 Positive receipt state is created by the product's public commands, not by writing permission/owner fixtures.
 It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies and kill windows around receipt/SID publication.
 These are portable protocol results only.
+Where the shared Linux host has protected same-effective-UID processes, portable positives may run in a fresh scratch PID namespace with its own procfs:
+
+```sh
+unshare --user --map-root-user --pid --fork --mount-proc -- \
+  bash bin/fm-test-run.sh tests/fm-helm-transfer.test.sh
+```
+
+That evidence covers only the reported namespace and private scratch homes, never visibility or native operation on the host.
+A missing namespace capability or a persistently unreadable in-scope process is a reported limitation, not a skipped consumer or a positive result.
 Native Claude/Orca normal/crash peer round trips and rendered Chat verification remain a separate post-deployment guard, as recorded in [runtime verification](verification/runtime-backends.md#receipt-managed-primary-transfer).
 No portable result authorizes a live-home handover.

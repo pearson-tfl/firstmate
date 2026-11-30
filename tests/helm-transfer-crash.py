@@ -19,7 +19,12 @@ class InterruptedTransfer(unittest.TestCase):
     def test_original_restored_if_killed_after_native_sid_publish_before_hook_ack(self):
         self.exercise('session')
 
-    def exercise(self, fault):
+    def test_unknown_home_consumer_refuses_without_killing_it_or_releasing_claim(self):
+        for worker_marker in (False, True):
+            with self.subTest(worker_marker=worker_marker):
+                self.exercise('unknown', worker_marker=worker_marker)
+
+    def exercise(self, fault, *, worker_marker=False):
         code = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory(prefix='fm-helm-crash.') as temporary:
             root = Path(temporary)
@@ -49,7 +54,10 @@ class InterruptedTransfer(unittest.TestCase):
                                       text=True, check=check, timeout=150)
 
             def status():
-                return json.loads(run('bash', entry, 'status').stdout)
+                observer = {key: value for key, value in env.items()
+                            if key not in ('FM_HOME', 'FM_LOCK_HOLDER', 'FM_LOCK_RECEIPT')}
+                return json.loads(run('bash', entry, 'status', '--home', str(home),
+                                      environment=observer).stdout)
 
             # The server is inert; only the pane receives coordinator admission.
             command = shlex.join(['bash', entry, 'run', '--transport', 'tmux', '--',
@@ -62,12 +70,13 @@ class InterruptedTransfer(unittest.TestCase):
             operator = dict(env, HOME=str(root / 'user'),
                             ORCA_CLI_COMMAND=str(code / 'tests/fixtures/helm-orca.py'),
                             HELM_FIXTURE_DROP_SEND_REPLY='1')
-            if fault != 'owner':
+            if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
-            if fault == 'session':
+            if fault in ('session', 'unknown'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
             forwarding = None
+            stray = None
             try:
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
@@ -79,11 +88,32 @@ class InterruptedTransfer(unittest.TestCase):
                     captured = run('tmux', '-S', socket, 'capture-pane', '-p', '-t', pane, check=False)
                     self.fail('original fixture did not adopt: ' + repr(original) + '\n' + captured.stdout + captured.stderr)
                 output = root / 'forward.out'
+                if fault == 'unknown':
+                    stray_env = dict(os.environ, FM_HOME=str(home))
+                    for key in ('FM_LOCK_HOLDER', 'FM_LOCK_RECEIPT', 'FM_TASK_ID'):
+                        stray_env.pop(key, None)
+                    if worker_marker:
+                        stray_env['FM_TASK_ID'] = 'negative-worker-marker'
+                    # Actual owned process, outside the seat tree. FM_HOME is
+                    # census data only, never a coordinator admission grant.
+                    stray = subprocess.Popen(['/bin/sleep', '90'], env=stray_env)
                 with output.open('w') as log:
                     forwarding = subprocess.Popen(
                         ['bash', entry, 'forward', '--socket', socket, '--pane', pane,
                          '--bot', 'firstmate', '--prompt-file', str(root / 'request.md')],
                         env=operator, stdout=log, stderr=subprocess.STDOUT)
+                if fault == 'unknown':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0)
+                    self.assertIn('unknown home consumer', output.read_text())
+                    self.assertEqual(status()['kernel'], original['kernel'])
+                    self.assertEqual(status()['receipt'], original['receipt'])
+                    self.assertIsNone(stray.poll(), 'unknown process must not be killed')
+                    stray.terminate()
+                    stray.wait(timeout=5)
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr)
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
                     if fault == 'session' and (root / 'published-session').exists():
@@ -120,6 +150,9 @@ class InterruptedTransfer(unittest.TestCase):
                 self.assertNotEqual(restored['receipt'], incoming_receipt)
                 self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
             finally:
+                if stray and stray.poll() is None:
+                    stray.terminate()
+                    stray.wait(timeout=5)
                 if forwarding and forwarding.poll() is None:
                     forwarding.terminate()
                     forwarding.wait(timeout=10)

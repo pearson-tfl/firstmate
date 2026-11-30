@@ -24,8 +24,19 @@ cleanup() {
 trap cleanup EXIT
 TRANSFER="$ROOT/bin/fm-helm-transfer.sh"
 LOCK_SH="$ROOT/bin/fm-lock.sh"
+status_for() {
+  # An observer selects a resource; it is not a home-bound coordinator actor.
+  env -u FM_HOME -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT \
+    bash "$TRANSFER" status --home "$1"
+}
 home="$TMP_ROOT/home"
 mkdir -p "$home/state" "$home/config"
+visibility=$(FM_HOME="$home" bash "$TRANSFER" visibility)
+printf '%s\n' "$visibility" | python3 -c 'import json,os,sys; p=json.load(sys.stdin); assert p["complete"] and p["effective_uid"] == os.geteuid() and p["inspected"] > 0'
+[ ! -e "$home/state/.helm" ] || fail 'visibility probe mutated coordinator admission'
+pass 'initial effective-owner visibility is explicit and does not grant admission'
+python3 "$ROOT/tests/helm-process-observation.py" "$ROOT/bin" \
+  || fail 'bounded kernel observation regression failed'
 # The fixture crosses exactly the same executable/receipt seam as Claude,
 # without manufacturing a CLAUDE_PID or trusting a fake vendor session id.
 # shellcheck disable=SC2016 # Variables belong to the admitted child, not this caller.
@@ -71,7 +82,7 @@ env -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_CONFIG_OVERRIDE \
   LOCK_LIB="$ROOT/bin/fm-session-lock-lib.sh" \
   bash -c '. "$LOCK_LIB"; fm_session_lock_owned_by_self "$FM_HOME/state"' || rc=$?
 [ "$rc" -ne 0 ] || fail 'hook ownership library accepted a same-name foreign session'
-status=$(FM_HOME="$home" bash "$TRANSFER" status)
+status=$(status_for "$home")
 assert_contains "$status" '"transport": "tmux"' 'public status names the actual admission transport'
 printf 'finish\n' > "$home/finish"
 wait "$OWNER_PID" || fail "admitted process could not release its exact claim: $(cat "$TMP_ROOT/owner.out")"
@@ -165,7 +176,7 @@ launch_command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' 
 pane=$(tmux -S "$TEST_SOCKET" -f /dev/null new-session -d -s helm -P -F '#{pane_id}' "$launch_command")
 ready=0
 for _ in $(seq 1 600); do
-  status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+  status=$(status_for "$FIXTURE_ROOT/home")
   if [[ "$status" == *portable-original* ]]; then ready=1; break; fi
   sleep 0.1
 done
@@ -177,7 +188,7 @@ HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
   bash "$TRANSFER" forward --socket "$TEST_SOCKET" --pane "$pane" \
   --bot firstmate --prompt-file "$FIXTURE_ROOT/request.md" > "$TMP_ROOT/forward.out" 2>&1 \
   || fail "one-command forward failed: $(cat "$TMP_ROOT/forward.out")"
-status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+status=$(status_for "$FIXTURE_ROOT/home")
 assert_contains "$status" '"transport": "bot"' 'forward admits the bot, not a same-name tmux seat'
 assert_contains "$status" 'portable-bot' 'forward waits for the incoming native hook to bind its distinct trusted session'
 bot_before=$status
@@ -193,7 +204,7 @@ env -u FM_HOME HOME="$FIXTURE_ROOT/user" \
   > "$TMP_ROOT/rotation-send.out"
 rotated=0
 for _ in $(seq 1 80); do
-  status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+  status=$(status_for "$FIXTURE_ROOT/home")
   if python3 -c 'import json,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); sys.exit(not (b.get("alive") and b.get("adopted") and a.get("kernel") != b.get("kernel") and a.get("receipt") != b.get("receipt")))' "$bot_before" "$status"; then
     rotated=1; break
   fi
@@ -206,7 +217,7 @@ HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
   HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" HELM_FIXTURE_HOME="$FIXTURE_ROOT/home" \
   bash "$TRANSFER" rollback > "$TMP_ROOT/back.out" 2>&1 \
   || fail "one-command reverse failed: $(cat "$TMP_ROOT/back.out")"
-status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+status=$(status_for "$FIXTURE_ROOT/home")
 assert_contains "$status" '"transport": "tmux"' 'reverse restores tmux admission'
 assert_contains "$status" 'portable-original' 'reverse resumes the original trusted conversation'
 resumed_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["pid"])')
@@ -216,7 +227,7 @@ pass 'one shipped forward and one shipped reverse preserve the original conversa
 printf 'portable-after-resume\n' > "$FIXTURE_ROOT/home/new-context"
 changed=0
 for _ in $(seq 1 40); do
-  status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+  status=$(status_for "$FIXTURE_ROOT/home")
   if [[ "$status" == *portable-after-resume* ]]; then changed=1; break; fi
   sleep 0.1
 done
@@ -225,7 +236,7 @@ HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
   ORCA_CLI_COMMAND="$ROOT/tests/fixtures/helm-orca.py" \
   bash "$TRANSFER" rollback > "$TMP_ROOT/back-again.out" 2>&1 \
   || fail "completed reverse was not idempotent: $(cat "$TMP_ROOT/back-again.out")"
-status=$(FM_HOME="$FIXTURE_ROOT/home" bash "$TRANSFER" status)
+status=$(status_for "$FIXTURE_ROOT/home")
 assert_contains "$status" 'portable-after-resume' 'completed reverse must not resurrect a stale conversation'
 current_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["pid"])')
 assert_equals "$resumed_pid" "$current_pid" 'idempotent reverse never replaces a progressed original seat'

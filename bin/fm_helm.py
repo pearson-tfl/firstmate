@@ -433,7 +433,7 @@ class Home:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('run', 'status', 'lock-check', 'owned', 'hook-adopt',
-                                          'forward', 'rollback', 'resume-exec', 'hook-owned'))
+                                          'forward', 'rollback', 'resume-exec', 'hook-owned', 'visibility'))
     parser.add_argument('--home')
     parser.add_argument('--transport', choices=('tmux', 'bot'))
     parser.add_argument('--operation', default='acquire')
@@ -452,6 +452,8 @@ def main():
             home.launch(args.transport, argv[split + 1:])
         elif args.action == 'status':
             print(json.dumps(home.status()))
+        elif args.action == 'visibility':
+            print(json.dumps(processes.visibility(home.home)))
         elif args.action == 'owned':
             home.owned()
         elif args.action == 'hook-adopt':

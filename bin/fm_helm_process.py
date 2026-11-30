@@ -10,8 +10,11 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import time
 
 _BOOT = None
+OBSERVATION_ATTEMPTS = 7
+OBSERVATION_INTERVAL = .2
 
 
 class BsdInfo(ctypes.Structure):
@@ -76,16 +79,23 @@ def mac_args(pid):
 def kernel(pid):
     """Small immutable identity + parent, or None for an exited/zombie PID."""
     pid = int(pid)
-    if pid < 2:
+    if pid < 1:
         return None
     if sys.platform == 'linux':
         try:
             proc = Path('/proc') / str(pid)
             row = (proc / 'stat').read_bytes()
             fields = row[row.rfind(b')') + 1:].split()
-            if fields[0] == b'Z':
+            if fields[0] in (b'Z', b'X', b'x'):
                 return None
-            return {'pid': pid, 'ppid': int(fields[1]), 'uid': proc.stat().st_uid,
+            # proc inode ownership changes for nondumpable processes; it is
+            # not the task's effective credential. Uid lists real/effective/
+            # saved/filesystem IDs in that order, from the kernel status API.
+            credentials = [line.split()[1:] for line in (proc / 'status').read_bytes().splitlines()
+                           if line.startswith(b'Uid:')]
+            if len(credentials) != 1 or len(credentials[0]) != 4:
+                raise OSError('kernel effective UID unavailable: ' + str(pid))
+            return {'pid': pid, 'ppid': int(fields[1]), 'uid': int(credentials[0][1]),
                     'birth': [boot(), int(fields[19])]}
         except (FileNotFoundError, ProcessLookupError):
             return None
@@ -114,25 +124,38 @@ def same(left, right):
 
 
 def process(pid):
-    before = kernel(pid)
-    if not before:
-        return None
-    try:
-        if sys.platform == 'darwin':
-            argv, env = mac_args(pid)
-        else:
-            root = Path('/proc') / str(pid)
-            argv = [os.fsdecode(v) for v in (root / 'cmdline').read_bytes().split(b'\0')[:-1]]
-            env = pairs((root / 'environ').read_bytes().split(b'\0'))
-    except (FileNotFoundError, ProcessLookupError):
-        if not same(before, kernel(pid)):
-            return None
-        raise
-    if not same(before, kernel(pid)):
-        return None
-    if not argv:
-        raise OSError('live process has no readable kernel argv')
-    return dict(before, argv=argv, env=env)
+    """Re-read transient OS observations without following a reused PID."""
+    expected = None
+    failure = 'kernel identity unavailable'
+    for attempt in range(OBSERVATION_ATTEMPTS):
+        try:
+            before = kernel(pid)
+            if not before or (expected and not same(expected, before)):
+                return None
+            expected = before
+            if sys.platform == 'darwin':
+                argv, env = mac_args(pid)
+            else:
+                root = Path('/proc') / str(pid)
+                argv = [os.fsdecode(v) for v in (root / 'cmdline').read_bytes().split(b'\0')[:-1]]
+                env = pairs((root / 'environ').read_bytes().split(b'\0'))
+            if not same(expected, kernel(pid)):
+                return None
+            if not argv:
+                raise OSError('live process has no readable kernel argv')
+            return dict(before, argv=argv, env=env)
+        except OSError as error:
+            failure = str(error)
+            try:
+                after = kernel(pid)
+                if not after or (expected and not same(expected, after)):
+                    return None
+            except OSError:
+                pass
+        if attempt + 1 < OBSERVATION_ATTEMPTS:
+            time.sleep(OBSERVATION_INTERVAL)
+    raise OSError('process ' + str(pid) + ' remains unreadable after '
+                  + str(OBSERVATION_ATTEMPTS) + ' observations: ' + failure)
 
 
 def ancestor(root, child):
@@ -146,8 +169,10 @@ def ancestor(root, child):
     return False
 
 
-def inventory():
-    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,uid='],
+def inventory(owner_uid=None):
+    if owner_uid is None:
+        owner_uid = os.geteuid()
+    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,euid='],
                                   text=True, timeout=5)
     rows = []
     for line in out.splitlines():
@@ -155,7 +180,7 @@ def inventory():
         if len(values) != 3 or not all(v.isdigit() for v in values):
             raise OSError('process inventory unreadable')
         pid, parent, uid = map(int, values)
-        if uid == os.getuid():
+        if uid == owner_uid:
             rows.append((pid, parent))
     if not rows:
         raise OSError('empty process inventory')
@@ -173,49 +198,36 @@ def tree(root):
     return [item for pid in sorted(found) if (item := kernel(pid))]
 
 
-def coordinator_candidate(pid):
-    """Executable discovery before kernel-env attribution, not ps titles.
+def census(home):
+    """Every live effective-owner process, without executable/name filters.
 
-    Nondumpable user daemons such as systemd --user cannot run Firstmate's
-    shell/Python hooks. Their environments are irrelevant. An unreadable
-    coordinator candidate still refuses; new native backends need explicit
-    integration and live verification before joining this inventory.
+    Persistent unreadability is an incomplete census, never evidence that an
+    actor is outside this home. process() bounds transient re-observations.
     """
-    if sys.platform == 'linux':
-        try:
-            words = Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')
-            program = words[0].decode(errors='surrogateescape') if words else ''
-        except (FileNotFoundError, ProcessLookupError):
-            return False
-    elif sys.platform == 'darwin':
-        proc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
-        buf = ctypes.create_string_buffer(4096)
-        size = proc.proc_pidpath(pid, buf, len(buf))
-        if size <= 0:
-            if kernel(pid) is None:
-                return False
-            raise OSError('cannot attribute executable of live process ' + str(pid))
-        program = buf.value.decode(errors='surrogateescape')
-    else:
-        raise OSError('unsupported process inventory platform')
-    name = Path(program).name.lower()
-    interpreters = ('bash', 'dash', 'zsh', 'fish', 'sh', 'python', 'node', 'bun', 'deno', 'ruby', 'perl')
-    runtimes = ('claude', 'codex', 'gemini', 'kimi', 'copilot', 'cursor-agent', 'omp', 'opencode')
-    return (any(name == word or name.startswith(word + '.') or name.startswith(word + '-')
-                or (word == 'python' and name.startswith('python')) for word in interpreters)
-            or any(name == word or name.startswith(word + '-') or word in Path(program).parts
-                   for word in runtimes))
+    owner_uid = home.stat().st_uid
+    rows = []
+    inspected = 0
+    for pid, _ in inventory(owner_uid):
+        item = process(pid)
+        if not item or item['uid'] != owner_uid:
+            continue
+        inspected += 1
+        if item['env'].get('FM_HOME') and Path(item['env']['FM_HOME']).resolve() == home:
+            rows.append(item)
+    return {'owner_uid': owner_uid, 'inspected': inspected, 'consumers': rows}
 
 
 def home_processes(home):
-    rows = []
-    for pid, _ in inventory():
-        if not coordinator_candidate(pid):
-            continue
-        item = process(pid)
-        if item and item['env'].get('FM_HOME') and Path(item['env']['FM_HOME']).resolve() == home:
-            rows.append(item)
-    return rows
+    return census(home)['consumers']
+
+
+def visibility(home):
+    observed = census(home)
+    return {'effective_uid': observed['owner_uid'], 'inspected': observed['inspected'],
+            'home_consumers': len(observed['consumers']), 'complete': True,
+            'platform': sys.platform, 'boot': boot(),
+            'pid_namespace': (os.readlink('/proc/self/ns/pid')
+                              if sys.platform == 'linux' else None)}
 
 
 def cwd(pid):
