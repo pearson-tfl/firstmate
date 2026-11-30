@@ -1,0 +1,577 @@
+"""Journaled operator transitions, using the same admission/claim owners.
+
+No arbitrary startup command is invented on reverse: the exact original
+Claude argv/environment/cwd is retained privately, with only conversation
+selection and admission variables refreshed. No global tmux shutdown, name
+only unlock, unconfirmed launch retry, or ordinary Chat-close claim exists.
+"""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import signal
+import subprocess
+import time
+
+from fm_helm import Refused, ROOT, put, read
+import fm_helm_process as processes
+
+
+COORDINATORS = {
+    'fm-watch.sh', 'fm-watch-arm.sh', 'fm-supervise-daemon.sh',
+    'fm-supervision-host.sh', 'fm-supervision-handoff.sh',
+    'fm-wake-forwarder.sh', 'fm-forwarder-detector.sh', 'fm-lock.sh',
+}
+
+
+def text(path, value):
+    """Atomic private config publication, preserving absence on rollback."""
+    if path.is_symlink():
+        raise Refused('config publication symlink: ' + path.name)
+    if value is None:
+        path.unlink(missing_ok=True)
+        return
+    temporary = path.parent / ('.' + path.name + '.' + secrets.token_hex(8))
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as out:
+            out.write(value)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class Transfer:
+    def __init__(self, home, args):
+        self.h = home
+        self.args = args
+        self.token = secrets.token_hex(16)
+        self.tx = None
+
+    @contextlib.contextmanager
+    def bot_fence(self):
+        tx = self.h.transaction()
+        folder = (Path(tx['bot_folder']) if self.args.action != 'forward' and tx
+                  else Path.home() / '.orca/bots' / self.args.bot)
+        if not folder.is_dir() or folder.is_symlink():
+            raise Refused('local bot folder unavailable')
+        fd = os.open(folder / '.helm-transfer.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        deadline = time.monotonic() + 45
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Refused('another operator still owns this bot launch slot')
+                    time.sleep(.1)
+            yield
+        finally:
+            os.close(fd)
+
+    def bind_chat(self, chat_id):
+        # Retained on reverse: a late/manual retry of an old Chat must never
+        # follow a subsequently restored pin into an unrelated Firstmate home.
+        path = Path(self.tx['bot_folder']) / '.helm-chat-bindings.json'
+        raw = read(path, optional=True)
+        bindings = json.loads(raw) if raw else {'schema': 'fm-helm-chat-bindings.v1', 'chats': {}}
+        if bindings.get('schema') != 'fm-helm-chat-bindings.v1':
+            raise Refused('unknown chat-binding registry')
+        binding = {'home': str(self.h.home), 'code_root': str(ROOT.parent),
+                   'subject': self.tx['subject']}
+        previous = bindings['chats'].get(chat_id)
+        if previous is not None and previous != binding:
+            raise Refused('Chat already belongs to a different home/generation')
+        bindings['chats'][chat_id] = binding
+        put(path, bindings)
+
+    def resolve_send(self):
+        if not self.tx.get('send_intent') or self.tx.get('send_receipt') or self.tx.get('send_resolved'):
+            return
+        chats = self.orca('bot', 'chats', '--all', '--bot', self.tx['bot'])['chats']
+        matches = [row for row in chats if row['id'] not in self.tx['chat_ids_before']
+                   and self.tx['subject'] in row['title'] and not row.get('home')]
+        owner = self.h.owner() or self.h.pending()
+        if len(matches) != 1 or (owner and owner.get('orca_session') != matches[0]['id']):
+            raise Refused('send outcome unknown; keep target fenced, never issue a fresh send')
+        chat = matches[0]['id']
+        if self.orca('agent', 'show', chat).get('kind') != 'chat':
+            raise Refused('unresolved launch is not native Chat')
+        self.bind_chat(chat)
+        # This is durable server/Chat correlation, NOT an invented message
+        # receipt. Preserve that distinction for diagnosis and audit.
+        self.tx['send_resolved'] = {'chat_id': chat, 'evidence': 'new Chat nonce + exact bootstrap session'}
+        self.save()
+
+    def check(self):
+        current = self.h.transaction()
+        if not current or current['operator'] != self.token:
+            raise Refused('operator superseded; inspect status/rollback, never relaunch blindly')
+        self.tx = current
+
+    def save(self):
+        put(self.h.private / 'transfer.json', self.tx)
+
+    def tm(self, *args):
+        socket = self.tx['original']['socket'] if self.tx else self.args.socket
+        option = '-S' if socket.startswith('/') else '-L'
+        result = subprocess.run(['tmux', option, socket, *args], capture_output=True,
+                                text=True, timeout=10)
+        if result.returncode:
+            raise Refused('tmux probe/operation failed: ' + result.stderr.strip())
+        return result.stdout.strip()
+
+    def pane(self, name):
+        fields = self.tm('display-message', '-p', '-t', name,
+                         '#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pid}').split('\t')
+        if len(fields) != 4 or any(not x.isdigit() for x in fields[1:]):
+            raise Refused('tmux endpoint identity unreadable')
+        return {'pane': fields[0], 'pid': int(fields[1]), 'dead': fields[2] == '1',
+                'server': processes.kernel(int(fields[3]))}
+
+    def snapshot(self):
+        pane = self.pane(self.args.pane)
+        if pane['dead']:
+            raise Refused('original tmux coordinator is not live')
+        choices = []
+        for identity in processes.tree(pane['pid']):
+            item = processes.process(identity['pid'])
+            if item and 'claude' in Path(item['argv'][0]).name.lower():
+                choices.append(item)
+        if len(choices) != 1:
+            raise Refused('tmux pane must contain exactly one identifiable Claude coordinator')
+        item = choices[0]
+        env = item['env']
+        if (item['uid'] != os.getuid() or env.get('FM_HOME') != str(self.h.home)
+                or env.get('FM_LOCK_HOLDER') != 'claude' or env.get('FM_TASK_ID')):
+            raise Refused('tmux candidate does not own the target home')
+        if processes.ancestor(pane['pid'], os.getpid()):
+            raise Refused('run transfer from an external operator, not inside the outgoing coordinator')
+        session = read(self.h.state / '.lock-session', optional=True)
+        if not session or not session.strip() or '\n' in session.rstrip('\n'):
+            raise Refused('original trusted conversation is absent/malformed')
+        session = session.rstrip('\n')
+        path = self.h.state / '.lock'
+        info = path.lstat()
+        raw_receipt = read(self.h.state / '.lock-receipt', optional=True)
+        owner = self.h.owner() or {
+            'schema': 'fm-helm-owner.v1', 'home': str(self.h.home),
+            'transport': 'tmux', 'kernel': {k: item[k] for k in ('pid', 'ppid', 'uid', 'birth')},
+            'generation': 'legacy-' + secrets.token_hex(16),
+            'claim': [info.st_dev, info.st_ino],
+            'receipt': raw_receipt.rstrip('\n') if raw_receipt else None,
+        }
+        owner['session'] = session
+        if not processes.same(owner['kernel'], item):
+            raise Refused('recorded coordinator differs from the original tmux process')
+        self.h.claim(owner)
+        return {'owner': owner, 'session': session, 'argv': item['argv'],
+                'env': env, 'cwd': processes.cwd(item['pid']),
+                'stop_root': processes.kernel(pane['pid']),
+                'socket': self.args.socket, 'pane': pane['pane'], 'server': pane['server'],
+                'pane_option': self.tm('show-options', '-p', '-v', '-t', pane['pane'], 'remain-on-exit')}
+
+    def orca(self, *args, timeout=35):
+        command = self.tx['orca'] if self.tx else self.orca_command()
+        env = self.h.env()
+        # Local operation only. Never route a home/pin on this host to a paired
+        # server where its paths and process identities mean something else.
+        for key in ('ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'FM_HOME', 'FM_LOCK_HOLDER',
+                    'FM_LOCK_RECEIPT', 'FM_HELM_REQUEST_SUBJECT'):
+            env.pop(key, None)
+        result = subprocess.run([command, *args, '--json'], env=env, capture_output=True,
+                                text=True, timeout=timeout)
+        if result.returncode:
+            raise Refused('Orca operation failed; inspect journal, do not resend: ' + result.stderr.strip())
+        response = json.loads(result.stdout)
+        if not response.get('ok') or 'result' not in response:
+            raise Refused('Orca response is not an accepted receipt')
+        return response['result']
+
+    @staticmethod
+    def orca_command():
+        import shutil
+        import sys
+        configured = os.environ.get('ORCA_CLI_COMMAND')
+        command = configured or ('orca' if sys.platform == 'darwin' else 'orca-ide')
+        found = shutil.which(command)
+        if not found:
+            raise Refused('selected Orca CLI unavailable: ' + command)
+        return found
+
+    def excluded(self, item):
+        if processes.ancestor(os.getpid(), item['pid']):
+            return True
+        if processes.same(self.tx['original']['server'], item):
+            return True
+        # Worker launch explicitly strips the coordinator's holder and receipt.
+        # Preserve the fleet: inheriting FM_HOME alone never authorizes a kill.
+        env = item['env']
+        return bool(env.get('FM_TASK_ID') and env.get('FM_LOCK_HOLDER') != 'claude')
+
+    def stop(self, owner, label, extra_root=None):
+        roots = [owner['kernel']]
+        if extra_root and not processes.same(extra_root, owner['kernel']):
+            roots.append(extra_root)
+        actors = self.homes()
+        for item in actors:
+            argv = item['argv'][:2]
+            if any(Path(word).name in COORDINATORS and Path(word).parent.name == 'bin' for word in argv):
+                if item['env'].get('FM_LOCK_HOLDER') != 'claude':
+                    raise Refused('unattributed detached home consumer')
+                if any(Path(word).name == 'fm-lock.sh' for word in argv):
+                    env = item['env']
+                    if not ((owner.get('token') and env.get('FM_HELM_RUN_TOKEN') == owner['token'])
+                            or (owner.get('receipt') and env.get('FM_LOCK_RECEIPT') == owner['receipt'])
+                            or processes.ancestor(owner['kernel']['pid'], item['pid'])
+                            or (not owner.get('receipt') and env.get('CLAUDE_PID') == str(owner['kernel']['pid']))):
+                        raise Refused('unattributed detached claim writer')
+                roots.append(item)
+        expected = {}
+        for root in roots:
+            current = processes.kernel(root['pid'])
+            if current and not processes.same(root, current):
+                raise Refused('PID reused; refusing every signal to replacement process')
+            if not current:
+                continue
+            if root['uid'] != os.getuid() or processes.ancestor(root['pid'], os.getpid()):
+                raise Refused('stop target is not a distinct owned process')
+            os.kill(root['pid'], signal.SIGSTOP)
+            for actor in processes.tree(root['pid']):
+                expected[actor['pid']] = actor
+        # Freeze captured descendants before the final census. Any unexpected
+        # detached actor refuses release; no generic pkill or home-wide kill.
+        for actor in expected.values():
+            if processes.same(actor, processes.kernel(actor['pid'])):
+                os.kill(actor['pid'], signal.SIGSTOP)
+        permitted = set(expected)
+        unknown = [x for x in self.homes() if x['pid'] not in permitted]
+        if unknown:
+            for actor in expected.values():
+                if processes.same(actor, processes.kernel(actor['pid'])):
+                    os.kill(actor['pid'], signal.SIGCONT)
+            raise Refused('unknown home consumer remains: ' + ','.join(str(x['pid']) for x in unknown))
+        put(self.h.private / (label + '-stopping.json'), {'owner': owner, 'tree': list(expected.values())})
+        for actor in sorted(expected.values(), key=lambda x: x['pid'] == owner['kernel']['pid']):
+            current = processes.kernel(actor['pid'])
+            if current:
+                if not processes.same(actor, current):
+                    raise Refused('PID reused before signal')
+                os.kill(actor['pid'], signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            remaining = [x for x in expected.values() if processes.same(x, processes.kernel(x['pid']))]
+            if not remaining:
+                break
+            time.sleep(.1)
+        if remaining or self.homes():
+            raise Refused('home consumer stop not proved; claim retained')
+        put(self.h.private / (label + '-stopped.json'), {'tree': list(expected.values()), 'remaining': []})
+
+    def homes(self):
+        return [item for item in processes.home_processes(self.h.home) if not self.excluded(item)]
+
+    def release(self, owner):
+        pending = self.h.pending()
+        if pending and pending['generation'] != owner['generation']:
+            raise Refused('a different pending admission exists; nothing released')
+        self.h.claim(owner)
+        # The existing fm-lock mutex also checks the exact claim and trusted
+        # sidecar through lock-check. Legacy adoption has inode+session but no
+        # launch receipt; it is never a holder-only unlock.
+        self.h.lock('release', receipt=owner.get('receipt'), operator=self.token)
+        (self.h.private / 'owner.json').unlink(missing_ok=True)
+        if pending:
+            (self.h.private / 'run-pending.json').unlink()
+        path = self.h.state / 'helm-pid'
+        value = read(path, optional=True)
+        if value:
+            if value.strip() != str(owner['kernel']['pid']):
+                raise Refused('helm PID changed; refusing stale cleanup')
+            path.unlink()
+
+    def wait_owner(self, transport, timeout=120):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.check()
+            owner = self.h.owner()
+            if owner and owner['transport'] == transport:
+                self.h.claim(owner)
+                if not processes.same(owner['kernel'], processes.kernel(owner['kernel']['pid'])):
+                    raise Refused('incoming bootstrap exited; use one-command rollback')
+                return owner
+            time.sleep(.1)
+        raise Refused('incoming bootstrap not observed; use one-command rollback, never relaunch blindly')
+
+    def grant(self, owner, transport):
+        with self.h.fence():
+            self.check()
+            current = self.h.owner()
+            if not current or current['generation'] != owner['generation']:
+                raise Refused('incoming bootstrap changed')
+            current['permitted'] = True
+            self.tx['phase'] = 'admitting-' + transport
+            self.save()
+            put(self.h.private / 'owner.json', current)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            self.check()
+            current = self.h.owner()
+            if not processes.same(current['kernel'], processes.kernel(current['kernel']['pid'])):
+                raise Refused('incoming Claude stopped during startup; use rollback')
+            if current.get('hook_adopted'):
+                self.h.claim(current)
+                return current
+            time.sleep(.1)
+        raise Refused('native SessionStart adoption not proved; use rollback')
+
+    def forward(self):
+        if not self.args.socket or not self.args.pane or not self.args.prompt_file:
+            raise Refused('forward requires --socket, --pane and --prompt-file')
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', self.args.bot):
+            raise Refused('invalid local bot name')
+        folder = Path.home() / '.orca/bots' / self.args.bot
+        if not folder.is_dir() or folder.is_symlink():
+            raise Refused('local bot folder unavailable')
+        pin = folder / 'firstmate-pin'
+        original_pin = read(pin)
+        prompt = read(Path(self.args.prompt_file))
+        before = self.orca('bot', 'chats', '--bot', self.args.bot)['chats']
+        with self.h.fence():
+            old = self.h.transaction()
+            if old and old['phase'] != 'rolled-back':
+                raise Refused('transfer already exists; inspect or roll it back')
+            snapshot = self.snapshot()
+            self.h.private.mkdir(mode=0o700, exist_ok=True)
+            self.tx = {'schema': 'fm-helm-transfer.v1', 'home': str(self.h.home),
+                       'operator': self.token, 'controller': processes.kernel(os.getpid()),
+                       'phase': 'fenced', 'original': snapshot, 'code_root': str(ROOT.parent),
+                       'helm_before': read(self.h.home / 'config/helm', optional=True),
+                       'pin_before': original_pin, 'bot_folder': str(folder),
+                       'bot': self.args.bot, 'orca': self.orca_command(),
+                       'chat_ids_before': [row['id'] for row in before],
+                       'subject': 'Firstmate helm ' + secrets.token_hex(16)}
+            self.save()  # durable reverse facts BEFORE any outgoing mutation
+            stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4)
+            put(self.h.private / ('before-' + stamp + '.json'), {
+                'pin': original_pin, 'helm': self.tx['helm_before'],
+                'bindings': read(folder / '.helm-chat-bindings.json', optional=True),
+                'original': snapshot})
+            if read(pin) != original_pin:
+                raise Refused('bot pin changed before publication')
+            text(self.h.home / 'config/helm', 'none\n')
+            self.tm('set-option', '-p', '-t', snapshot['pane'], 'remain-on-exit', 'on')
+            self.stop(snapshot['owner'], 'outgoing', snapshot['stop_root'])
+            self.release(snapshot['owner'])
+            self.tx['phase'] = 'starting-bot'
+            self.save()
+            text(pin, str(self.h.home) + '\n')
+            text(self.h.home / 'config/helm', 'claude\n')
+            request = ('Primary admission request for exactly ' + str(self.h.home)
+                       + '. If your FM_HOME differs, stop without any Firstmate command.\n' + prompt)
+            text(self.h.private / 'request.md', request)
+            self.tx['send_intent'] = True
+            self.save()
+        accepted = self.orca('orchestration', 'send', '--type', 'handoff', '--to', 'bot:' + self.tx['bot'],
+                             '--chat', 'new', '--subject', self.tx['subject'],
+                             '--body-file', str(self.h.private / 'request.md'))
+        with self.h.fence():
+            self.check()
+            self.tx['send_receipt'] = accepted
+            self.save()
+        owner = self.wait_owner('bot')
+        chats = self.orca('bot', 'chats', '--bot', self.tx['bot'])['chats']
+        matches = [row for row in chats if row['id'] not in self.tx['chat_ids_before']
+                   and self.tx['subject'] in row['title'] and not row.get('home') and not row.get('closed')]
+        if len(matches) != 1 or owner['orca_session'] != matches[0]['id']:
+            raise Refused('bootstrap is not the requested new Chat; use rollback')
+        shown = self.orca('agent', 'show', matches[0]['id'])
+        if shown.get('kind') != 'chat':
+            raise Refused('native Chat required; terminal fallback refused')
+        with self.h.fence():
+            self.check()
+            self.bind_chat(matches[0]['id'])
+        self.grant(owner, 'bot')
+        with self.h.fence():
+            self.check()
+            self.tx['phase'] = 'active-bot'
+            self.save()
+        return self.h.status()
+
+    def rotate_bot(self):
+        """A new real SDK Chat may retire only a completely dead bot epoch.
+
+        This observes Chat metadata; it does not invent a handoff/mail receipt.
+        The original tmux snapshot remains the reverse endpoint across rotations.
+        """
+        self.tx = self.h.transaction()
+        owner = self.h.owner()
+        chat = os.environ.get('ORCA_AGENT_SESSION_ID')
+        if (not owner or owner['transport'] != 'bot' or not owner.get('hook_adopted')
+                or os.environ.get('ORCA_STRUCTURED_SESSION') != '1'
+                or not chat or chat == self.tx.get('chat')):
+            raise Refused('cold rotation requires a distinct new native SDK Chat')
+        current = processes.kernel(owner['kernel']['pid'])
+        remaining = self.homes()
+        if current or remaining:
+            pids = sorted({item['pid'] for item in remaining} | ({current['pid']} if current else set()))
+            raise Refused('outgoing bot/consumer still exists; no cold reacquisition; pids=' + str(pids))
+        self.h.claim(owner)
+        if read(self.h.state / '.lock-session') != owner['session'] + '\n':
+            raise Refused('outgoing bot conversation changed')
+        if self.orca('agent', 'show', chat).get('kind') != 'chat':
+            raise Refused('cold successor is not native Chat')
+        self.tx.update(operator=self.token, controller=processes.kernel(os.getpid()),
+                       phase='rotating-bot', chat=chat,
+                       subject='firstmate-rotation-' + secrets.token_hex(16),
+                       rotation={'owner': owner, 'bootstrap': processes.kernel(os.getpid()),
+                                 'evidence': 'distinct native SDK Chat after exact old root disappeared'})
+        self.save()
+        self.release(owner)
+        self.bind_chat(chat)
+        self.tx['phase'] = 'admitting-bot'
+        self.save()
+
+    def recover_pending(self):
+        rotation = self.tx.get('rotation')
+        owner = self.h.owner()
+        if (rotation and owner and owner['generation'] == rotation['owner']['generation']
+                and not os.path.lexists(self.h.state / '.lock')):
+            if (read(self.h.state / '.lock-receipt', optional=True) is not None
+                    or read(self.h.state / '.lock-session', optional=True) is not None):
+                raise Refused('ambiguous retired bot sidecars; nothing guessed')
+            self.stop(owner, 'retired-bot', rotation['bootstrap'])
+            (self.h.private / 'owner.json').unlink()
+        pending = self.h.pending()
+        if self.h.owner() or not pending:
+            return
+        self.stop(pending, 'pending')
+        if os.path.lexists(self.h.state / '.lock'):
+            owner = self.h.materialize(pending)
+            put(self.h.private / 'owner.json', owner)
+            return
+        # No named claim was published. Only an absent or known unowned
+        # receipt may be replaced by fm-lock's next absent-only reservation;
+        # the helm code never directly writes/removes operational sidecars.
+        actual = read(self.h.state / '.lock-receipt', optional=True)
+        known = self.tx.get('retired_unpublished_receipts', [])
+        if actual not in [None, pending['receipt'] + '\n', *known]:
+            raise Refused('unattributed unpublished receipt; nothing guessed')
+        if read(self.h.state / '.lock-session', optional=True) is not None:
+            raise Refused('unattributed trusted sidecar without a named claim')
+        if actual and actual not in known:
+            known.append(actual)
+        self.tx['retired_unpublished_receipts'] = known
+        self.tx['retired_pending'] = pending
+        self.save()
+        (self.h.private / 'run-pending.json').unlink()
+
+    def rollback(self):
+        with self.h.fence():
+            self.tx = self.h.transaction()
+            if not self.tx:
+                raise Refused('no original conversation recorded; nothing to roll back')
+            if self.tx['phase'] == 'rolled-back':
+                owner = self.h.owner()
+                if owner and self.h.status()['alive'] and owner['transport'] == 'tmux':
+                    self.h.claim(owner)
+                    if read(self.h.state / '.lock-session') != owner.get('session', '') + '\n':
+                        raise Refused('completed reverse has a changed trusted claim')
+                    # The restored seat may legitimately have advanced context.
+                    # Repeating a completed migration must not kill it and
+                    # resurrect the pre-handover conversation.
+                    return self.h.status()
+            # A reverse explicitly revokes a still-waiting forward controller.
+            # That controller checks its nonce before every later mutation.
+            self.tx.update(operator=self.token, controller=processes.kernel(os.getpid()), phase='fenced')
+            self.save()
+            text(self.h.home / 'config/helm', 'none\n')
+            self.resolve_send()
+            self.recover_pending()
+            owner = self.h.owner()
+            if owner:
+                self.stop(owner, 'incoming')
+                self.release(owner)
+            elif (self.h.state / '.lock').exists():
+                owner = self.tx['original']['owner']
+                self.stop(owner, 'outgoing-rollback', self.tx['original']['stop_root'])
+                self.release(owner)
+            elif self.homes():
+                raise Refused('unrecorded bootstrap/home consumer remains; no claim guessed')
+            pin = Path(self.tx['bot_folder']) / 'firstmate-pin'
+            current = read(pin)
+            if current not in (self.tx['pin_before'], str(self.h.home) + '\n'):
+                raise Refused('bot pin changed independently; refusing overwrite')
+            # A lost send reply can still produce a late provider. Keep its pin
+            # on the fenced home rather than bind it to some unrelated home.
+            if (self.tx.get('send_intent') and not self.tx.get('send_receipt')
+                    and not self.tx.get('send_resolved')):
+                raise Refused('send outcome unknown; target remains fenced, resolve accepted launch before restoring')
+            text(pin, self.tx['pin_before'])
+            text(self.h.home / 'config/helm', self.tx['helm_before'])
+            pane = self.pane(self.tx['original']['pane'])
+            if not pane['dead']:
+                raise Refused('original pane unexpectedly live; refusing respawn')
+            self.tx['phase'] = 'starting-tmux'
+            self.save()
+            command = shlex.join(['bash', str(ROOT / 'fm-helm-transfer.sh'), 'resume-exec', '--home', str(self.h.home)])
+            self.tm('respawn-pane', '-t', pane['pane'], '-c', self.tx['original']['cwd'], 'exec ' + command)
+        owner = self.wait_owner('tmux')
+        pane = self.pane(self.tx['original']['pane'])
+        if pane['pid'] != owner['kernel']['pid']:
+            raise Refused('resume bootstrap is outside the original pane')
+        admitted = self.grant(owner, 'tmux')
+        if admitted.get('session') != self.tx['original']['session']:
+            raise Refused('original trusted conversation was not restored')
+        with self.h.fence():
+            self.check()
+            self.tx['phase'] = 'rolled-back'
+            self.save()
+            if self.tx['original']['pane_option']:
+                self.tm('set-option', '-p', '-t', pane['pane'], 'remain-on-exit', self.tx['original']['pane_option'])
+            else:
+                self.tm('set-option', '-p', '-u', '-t', pane['pane'], 'remain-on-exit')
+        return self.h.status()
+
+    def resume_exec(self):
+        self.tx = self.h.transaction()
+        if not self.tx or self.tx['phase'] != 'starting-tmux':
+            raise Refused('no current tmux reverse bootstrap')
+        pane = self.pane(self.tx['original']['pane'])
+        if pane['pid'] != os.getpid():
+            raise Refused('reverse bootstrap must run in the retained original pane')
+        original = self.tx['original']
+        command = []
+        skip = False
+        for word in original['argv']:
+            if skip:
+                skip = False
+                continue
+            if word in ('--session-id', '--resume', '-r'):
+                skip = True
+                continue
+            if word in ('--continue', '-c') or word.startswith(('--session-id=', '--resume=')):
+                continue
+            command.append(word)
+        command += ['--resume', original['session']]
+        env = dict(original['env'])
+        for key in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'FM_LOCK_RECEIPT',
+                    'FM_MAIN_RESERVATION', 'FM_HELM_OPERATOR', 'FM_HELM_RUN_TOKEN',
+                    'FM_TASK_ID', 'FM_TASK_INBOX'):
+            env.pop(key, None)
+        env.update(FM_HOME=str(self.h.home), FM_LOCK_HOLDER='claude')
+        os.environ.clear()
+        os.environ.update(env)
+        self.h.launch('tmux', command)

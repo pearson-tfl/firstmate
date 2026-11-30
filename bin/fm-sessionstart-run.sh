@@ -34,10 +34,11 @@
 #                           silent) and a plain instruction is enough when a new
 #                           process resumed an old session (the nudge fires).
 #
-# Every ordinary transport path exits 0, exactly like the nudge wrapper: a
-# Claude SessionStart exit 2 blocks session initialization, so a failed session
-# start must reach the agent as digest text it can act on, never as a refusal to
-# open the session. The internal Pi prerequisite's silent exit 3 never reaches a
+# Legacy transport paths exit 0, exactly like the nudge wrapper: a failed
+# ordinary session start reaches the agent as digest text it can act on.
+# SessionStart exit 2 alone does NOT fence model turns. Managed admission uses
+# separate fail-closed prompt/tool hooks; see docs/helm-transfer.md.
+# The internal Pi prerequisite's silent exit 3 never reaches a
 # harness hook; it only distinguishes intentional ineligibility before provider
 # preflight. A lock another live session holds and a truncated digest are
 # reported inside the digest, while broken GitHub auth arrives through the
@@ -45,6 +46,9 @@
 # A fresh clone has no gitignored state dir yet; a root that otherwise
 # qualifies as primary gets one created here before the scope check runs, so
 # the first session takes the helm without a manual `mkdir state`.
+# A receipt-managed Claude coordinator must first adopt through the shipped
+# helm admission path. Its refusal exits 2 before any digest/mutation; see
+# bin/fm_helm.py --help. Unmanaged homes retain the legacy reporting contract.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,6 +69,8 @@ COMPLETION_FILE="$STATE/.session-start-complete"
 . "$SCRIPT_DIR/fm-claude-primary-lib.sh"
 
 SOURCE=
+PAYLOAD=
+PAYLOAD_READ=0
 PI_PREREQUISITE=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -92,6 +98,21 @@ stand_down() {
 # they do not own. Pi's preflight-only status preserves that intentional silence
 # without mistaking it for a failed eligible attempt that needs the manual nudge.
 fm_is_gate_agent "$FM_ROOT" && stand_down
+if [ "${FM_LOCK_HOLDER:-}" = claude ] && { [ -e "$STATE/.helm" ] || [ -L "$STATE/.helm" ]; }; then
+  # Keep the actual native event; eligibility must not invent identity vars or
+  # adopt a foreign-host duplicate before the existing host refusal runs.
+  if [ ! -t 0 ]; then
+    PAYLOAD=$(cat 2>/dev/null || true)
+    PAYLOAD_READ=1
+  fi
+  if fm_hook_payload_is_foreign_host "$PAYLOAD"; then
+    exit 0
+  fi
+  if ! printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-helm-transfer.sh" hook-adopt; then
+    printf 'fm-sessionstart-run: managed coordinator admission refused; do not coordinate.\n' >&2
+    exit 2
+  fi
+fi
 if [ ! -d "$STATE" ] && fm_primary_root_matches "$FM_ROOT"; then
   if ! MKDIR_ERR=$(mkdir -p "$STATE" 2>&1); then
     printf 'fm-sessionstart-run: startup could not create the state directory %s: %s\n' \
@@ -125,7 +146,9 @@ if [ -z "$SOURCE" ] && [ ! -t 0 ]; then
   # Splitting on the quote character finds the FIRST "source" key and its value
   # without depending on greedy-regex luck, and it cannot mistake a string VALUE
   # of "source" for the key, because only a key is followed by a bare colon.
-  PAYLOAD=$(cat 2>/dev/null || true)
+  if [ "$PAYLOAD_READ" != 1 ]; then
+    PAYLOAD=$(cat 2>/dev/null || true)
+  fi
   # Cursor loads the tracked Claude settings as well as its own registration,
   # so a Cursor-delivered payload here is the duplicate: bin/fm-sessionstart-
   # cursor.sh already owns that session open and calls this wrapper with an

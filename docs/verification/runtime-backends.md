@@ -6,6 +6,16 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Receipt-managed primary transfer
+
+[Primary transfer](../helm-transfer.md) owns the opt-in operator interface, recovery and deployment limits.
+The portable `tests/fm-helm-transfer.test.sh` exercises real disposable process generations and private tmux with synthetic Claude/Orca protocol boundaries.
+It is not a vendor/native-Chat result: fixture version/session metadata cannot establish that a deployed harness emits the required signals.
+Native managed transfer is **not yet verified** at this pre-deployment source stage.
+The required post-deployment guard runs fresh scratch normal and interrupted-start transfers, exact receipt/session checks, real peer note/reply receipts, one-command reverse and rendered native Chat inspection.
+It also checks ordinary unmanaged Claude startup before and after bridge deployment.
+Live-home handover remains separately gated on caller/override audit, lane-Chat readiness and explicit planned-time captain readiness.
+
 ## Workflow skill openers and stored steers
 
 Verified on 2026-11-16 on Linux with Claude Code 2.1.325, Pi 1.0.4, and codex-cli 0.164.0.

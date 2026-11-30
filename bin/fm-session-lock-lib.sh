@@ -327,9 +327,15 @@ fm_session_lock_recorded_holder() {  # <state>
 # or malformed lock, another name, or no FM_LOCK_HOLDER is never owned, because
 # only a named holder can acquire.
 fm_session_lock_owned_by_self() {
-  local holder
+  local holder script_dir
   holder=$(fm_session_lock_recorded_holder "$1") || return 1
-  [ -n "${FM_LOCK_HOLDER:-}" ] && [ "$holder" = "$FM_LOCK_HOLDER" ]
+  [ -n "${FM_LOCK_HOLDER:-}" ] && [ "$holder" = "$FM_LOCK_HOLDER" ] || return 1
+  # A transferred coordinator's lease is bound to its kernel ancestry, not
+  # merely its holder name. Legacy homes keep their existing named contract.
+  if [ -e "$1/.helm" ] || [ -L "$1/.helm" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+    python3 "$script_dir/fm_helm.py" owned --home "$(dirname "$1")" || return 1
+  fi
 }
 
 # True when state dir $1 records a named holder other than this process's

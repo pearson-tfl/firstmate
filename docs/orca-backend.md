@@ -1,5 +1,9 @@
 # Orca runtime backend
 
+The opt-in [receipt-managed Claude primary transfer](helm-transfer.md) is separate from this worker/secondmate terminal backend.
+It does not decide native worker startup fidelity or claim all-lanes Chat parity.
+Its [native verification stage](verification/runtime-backends.md#receipt-managed-primary-transfer) remains pending deployment and is not established by portable protocol tests.
+
 Orca is an experimental backend in which an Orca runtime - the macOS app, or a headless Orca server on Linux - owns both the task worktree and terminal endpoint.
 The crewmate harness remains the agent process launched inside that endpoint.
 Firstmate agents load [`firstmate-orca`](../.agents/skills/firstmate-orca/SKILL.md) before operating or recovering this backend.

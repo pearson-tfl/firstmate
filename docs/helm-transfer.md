@@ -1,0 +1,85 @@
+# Receipt-managed primary transfer
+
+Audience: maintainer/operator.
+
+`bin/fm-helm-transfer.sh` owns an opt-in Claude primary's admission and reversible tmux-to-native-Orca transfer.
+It does not select a worker startup policy, change an Orca global command override, or authorize a live-home move.
+Unmanaged homes retain the existing `fm-lock.sh` and SessionStart behavior.
+An existing legacy claim is never displaced by a cold `run`.
+
+## Operator commands
+
+Run from a separate operator process, not inside the outgoing coordinator.
+Supply an explicit absolute home with `FM_HOME` or `--home`; there is no code-root fallback.
+Use a private scratch home/socket for rehearsal.
+
+```sh
+FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh forward \
+  --socket /absolute/private-tmux.sock --pane %0 \
+  --bot firstmate --prompt-file /absolute/scratch-handoff.md
+FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh rollback
+FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh status
+```
+
+Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
+It fences the home under the existing `.main-launch-guard`, sets helm to none, stops the attributed coordinator tree and detached coordinator actors, and proves their absence before conditional release through `fm-lock.sh`.
+Unknown consumers or PID reuse refuse release; no generic `pkill` or global tmux shutdown occurs.
+The original pane is retained for reverse.
+The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the newly created native Chat and grants that bootstrap generation.
+SessionStart's documented JSON stdin supplies the native `session_id`/`hook_event_name`; the admitted kernel/ancestry and receipt bind that event to its producer.
+The sole `fm-lock.sh` writer publishes that journaled conversation, retaining the receipt, without manufacturing undocumented native identity environment variables.
+A bare acquire, copied same-holder receipt outside the admitted ancestry, and ordinary native acquire before SessionStart cannot take ownership.
+
+Reverse revokes any older controller, stops the exact incoming generation, conditionally releases its claim, restores the saved pin/helm configuration and resumes the original conversation in its original pane.
+The resumed process and receipt are fresh; neither an old PID nor an old receipt is fabricated as restored.
+A repeated completed reverse leaves a live restored seat alone, including a seat that has since advanced its conversation.
+No ordinary Chat-card closure is claimed: the retired provider tree is stopped and its retained routing binding prevents later retries from following a restored pin.
+
+## Recovery and durable records
+
+The home owns a private, mode-0700 `state/.helm` journal.
+It retains the original environment and must not be attached to an issue or committed as public evidence.
+Only the existing `fm-lock.sh` writes operational lock/session/receipt sidecars.
+The planned receipt is durable before reservation and is minted under that writer's existing mutex.
+A native SID-adoption intent is durable before sidecar publication, so reverse distinguishes an interrupted native publication from an unrelated claim.
+
+Use the same one-command reverse after an incoming bootstrap dies before exec, during native adoption, or after a send reply is lost.
+An ambiguous send is never retried as a fresh send.
+A uniquely new nonce-titled native Chat correlated with the exact bootstrap can resolve a lost response; this records observed Chat correlation, not an invented mail receipt.
+If correlation, process identity, sidecars or consumers remain ambiguous, the command refuses and retains the fence rather than guessing or starting another coordinator.
+
+A distinct new native Chat may retire a completely dead, fully adopted bot epoch and receive a fresh receipt.
+It may not displace a live root or detached consumer, or reactivate the same retired Chat ID.
+Native rotation observers must carry their explicit read/report target without inheriting coordinator `FM_HOME`, holder or receipt; Agent-Harness-Reconfig's native self-rotation waiter supplies that boundary.
+This preserves the original tmux reverse endpoint across bot rotations.
+
+## Caller and deployment boundary
+
+The native launch caller is Agent-Harness-Reconfig's tracked `ops/firstmate-orca-bot/claude-launch.sh` plus `managed-route.py`.
+Deploy those committed sources together through the normal checkout deployment; never redirect a global Orca override to a disposable worktree.
+The bridge resolves owned routing metadata before legacy PID handling, preserves an explicitly pinned account or the SDK-selected account, and delegates to this fork entry.
+A retained `.helm-chat-bindings.json` in the bot folder wins over the mutable pin.
+Routing metadata is not permission: the fork still checks the exact kernel generation, ancestry, SDK descriptor, transaction phase, inode/device, receipt and trusted conversation.
+A retired binding, missing fork entry, malformed namespace or incompatible runtime refuses instead of using legacy admission.
+The bridge does not change how an unrelated unmanaged Claude seat starts.
+
+Native exec merges generation-specific admission hooks into existing CLI settings, preserving other settings and launch arguments.
+Managed launch refuses explicit `disableAllHooks` and requires Claude Code 2.x at least 2.1.333; rerun the native guard on runtime/SDK upgrades.
+SessionStart exit 2 alone is nonblocking: separate `UserPromptSubmit`, `PreToolUse` and `PreSkillShellCommand` guards use `onFailure: block`.
+The vendor [hook contract](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) owns those semantics; supported deployment must permit these command hooks.
+Existing account, permission and plugin configuration remains the caller's responsibility, not a policy invented by this controller.
+Legacy launchers that do not speak managed admission refuse rather than silently replacing a managed epoch.
+
+## Verification scope
+
+```sh
+bin/fm-test-run.sh tests/fm-helm-transfer.test.sh
+```
+
+The portable suite uses real disposable processes and a private tmux server, with a synthetic Claude protocol executable and an Orca adapter at the external CLI seam.
+Its declared CLI version and emitted hook JSON are fixture data, not vendor evidence or fabricated production grants.
+Positive receipt state is created by the product's public commands, not by writing permission/owner fixtures.
+It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies and kill windows around receipt/SID publication.
+These are portable protocol results only.
+Native Claude/Orca normal/crash peer round trips and rendered Chat verification remain a separate post-deployment guard, as recorded in [runtime verification](verification/runtime-backends.md#receipt-managed-primary-transfer).
+No portable result authorizes a live-home handover.

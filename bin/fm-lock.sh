@@ -106,6 +106,7 @@ fi
 
 OP=${1:-}
 RECEIPT_API=0
+HELM_CLAIM_VALUE=
 RECEIPT=
 case "$OP" in
   reserve)
@@ -246,7 +247,17 @@ remember_lock_session() {
 # byte-identical.
 publish_lock_session() {
   local trusted recorded tmp
-  if [ "$OP" != reserve ] && trusted=$(fm_session_lock_trusted_session_id); then
+  trusted=
+  if [ "$OP" != reserve ]; then
+    if [ -n "$HELM_CLAIM_VALUE" ]; then
+      # Validated under the claim mutex from the owned native event journal;
+      # never synthesize vendor identity environment for the legacy resolver.
+      trusted=$HELM_CLAIM_VALUE
+    else
+      trusted=$(fm_session_lock_trusted_session_id) || trusted=
+    fi
+  fi
+  if [ -n "$trusted" ]; then
     if recorded=$(fm_session_lock_recorded_session_id "$STATE") && [ "$recorded" = "$trusted" ]; then
       return 0
     fi
@@ -314,6 +325,11 @@ take_claim_lock() {
     fm_lock_acquire_wait "$CLAIM_LOCK"
   fi
   CLAIM_LOCK_HELD=1
+  # Managed coordinators carry a receipt AND a kernel/ancestry binding. Check
+  # under the existing claim mutex so a same-name caller cannot invalidate it.
+  if [ -e "$STATE/.helm" ] || [ -L "$STATE/.helm" ]; then
+    HELM_CLAIM_VALUE=$(python3 "$SCRIPT_DIR/fm_helm.py" lock-check --operation "${OP:-acquire}") || exit 74
+  fi
 }
 
 # The two-mains guard: a lock already held by a named holder refuses every
@@ -367,12 +383,22 @@ if [ "$RECEIPT_API" -eq 1 ]; then
       echo "error: session lock pathname already exists; nothing reserved" >&2
       exit 73
     fi
-    RECEIPT=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
-    if [[ ! "$RECEIPT" =~ ^[0-9a-f]{32}$ ]]; then
-      echo "error: cannot generate claim receipt" >&2
-      exit 1
+    if [ -n "$HELM_CLAIM_VALUE" ]; then
+      # The guarded pre-exec journal durably chose this nonce before minting.
+      # Only its exact live kernel/ancestry can obtain it from lock-check.
+      RECEIPT=$HELM_CLAIM_VALUE
+      if [[ ! "$RECEIPT" =~ ^v1:[0-9a-f]{32}$ ]]; then
+        echo "error: invalid planned helm receipt" >&2
+        exit 74
+      fi
+    else
+      RECEIPT=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+      if [[ ! "$RECEIPT" =~ ^[0-9a-f]{32}$ ]]; then
+        echo "error: cannot generate claim receipt" >&2
+        exit 1
+      fi
+      RECEIPT="v1:$RECEIPT"
     fi
-    RECEIPT="v1:$RECEIPT"
   else
     if [ ! -f "$LOCK" ] || [ -L "$LOCK" ] ||
        ! recorded=$(cat "$LOCK" 2>/dev/null) || [ "$recorded" != "$me" ] ||
