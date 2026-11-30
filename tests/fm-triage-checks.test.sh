@@ -90,7 +90,7 @@ test_empty_and_ineligible() {
   for name in blocker blocked held inflight started; do
     assert_not_contains "$out" "$name (" 'ineligible task excluded'
   done
-  run_home fm-tasks-axi.sh done blocker >/dev/null || fail 'clear dependency'
+  run_home fm-tasks-axi.sh 'done' blocker >/dev/null || fail 'clear dependency'
   out=$(run_home fm-undispatched.sh scan --now 20801) || fail 'cleared dependency scan'
   assert_not_contains "$out" 'blocked (' 'newly ready task starts a fresh clock'
   out=$(run_home fm-undispatched.sh scan --now 24402) || fail 'cleared dependency aged scan'
@@ -132,6 +132,8 @@ test_malformed_rows_preserve_clock() {
   run_home fm-tasks-axi.sh add retained 'Ready work' --priority 1 >/dev/null || fail 'seed retained'
   run_home fm-undispatched.sh scan --now 10000 >/dev/null || fail 'observe retained'
   mkdir "$HOME_DIR/fakebin" || fail 'fakebin'
+  # The fixture must evaluate its own positional parameter, not this test's.
+  # shellcheck disable=SC2016
   printf '%s\n' '#!/usr/bin/env bash' \
     'case "${1:-}" in' \
     'ready) printf '\''ready[1]{id,state,kind,repo,title}:\n  retained,queued,task,"-",Ready work\n'\'' ;;' \
