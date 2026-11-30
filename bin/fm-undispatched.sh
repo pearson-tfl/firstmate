@@ -11,7 +11,7 @@
 # A matching state/<id>.meta or .status means somebody has started it and
 # excludes it, including a worker whose backlog transition has not caught up.
 #
-# state/.undispatched holds checked<TAB>epoch, then <id><TAB>ready-since rows.
+# state/.undispatched holds @checked<TAB>epoch, then <id><TAB>ready-since rows.
 # A task's age starts at its first observed ready, top-priority, unstarted
 # scan, NOT its date-only created field. At each hourly scan, still-ready
 # items older than 3600 seconds are reported again until started or no longer
@@ -54,7 +54,7 @@ if [ -e "$LEDGER" ] || [ -L "$LEDGER" ]; then
   [ -f "$LEDGER" ] && [ ! -L "$LEDGER" ] || fail 'ledger is not a regular file'
   old=$(<"$LEDGER") || fail 'cannot read ledger'
 fi
-last=$(printf '%s\n' "$old" | awk -F '\t' '$1 == "checked" { print $2; exit }')
+last=$(printf '%s\n' "$old" | awk -F '\t' '$1 == "@checked" { print $2; exit }')
 case "$last" in ''|*[!0-9]*) last=0 ;; esac
 if [ "$last" -gt 0 ] && [ "$NOW" -ge "$last" ] && [ $((NOW - last)) -lt 3600 ]; then exit 0; fi
 
@@ -81,6 +81,7 @@ candidates=$(printf '%s\n\034\n%s\n' "$ready" "$priorities" | perl -MJSON::PP -e
     next unless $remaining && /^  (.*)$/;
     my @fields = map { /^"/ ? JSON::PP->new->allow_nonref->decode($_) : $_ }
       $1 =~ /("(?:[^"\\]|\\.)*"|[^,]+)/g;
+    die "wrong row width\n" unless @fields == keys %columns;
     my $id = $fields[$columns{id}] // "";
     die "invalid task id\n" unless $id =~ /^[A-Za-z0-9._-]+$/;
     if ($group eq "ready") { $ready{$id} = 1; }
@@ -90,7 +91,7 @@ candidates=$(printf '%s\n\034\n%s\n' "$ready" "$priorities" | perl -MJSON::PP -e
   die "missing or incomplete listings\n" unless $seen{ready} && $seen{tasks} && !$remaining;
 ' 2>&1) || fail "backlog listing unreadable: $candidates"
 
-rows="checked"$'\t'"$NOW"$'\n'
+rows="@checked"$'\t'"$NOW"$'\n'
 out=''
 while IFS= read -r id; do
   [ -n "$id" ] || continue

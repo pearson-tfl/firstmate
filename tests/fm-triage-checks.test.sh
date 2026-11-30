@@ -55,12 +55,14 @@ test_ready_age_and_cadence() {
   local out
   make_home ready
   run_home fm-tasks-axi.sh add urgent 'Urgent, with comma' --priority 0 >/dev/null || fail 'seed urgent'
+  run_home fm-tasks-axi.sh add checked 'Task named like scan metadata' --priority 1 >/dev/null || fail 'seed checked'
   out=$(run_home fm-undispatched.sh scan --now 10000) || fail 'initial scan'
   [ -z "$out" ] || fail 'fresh item reported'
   out=$(run_home fm-undispatched.sh scan --now 13600) || fail 'boundary scan'
   [ -z "$out" ] || fail 'item at exactly one hour reported'
   out=$(run_home fm-undispatched.sh scan --now 17200) || fail 'aged scan'
   assert_contains "$out" 'urgent' 'old top-priority task reported'
+  assert_contains "$out" 'checked (7200s)' 'task age cannot collide with scan metadata'
   out=$(run_home fm-undispatched.sh scan --now 17201) || fail 'cadence scan'
   [ -z "$out" ] || fail 'hourly cadence not enforced'
   out=$(run_home fm-undispatched.sh scan --now 20800) || fail 'reminder scan'
@@ -124,6 +126,27 @@ test_age_reset_and_read_failure() {
   pass 'observed holds reset age; backend failures preserve age and permit immediate retry'
 }
 
+test_malformed_rows_preserve_clock() {
+  local out
+  make_home malformed
+  run_home fm-tasks-axi.sh add retained 'Ready work' --priority 1 >/dev/null || fail 'seed retained'
+  run_home fm-undispatched.sh scan --now 10000 >/dev/null || fail 'observe retained'
+  mkdir "$HOME_DIR/fakebin" || fail 'fakebin'
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "${1:-}" in' \
+    'ready) printf '\''ready[1]{id,state,kind,repo,title}:\n  retained,queued,task,"-",Ready work\n'\'' ;;' \
+    'list) printf '\''tasks[1]{id,state,kind,repo,title,priority}:\n  retained,queued,task,"-",Ready work\n'\'' ;;' \
+    '*) exit 2 ;;' 'esac' > "$HOME_DIR/fakebin/tasks-axi"
+  chmod +x "$HOME_DIR/fakebin/tasks-axi" || fail 'fake executable'
+  if out=$(PATH="$HOME_DIR/fakebin:$PATH" run_home fm-undispatched.sh scan --now 13601 2>&1); then
+    fail 'missing priority cell treated as a valid empty scan'
+  fi
+  assert_contains "$out" 'backlog listing unreadable' 'malformed row surfaced'
+  out=$(run_home fm-undispatched.sh scan --now 13602) || fail 'retry malformed listing'
+  assert_contains "$out" 'retained (3602s)' 'malformed listing preserved age and did not consume cadence'
+  pass 'malformed successful backend rows preserve the observed ready clock'
+}
+
 test_watcher_wakes_main() {
   local now out
   make_home watcher
@@ -144,4 +167,4 @@ test_watcher_wakes_main() {
   pass 'actual watcher queues a main-only undispatched-item check wake'
 }
 
-fm_test_run test_hold_requires_card test_hold_card_forms_and_legacy test_ready_age_and_cadence test_empty_and_ineligible test_age_reset_and_read_failure test_watcher_wakes_main
+fm_test_run test_hold_requires_card test_hold_card_forms_and_legacy test_ready_age_and_cadence test_empty_and_ineligible test_age_reset_and_read_failure test_malformed_rows_preserve_clock test_watcher_wakes_main
