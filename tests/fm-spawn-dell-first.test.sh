@@ -226,6 +226,15 @@ STATUS=$?
 refused 'expected at least one SSH host alias'
 pass 'empty preference refuses'
 
+make_case dangling-preference
+two_hosts
+ln -s "$CASE_DIR/missing-preference" "$HOME_DIR/config/worker-host-preference"
+OUT=$(ship)
+STATUS=$?
+refused 'cannot read'
+[ ! -e "$PROBE_LOG" ] || fail 'unreadable preference must refuse before probing'
+pass 'a dangling preference link is unreadable configuration, not an absent declaration'
+
 make_case hetz-full
 two_hosts
 printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
@@ -301,6 +310,32 @@ for kind in ship scout; do
 done
 pass 'Mac ship and scout start locally when no remote partner is registered'
 
+make_case malformed-registry
+printf '%s\n' '- broken - Partner. (host: hetzner-ax102; root: /r; home: /h; scope: all; projects: p)' \
+  > "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'malformed secondmate registry entry'
+[ ! -e "$PROBE_LOG" ] || fail 'malformed registry must refuse before probing'
+pass 'a malformed registry is not mistaken for no registered partners'
+
+make_case unreadable-registry
+rm "$HOME_DIR/data/secondmates.md"
+mkdir "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'cannot read secondmate registry'
+[ ! -e "$PROBE_LOG" ] || fail 'unreadable registry must refuse before probing'
+pass 'an unreadable registry is not mistaken for no registered partners'
+
+make_case empty-registry
+printf '# No secondmates\n' > "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+launched_with 'no remote partner registered'
+[ ! -e "$PROBE_LOG" ] || fail 'empty registry needs no host probes'
+pass 'a valid empty registry allows local placement'
+
 make_case room-child
 PARENT="$CASE_DIR/parent"
 mkdir -p "$PARENT/data"
@@ -365,6 +400,22 @@ OUT=$(ship --needs-tool nosuchtool)
 STATUS=$?
 refused 'not in the lane-tools list'
 pass 'an unknown tool name is refused'
+
+make_case no-partners-unknown-tool
+rm "$HOME_DIR/data/secondmates.md"
+OUT=$(ship --needs-tool nosuchtool)
+STATUS=$?
+refused 'not in the lane-tools list'
+[ ! -e "$PROBE_LOG" ] || fail 'unknown tool must refuse without remote probes'
+pass 'no partners does not bypass invalid tool-name rejection'
+
+make_case no-partners-known-tool
+rm "$HOME_DIR/data/secondmates.md"
+OUT=$(ship --needs-tool jq)
+STATUS=$?
+launched_with 'no remote partner registered'
+[ ! -e "$PROBE_LOG" ] || fail 'known tool with no partners needs no remote probes'
+pass 'a known tool still permits the no-partner Mac fallback'
 
 make_case relaunch
 OUT=$(ship --mac-reason 'Outlook/mail access')

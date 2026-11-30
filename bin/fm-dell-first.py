@@ -56,8 +56,10 @@ def whose(placement, host):
     return "the Dell's" if host == placement.DELL else f"{host}'s"
 
 
-def host_lacks(placement, tools, host):
-    """The named tools the host lacks, per its lane-tools --check line."""
+def validate_tools(tools):
+    """Reject unknown tool names even when no remote partner needs probing."""
+    if not tools:
+        return
     path = AHR / "ops/lane-tools/tools.json"
     try:
         known = {t["name"] for t in json.loads(path.read_text())["tools"]}
@@ -67,6 +69,10 @@ def host_lacks(placement, tools, host):
     if unknown:
         raise ValueError(f"--needs-tool {', '.join(unknown)} is not in the lane-tools "
                          f"list ({', '.join(sorted(known))}); give --mac-reason instead")
+
+
+def host_lacks(placement, tools, host):
+    """The validated named tools the host lacks, per its lane-tools --check line."""
     check = f"{placement.DELL_CHECKOUT}/ops/lane-tools/lane-tools.py"
     try:
         proc = subprocess.run(
@@ -112,16 +118,34 @@ def registered(home):
     """(id, host, summary and scope) for each remote route in home's registry,
     read through the shared parser (bin/fm-secondmate-registry-lib.sh)."""
     reg = Path(home) / "data/secondmates.md"
-    if not reg.is_file():
+    try:
+        reg.lstat()
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise ValueError(f"cannot read secondmate registry {reg}: {exc}") from exc
+    if not reg.is_file():
+        raise ValueError(f"cannot read secondmate registry {reg}: not a readable file")
     proc = subprocess.run(["bash", "-c", """. "$1" || exit 2
 while IFS= read -r line || [ -n "$line" ]; do
-  secondmate_registry_parse_line "$line" && [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ] &&
-    printf '%s\\t%s\\t%s %s\\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" \\
-      "$SECONDMATE_REGISTRY_SUMMARY" "$SECONDMATE_REGISTRY_SCOPE"
-done < "$2"
+  case "$line" in
+    "- "*)
+      secondmate_registry_parse_line "$line" || {
+        printf 'malformed secondmate registry entry: %s\\n' "$line" >&2
+        exit 2
+      }
+      if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
+        printf '%s\\t%s\\t%s %s\\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" \\
+          "$SECONDMATE_REGISTRY_SUMMARY" "$SECONDMATE_REGISTRY_SCOPE"
+      fi
+      ;;
+  esac
+done < "$2" || exit 2
+exit 0
 """, "registry", str(Path(__file__).resolve().parent / "fm-secondmate-registry-lib.sh"), str(reg)],
         capture_output=True, text=True)
+    if proc.returncode:
+        raise ValueError(f"cannot read secondmate registry {reg}: {one_line(proc.stderr)}")
     return [line.split("\t", 2) for line in proc.stdout.splitlines()]
 
 
@@ -155,7 +179,9 @@ def ordered_hosts(home, routes):
     path = Path(home) / "config/worker-host-preference"
     try:
         lines = path.read_text().splitlines()
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if path.is_symlink():
+            raise ValueError(f"cannot read {path}: {exc}") from exc
         preferred = DEFAULT_HOST_PREFERENCE
     except OSError as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
@@ -191,8 +217,10 @@ def place(args):
     routes = host_routes(args.home, args.task)
     hosts = ordered_hosts(args.home, routes)
     if not routes:
+        validate_tools(args.needs_tool)
         return "no remote partner registered"
     placement, cfg = load_placement()
+    validate_tools(args.needs_tool)
     reasons = []
     for host in hosts:
         label = name(placement, host)
