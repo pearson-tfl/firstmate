@@ -617,8 +617,7 @@
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
 #     __OMPBIN__   quoted concrete omp executable path resolved from PATH
 #     __OMPPROFILE__ optional ` --profile '<name>'` from the per-secondmate omp
-#                  profile pin, or `neon` for an antigravity-cli/ ship or scout
-#                  (supplies its own leading space, empty otherwise)
+#                  profile pin (supplies its own leading space, empty otherwise)
 #     __OMPEXT__   absolute path to state/<task-id>.omp-ext.ts (omp busy-state extension,
 #                  written by this script; outside the worktree so omp's cwd-only
 #                  auto-discovery cannot load it a second time; a secondmate names
@@ -3635,13 +3634,13 @@ if [ "$EFFORT" = ultra ]; then
 fi
 # Per-secondmate omp profile pin (header above): resolved before any endpoint,
 # worktree, or record exists, and before the catalog check that must read the
-# same profile. A ship or scout passes no mate, so it never reads a pin; its
-# profile comes from its model alone.
+# same profile. A ship or scout passes no mate, so it never reads a pin and
+# launches under the ambient profile.
 OMP_PROFILE_MATE=
 [ "$KIND" != secondmate ] || OMP_PROFILE_MATE=$ID
 OMP_PROFILE_RAW=
 [ "$RAW_LAUNCH" = 0 ] || OMP_PROFILE_RAW=$ARG3
-OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW" "$MODEL") || exit 1
+OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW") || exit 1
 if [ "$HARNESS" = omp ]; then
   omp_model_validate "$OMP_BIN" "$MODEL" "$OMP_PROFILE_PIN" || exit 1
 fi

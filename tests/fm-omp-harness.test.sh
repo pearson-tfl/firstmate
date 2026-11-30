@@ -448,14 +448,14 @@ test_secondmate_antigravity_route_replaces_system_prompt() {
   pass "fm-spawn: an antigravity-cli omp secondmate launch replaces omp's system prompt; another provider's keeps omp's own"
 }
 
-test_crew_antigravity_route_gets_neon_profile_and_system_prompt() {
+test_crew_antigravity_route_gets_system_prompt_without_profile() {
   # A ship or scout has no per-secondmate pin, so an antigravity-cli omp worker
-  # must still start in the neon profile (the only one signed in to that
-  # provider) with the replacement system prompt, or it never replies.
+  # launches under the ambient profile, with the replacement system prompt
+  # that route needs.
   local kind rec id out status launch
   for kind in ship scout; do
-    id=omp-neon-$kind
-    rec=$(make_spawn_case "neon-$kind" omp "$id")
+    id=omp-agy-$kind
+    rec=$(make_spawn_case "agy-$kind" omp "$id")
     read_case_record "$rec"
     if [ "$kind" = scout ]; then
       out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --model antigravity-cli/gemini-4-neon --effort xhigh)
@@ -465,10 +465,11 @@ test_crew_antigravity_route_gets_neon_profile_and_system_prompt() {
     status=$?
     expect_code 0 "$status" "an antigravity-cli omp $kind spawn should succeed: $out"
     launch=$(cat "$LAUNCH_LOG")
-    assert_contains "$launch" "'$FAKEBIN_DIR/omp' --profile 'neon' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md' --auto-approve" \
-      "an antigravity-cli omp $kind launch must carry the neon profile and the replacement system prompt: $launch"
+    assert_contains "$launch" "'$FAKEBIN_DIR/omp' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md' --auto-approve" \
+      "an antigravity-cli omp $kind launch must carry the replacement system prompt under the ambient profile: $launch"
+    assert_not_contains "$launch" "--profile" "an antigravity-cli omp $kind launch must keep the ambient profile: $launch"
     assert_contains "$launch" "--model 'antigravity-cli/gemini-4-neon' --thinking 'xhigh'" "the $kind route lost its model or effort: $launch"
-    assert_grep "omp_profile=neon" "$HOME_DIR/state/$id.meta" "the $kind record must name the profile it launched under"
+    assert_no_grep "omp_profile=" "$HOME_DIR/state/$id.meta" "the $kind record must name no profile"
   done
 
   for kind in ship scout; do
@@ -487,7 +488,7 @@ test_crew_antigravity_route_gets_neon_profile_and_system_prompt() {
     assert_not_contains "$launch" "--profile" "another omp provider's $kind launch must keep the ambient profile: $launch"
     assert_not_contains "$launch" "--system-prompt" "another omp provider's $kind launch must keep omp's own system prompt: $launch"
   done
-  pass "fm-spawn: an antigravity-cli omp ship or scout launches in the neon profile with the replacement system prompt; other providers get neither"
+  pass "fm-spawn: an antigravity-cli omp ship or scout launches under the ambient profile with the replacement system prompt; other providers get neither"
 }
 
 test_secondmate_omp_profile_malformed_refuses() {
@@ -1233,7 +1234,7 @@ test_secondmate_config_pinned_model_is_validated
 test_secondmate_omp_profile_pin
 test_secondmate_omp_profile_absent_or_foreign_adds_nothing
 test_secondmate_antigravity_route_replaces_system_prompt
-test_crew_antigravity_route_gets_neon_profile_and_system_prompt
+test_crew_antigravity_route_gets_system_prompt_without_profile
 test_secondmate_omp_profile_malformed_refuses
 test_busy_extension_lifecycle
 test_control_composer_and_model_tables
