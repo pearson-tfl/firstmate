@@ -1843,7 +1843,7 @@ Independently of this file, ship and scout workers on a pane backend also start 
 ## Dell-first placement
 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
-The worker hosts are `placement.WORKER_HOSTS` in that order: `hetzner-ax102`, then the Dell, then the Mac when neither worker host can take the task.
+Firstmate follows AHR's `placement.WORKER_HOSTS` in the supplied order; configure that list as `hetzner-ax102`, then the Dell, with the Mac used when neither worker host can take the task.
 When the module has no `WORKER_HOSTS` attribute, the fallback is `hetzner-ax102`, then the Dell.
 Each worker host is an ssh alias read by `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
 Firstmate delegates floor interpretation to AHR, so AHR's `hetzner_floor_mb=8192` needs no Firstmate change.

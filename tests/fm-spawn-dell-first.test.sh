@@ -180,13 +180,13 @@ assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate hetz-dell-room' 'Hetzner 
 hosts_probed 'hetzner-ax102 '
 pass 'with both hosts available, Hetzner takes the worker and the Dell is not read'
 
-make_case hetz-room
+make_case hetz-full-dell-room
 two_hosts
 printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
 OUT=$(ship)
 STATUS=$?
 refused 'the Dell has room'
-assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-room' 'refusal names the Dell partner route'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-full-dell-room' 'refusal names the Dell partner route'
 hosts_probed 'hetzner-ax102 dell '
 assert_contains "$OUT" 'hetzner-ax102: ' 'the Hetzner reading carries its own name'
 pass 'a full Hetzner passes the worker to the Dell with room'

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Worker-host placement for a fresh ship or scout spawn on a Mac home:
-hetzner-ax102, then the Dell, then the Mac, following AHR's WORKER_HOSTS.
+follow AHR's WORKER_HOSTS (configured as hetzner-ax102, then Dell), then Mac.
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
