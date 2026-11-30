@@ -226,7 +226,7 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # instead of silently running tmux primitives against a pane that is not a tmux
 # pane. t3code injects through the adapter's t3_thread_send, with its
 # thread status table as the busy verdict.
-FM_SUPERVISOR_SUPPORTED_BACKENDS="tmux herdr rex orca t3code omp"
+FM_SUPERVISOR_SUPPORTED_BACKENDS="tmux herdr rex orca t3code omp claude"
 INJECT_SKIP_DEFAULT="heartbeat"
 STALE_ESCALATE_SECS_DEFAULT=240
 ESCALATE_BATCH_SECS_DEFAULT=90
@@ -754,6 +754,12 @@ fm_daemon_primary_harness() {
 # this daemon, live while that session still records itself as the loaded
 # extension; every other backend asks its adapter in bin/fm-backend.sh.
 supervisor_target_exists() {
+  if [ "$1" = claude ]; then
+    # shellcheck source=bin/fm-claude-primary-lib.sh
+    . "$FM_DAEMON_DIR/fm-claude-primary-lib.sh"
+    fm_claude_away_hook_alive "$3" "$2"
+    return
+  fi
   if [ "$1" = omp ]; then
     [ "$(sed -n 2p "$3/.omp-watch-extension-loaded" 2>/dev/null)" = "$2" ] && kill -0 "$2" 2>/dev/null
     return
@@ -1650,6 +1656,11 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
   # The omp extension delivers the queued envelope as a follow-up turn, which a
   # busy session queues itself, so there is no screen for the guards below.
+  if [ "$backend" = claude ]; then
+    fm_claude_delivery_write "$state" "$msg" && { log "inject queued for the Claude Stop hook"; return 0; }
+    INJECT_LAST_FAILURE="the Claude delivery could not be queued"
+    return 1
+  fi
   if [ "$backend" = omp ]; then
     fm_omp_delivery_write "$state" "$msg" && { log "inject queued for the omp extension"; return 0; }
     INJECT_LAST_FAILURE="the omp delivery could not be queued"
@@ -2182,9 +2193,9 @@ fm_super_main() {
     # Catch-up signals persist in state/*.status and flow on the next run, so
     # this delays rather than loses work.
     if ! supervisor_target_exists "$BACKEND" "$TARGET" "$STATE"; then
-      if [ "$BACKEND" = omp ]; then
-        # An omp pid never returns; the next session's extension starts a fresh daemon.
-        log "supervisor omp session $TARGET ended; exiting with buffered escalations kept"
+      if [ "$BACKEND" = omp ] || [ "$BACKEND" = claude ]; then
+        # A hook/extension pid never returns; its next owner starts a fresh daemon.
+        log "supervisor $BACKEND session $TARGET ended; exiting with buffered escalations kept"
         cleanup
       fi
       log "warn: supervisor target '$TARGET' gone; backing off ${INJECT_FAIL_SLEEP}s, will retry"

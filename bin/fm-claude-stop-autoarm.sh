@@ -210,6 +210,16 @@ if [ -n "$PAYLOAD" ] && command -v jq >/dev/null 2>&1; then
   printf '%s' "$PAYLOAD" | jq -e '(.transcript_path // "") | type == "string" and contains("/.pi/")' >/dev/null 2>&1 && exit 0
 fi
 
+# A pinned pane-free Claude primary has no terminal and may load hooks from a
+# separate code root. The helm ancestor and named lock, not that code root's
+# git shape, identify its owning chat. Its async hook owns the away daemon.
+# shellcheck source=bin/fm-claude-primary-lib.sh
+. "$SCRIPT_DIR/fm-claude-primary-lib.sh"
+if fm_claude_pane_free_primary "$FM_HOME" "$STATE" \
+  && { [ -e "$STATE/.afk" ] || [ -f "$STATE/.afk-contract" ]; }; then
+  exec "$SCRIPT_DIR/fm-claude-away-hook.sh"
+fi
+
 # --- scope: genuine primary checkout only -----------------------------------
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 

@@ -453,8 +453,18 @@ fm_operational_main() {
 # state/extensions/omp-primary-watch/deliveries/ as a follow-up turn in name
 # order and then removes it, so a producer never types into a pane.
 fm_omp_delivery_write() {
-  local dir="${1-}/extensions/omp-primary-watch/deliveries" tmp
-  [ -n "${1-}" ] && [ -n "${2-}" ] || return 2
+  fm_operational_delivery_write "${1-}/extensions/omp-primary-watch/deliveries" "${2-}"
+}
+
+# The Claude async Stop hook consumes the same atomic spool format, in its own
+# directory so an omp extension can never consume a Claude delivery.
+fm_claude_delivery_write() {
+  fm_operational_delivery_write "${1-}/extensions/claude-primary-watch/deliveries" "${2-}"
+}
+
+fm_operational_delivery_write() {  # <delivery-dir> <text>
+  local dir=${1-} tmp
+  [ -n "$dir" ] && [ -n "${2-}" ] || return 2
   mkdir -p "$dir" 2>/dev/null || return 1
   tmp=$(mktemp "$dir/.tmp.XXXXXX") || return 1
   if printf '%s' "$2" > "$tmp" && mv -f "$tmp" "$dir/$(date +%s)-$$-$RANDOM.msg"; then
