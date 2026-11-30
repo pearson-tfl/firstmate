@@ -1170,8 +1170,10 @@ resolve_relaunch_profile() {
     "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$account_project" "$account_override") || return 1
   TARGET_ACCOUNT_ROOT=${account_selection#*$'\t'}
   TARGET_ACCOUNT_ROOT=${TARGET_ACCOUNT_ROOT%%$'\t'*}
+  local worker_omp_profile
+  worker_omp_profile=$(fm_omp_profile_restore "$TARGET_HARNESS" "$PRIOR_HARNESS" "$KIND" "$META") || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_mate" >/dev/null || return 1
+    "$account_mate" '' "$worker_omp_profile" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
   # (bin/fm-polytoken-lib.sh owns them). The launch owner retires the prior
   # incarnation's own generated hook layer, so only one it did not generate

@@ -1390,6 +1390,13 @@ test_crew_dispatch_validation() {
         printf '%s\n' "$out" | grep -Fx "$expect" >/dev/null || fail "$label: missing '$expect' (got: $out)" ;;
     esac
   done <<'ROWS'
+omp worker profile is accepted^{"default":{"harness":"omp","omp_profile":"reviewer","provider":"codex"}}^empty^
+omp rule array profile is accepted^{"rules":[{"when":"review","use":[{"harness":"omp","omp_profile":"reviewer","provider":"codex"}]}]}^empty^
+omp profile on another harness is refused^{"default":{"harness":"pi","omp_profile":"reviewer","provider":"codex"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - omp_profile requires harness omp and a valid omp profile name
+empty omp profile is refused^{"default":{"harness":"omp","omp_profile":"","provider":"codex"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - omp_profile requires harness omp and a valid omp profile name
+null omp profile is refused^{"default":{"harness":"omp","omp_profile":null,"provider":"codex"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - omp_profile requires harness omp and a valid omp profile name
+newline omp profile is refused^{"rules":[{"when":"review","use":{"harness":"omp","omp_profile":"reviewer\n","provider":"codex"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - omp_profile requires harness omp and a valid omp profile name
+reserved omp profile is refused^{"default":[{"harness":"omp","omp_profile":"nul.x","provider":"codex"}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - omp_profile requires harness omp and a valid omp profile name
 malformed dispatch config is flagged^{"rules":[^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - malformed JSON
 unverified dispatch harness is flagged^{"rules":[{"when":"anything","use":{"harness":"spaceship"}}],"default":{"harness":"codex"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - unverified harness: spaceship
 codex Luna max effort is accepted^{"rules":[{"when":"big feature","use":{"harness":"codex","model":"gpt-5.6-luna","effort":"max"}}]}^empty^

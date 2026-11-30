@@ -102,12 +102,23 @@ mkdir -p "$PARENT/data" "$PARENT/state" "$PARENT/config" "$PARENT/projects"
 cat > "$PARENT/data/secondmates.md" <<EOF
 - $ID - Remote omp mate (host: remote-host; root: $ROOT; home: $HOME_DIR; scope: remote omp verification; projects: none; added 2026-10-28)
 EOF
-PATH="$FAKEBIN:$BASE_PATH" TMUX='' FM_GATE_REFUSE_BYPASS=1 FM_SPAWN_NO_GUARD=1 \
-  FM_HOME="$PARENT" FM_ROOT_OVERRIDE="$ROOT" \
-  FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
-  FM_PROJECTS_OVERRIDE="$PARENT/projects" FM_CONFIG_OVERRIDE="$PARENT/config" \
-  FM_SSH_BIN="$FAKEBIN/fake-ssh" HOME="$TMP_ROOT/parent-user-home" \
-  "$ROOT/bin/fm-spawn.sh" "$ID" --secondmate --harness omp > "$TMP_ROOT/spawn.out" 2> "$TMP_ROOT/spawn.err" \
+parent_spawn() {
+  PATH="$FAKEBIN:$BASE_PATH" TMUX='' FM_GATE_REFUSE_BYPASS=1 FM_SPAWN_NO_GUARD=1 \
+    FM_HOME="$PARENT" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
+    FM_PROJECTS_OVERRIDE="$PARENT/projects" FM_CONFIG_OVERRIDE="$PARENT/config" \
+    FM_SSH_BIN="$FAKEBIN/fake-ssh" HOME="$TMP_ROOT/parent-user-home" \
+    "$ROOT/bin/fm-spawn.sh" "$ID" --secondmate --harness omp "$@"
+}
+for worker_pin in reviewer INVALID; do
+  parent_spawn --omp-profile "$worker_pin" > "$TMP_ROOT/pin-refused.out" 2>&1
+  expect_code 1 "$?" 'a worker profile flag must refuse on a remote secondmate'
+  assert_grep '--omp-profile' "$TMP_ROOT/pin-refused.out" 'the remote refusal must name the unsupported flag'
+  assert_absent "$SSH_LOG" 'a worker profile flag must refuse before remote transport'
+  assert_absent "$PARENT/state/$ID.meta" 'a worker profile flag must publish no remote record'
+done
+pass 'C worker-only profile flags refuse before any remote-secondmate transport'
+parent_spawn > "$TMP_ROOT/spawn.out" 2> "$TMP_ROOT/spawn.err" \
   && fail "the parent-side spawn should surface the unreachable remote transport"
 assert_grep 'readiness could not be confirmed; preserved route' "$TMP_ROOT/spawn.err" \
   "the omp remote spawn did not pass the harness gate to the transport hop"$'\n'"$(cat "$TMP_ROOT/spawn.err")"

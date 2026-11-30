@@ -1658,7 +1658,7 @@ There is no home-wide fallback file.
 
 Only a local secondmate's own omp agent reads this file.
 Ships, scouts, other runners, and remote secondmates never read it, and another secondmate's file never applies.
-Ship and scout launches receive no profile flag from Firstmate; raw launch commands run verbatim.
+Ships and scouts can instead use the explicit [worker profile pin](#omp-worker-profile-pin); raw launch commands run verbatim.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh) owns the provider-specific system-prompt replacement and its rationale.
 The profile pin is independent of the [per-secondmate account pins](#per-secondmate-account-pins), which select a Claude or Pi login root rather than an omp profile.
 
@@ -1878,7 +1878,7 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.
 Firstmate chooses the best matching rule with judgment; shell scripts do not match the natural-language rules.
-Firstmate resolves the rule's profile object or array under `AGENTS.md` section 4 and `quota-array-dispatch`, then passes only concrete `--harness`, `--model`, and `--effort` flags to `fm-spawn.sh`.
+Firstmate resolves the rule's profile object or array under `AGENTS.md` section 4 and `quota-array-dispatch`, then passes concrete `--harness`, `--model`, `--effort`, and optional `--omp-profile` flags to `fm-spawn.sh`.
 
 **Spawn requirements**
 
@@ -1922,8 +1922,29 @@ This section is the single owner of the canonical schema and its per-field seman
 | `use` and optional top-level `default` | Accept one profile object or a non-empty array of profile objects; the single-object form remains fully backward-compatible. |
 | Profile `harness` | Required in every profile. |
 | Profile `model` and `effort`; rule `why` | Optional. |
+| Profile `omp_profile` | Optional omp-only worker profile pin; see below. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+
+### omp worker profile pin
+
+An optional profile field `"omp_profile": "reviewer"` pins an ordinary ship or scout to that isolated omp profile.
+It is valid only with `"harness": "omp"` and uses the [same profile-name rule as secondmate pins](#per-secondmate-omp-profile), without a final newline.
+For example, a rule's `use` entry can be:
+
+```json
+{ "harness": "omp", "model": "openai-codex/gpt-6-astra", "effort": "xhigh", "provider": "codex", "omp_profile": "reviewer" }
+```
+
+Pass the chosen field to spawn as `--omp-profile reviewer`; typed resolution includes that flag in its concrete profile output.
+Bootstrap and typed resolution reject malformed names or a pin on another harness rather than ignoring it.
+Profiles differing only in `omp_profile` are distinct dispatch candidates.
+The pin applies to both the model catalog probe and the worker launch and is recorded as `omp_profile=` in the task record.
+A worker relaunch reuses that recorded pin while remaining on omp; switching away clears it, and switching back does not restore it.
+A malformed recorded pin refuses before the current worker is stopped.
+The pin cannot be overridden on relaunch, used with a raw launch command, or supplied to a secondmate; secondmates retain their separate file-based contract.
+Without a pin, worker launches retain their ambient omp profile and never read secondmate pin files.
+Firstmate does not create profiles or sign in for the operator.
 
 **Preferred provider**
 
@@ -2107,7 +2128,7 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 
 - Any applicable `exhausted_now` row or known zero bound makes that candidate ineligible, and a known profile-floor shortfall does the same before unrelated quota uncertainty is considered.
 - Missing or nonnumeric `spendPriority` evidence is never ranked, and every candidate is printed beside its evidence or the reason it was not rankable, including on ambiguous and approval-gated outcomes that emit no profile.
-- On the opted-in path, duplicate concrete profiles with the same harness, model, and effort inside one rule or the default array are configuration errors rather than ties.
+- On the opted-in path, duplicate concrete profiles with the same harness, model, effort, and omp profile pin inside one rule or the default array are configuration errors rather than ties.
 
 **Outcomes and exit status**
 
