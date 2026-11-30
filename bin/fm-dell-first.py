@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Worker-host placement for a fresh ship or scout spawn on a Mac home:
-follow AHR's WORKER_HOSTS (configured as hetzner-ax102, then Dell), then Mac.
+"""Placement for a fresh ship or scout spawn on a Mac home: registered
+worker hosts in preference order (Hetzner, Dell by default), then the Mac.
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True
 
 AHR = Path.home() / "Code/Agent-Harness-Reconfig"
 TOOLS_SECONDS = 60
+DEFAULT_HOST_PREFERENCE = ("hetzner-ax102", "dell")
 
 
 class Unreadable(Exception):
@@ -107,8 +108,8 @@ def host_room(placement, cfg, project, host):
     return f"{fault}: {detail}" if fault else None
 
 
-def registered(home, host):
-    """(id, summary and scope) for each remote route in home's registry on host,
+def registered(home):
+    """(id, host, summary and scope) for each remote route in home's registry,
     read through the shared parser (bin/fm-secondmate-registry-lib.sh)."""
     reg = Path(home) / "data/secondmates.md"
     if not reg.is_file():
@@ -121,15 +122,15 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$2"
 """, "registry", str(Path(__file__).resolve().parent / "fm-secondmate-registry-lib.sh"), str(reg)],
         capture_output=True, text=True)
-    rows = [line.split("\t", 2) for line in proc.stdout.splitlines()]
-    return [(sid, text) for sid, rhost, text in rows if rhost == host]
+    return [line.split("\t", 2) for line in proc.stdout.splitlines()]
 
 
-def host_route(home, task, host):
-    """How this home hands the task to its partner on host, or None when it
-    has none there. A local secondmate's partner is registered in its parent
-    home, and is the route on host whose line names this home when one does."""
-    routes = [f"bin/fm-backlog-handoff.sh {p} {task}" for p, _ in registered(home, host)]
+def host_routes(home, task):
+    """Hand-offs grouped by registered host. A local secondmate's partner is
+    registered in its parent home, preferring the route that names this home."""
+    routes = {}
+    for sid, host, _ in registered(home):
+        routes.setdefault(host, []).append(f"bin/fm-backlog-handoff.sh {sid} {task}")
     try:
         marker = dict(line.split("=", 1) for line in
                       (Path(home) / ".fm-secondmate-parent").read_text().splitlines() if "=" in line)
@@ -138,33 +139,62 @@ def host_route(home, task, host):
         marker, me = {}, ""
     parent = marker.get("parent_home") if marker.get("route") == "local" else None
     if parent:
-        theirs = registered(parent, host)
-        mine = [p for p, text in theirs if re.search(rf"\b{re.escape(me)}\b", text)] if me else []
-        routes += [f"FM_HOME={parent} bin/fm-backlog-handoff.sh {p} {task}"
-                   for p in (mine or [p for p, _ in theirs])]
-    return " or ".join(routes) or None
+        theirs = {}
+        for sid, host, text in registered(parent):
+            theirs.setdefault(host, []).append((sid, text))
+        for host, partners in theirs.items():
+            mine = [p for p, text in partners if re.search(rf"\b{re.escape(me)}\b", text)] if me else []
+            routes.setdefault(host, []).extend(
+                f"FM_HOME={parent} bin/fm-backlog-handoff.sh {p} {task}"
+                for p in (mine or [p for p, _ in partners]))
+    return {host: " or ".join(commands) for host, commands in routes.items()}
+
+
+def ordered_hosts(home, routes):
+    """Registered hosts in the home's declared preference, then registry order."""
+    path = Path(home) / "config/worker-host-preference"
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        preferred = DEFAULT_HOST_PREFERENCE
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    else:
+        preferred = []
+        for line in lines:
+            host = line.strip()
+            if not host or host.startswith("#"):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", host) or host in preferred:
+                raise ValueError(f"{path}: expected one unique SSH host alias per line: {host!r}")
+            preferred.append(host)
+        if not preferred:
+            raise ValueError(f"{path}: expected at least one SSH host alias")
+    return [h for h in preferred if h in routes] + [h for h in routes if h not in preferred]
 
 
 def refuse(placement, host, route):
     where = "the Dell" if host == placement.DELL else host
-    how = (f"hand it to the {name(placement, host)} partner with {route}" if route else
-           f"no {name(placement, host)} partner is registered for this home in data/secondmates.md; "
-           "provision one (secondmate-provisioning, remote route) and hand the task to it")
+    how = f"hand it to the {name(placement, host)} partner with {route}"
     raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
                      "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
                      "(or --needs-tool <tool> for a lane tool the worker hosts lack)")
 
 
 def place(args):
-    """The Mac reason, else ValueError naming the first listed host with room,
-    preferring one where this home has a partner. Each host without room or
-    unreadable adds its reason; an unreadable one also warns."""
+    """The Mac reason, else ValueError naming the first registered host with
+    room in preference order. Each skipped host adds its reason; an unreadable
+    one also warns."""
     reason = one_line(args.mac_reason)
     if reason:
         return reason
+    routes = host_routes(args.home, args.task)
+    hosts = ordered_hosts(args.home, routes)
+    if not routes:
+        return "no remote partner registered"
     placement, cfg = load_placement()
-    reasons, partnerless = [], None
-    for host in getattr(placement, "WORKER_HOSTS", ("hetzner-ax102", placement.DELL)):
+    reasons = []
+    for host in hosts:
         label = name(placement, host)
         try:
             lacking = host_lacks(placement, args.needs_tool, host) if args.needs_tool else []
@@ -179,12 +209,7 @@ def place(args):
         if fault:
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
-        route = host_route(args.home, args.task, host)
-        if route:
-            refuse(placement, host, route)
-        partnerless = partnerless or host
-    if partnerless:
-        refuse(placement, partnerless, None)
+        refuse(placement, host, routes[host])
     return "; ".join(reasons)
 
 
@@ -210,7 +235,7 @@ def main():
     try:
         reason = place(args)
     except Unreadable as exc:
-        reason = "Worker placement not readable: " + one_line(exc)
+        reason = "worker placement not readable: " + one_line(exc)
         print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
     except ValueError as exc:
         print(f"error: spawn refused: {exc}", file=sys.stderr)

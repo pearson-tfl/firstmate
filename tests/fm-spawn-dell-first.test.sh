@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for Hetzner, Dell, then Mac placement, through fm-spawn.sh.
 # A stand-in AHR checkout under the throwaway HOME provides placement.py and the
-# lane-tools list; a fake ssh answers host capacity probes and lane-tools --check.
+# lane-tools list; a fake ssh answers each host's capacity probe and lane-tools --check.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -41,7 +41,7 @@ cat >/dev/null
 host=dell reading=$FM_TEST_DELL_READING tools=$FM_TEST_TOOLS_LINE
 for a in "$@"; do
   case "$a" in
-  hetzner-ax102) host=hetzner-ax102 reading=$FM_TEST_HETZ_READING tools=$FM_TEST_HETZ_TOOLS ;;
+  hetzner-ax102|buildbox) host=$a reading=$FM_TEST_HETZ_READING tools=$FM_TEST_HETZ_TOOLS ;;
   esac
 done
 for a in "$@"; do
@@ -131,7 +131,7 @@ launched_with() {
     fail "meta lacks mac_reason=$1: $(cat "$HOME_DIR/state/$ID.meta")"
 }
 
-# AHR's ordered worker hosts, independent of the live AHR deployment.
+# An older AHR list puts Dell first; Firstmate owns its routing preference.
 two_hosts() {
   printf '%s\n' "$ROOM" > "$CASE_DIR/hetz.json"
   printf '%s\n' 'hetzner-ax102 arch: missing none; gaps none' > "$CASE_DIR/hetz-tools.line"
@@ -139,7 +139,7 @@ two_hosts() {
     >> "$HOME_DIR/data/secondmates.md"
   cat >> "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py" <<'PY2'
 
-WORKER_HOSTS = ("hetzner-ax102", "dell")
+WORKER_HOSTS = ("dell", "hetzner-ax102")
 
 
 def read_host(host, args, cfg):
@@ -176,20 +176,66 @@ two_hosts
 OUT=$(ship)
 STATUS=$?
 refused 'hetzner-ax102 has room'
-assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate hetz-dell-room' 'Hetzner comes first'
+assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate hetz-dell-room' 'Hetzner is chosen before Dell'
 hosts_probed 'hetzner-ax102 '
-pass 'with both hosts available, Hetzner takes the worker and the Dell is not read'
+pass 'Hetzner with room takes the worker even when AHR lists Dell first'
 
-make_case hetz-full-dell-room
+make_case host-preference
+two_hosts
+printf '# Remote aliases, highest priority first\n\ndell\nhetzner-ax102\n' > "$HOME_DIR/config/worker-host-preference"
+OUT=$(ship)
+STATUS=$?
+refused 'the Dell has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate host-preference' 'configured order overrides default'
+hosts_probed 'dell '
+pass 'a home can declare its remote host preference'
+
+make_case registry-host
+two_hosts
+printf '%s\n' '- buildmate - Build partner. (host: buildbox; root: /r; home: /h; scope: all; projects: p; added 2026-11-30)' \
+  > "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'buildbox has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh buildmate registry-host' 'registry host absent from AHR list is usable'
+hosts_probed 'buildbox '
+pass 'placement discovers remote hosts from the registry, not the AHR host list'
+
+make_case malformed-preference
+two_hosts
+printf 'dell hetzner-ax102\n' > "$HOME_DIR/config/worker-host-preference"
+OUT=$(ship)
+STATUS=$?
+refused 'expected one unique SSH host alias per line'
+[ ! -e "$PROBE_LOG" ] || fail 'invalid preference must refuse before probing'
+pass 'malformed preference refuses rather than silently changing order'
+
+make_case duplicate-preference
+two_hosts
+printf 'dell\ndell\n' > "$HOME_DIR/config/worker-host-preference"
+OUT=$(ship)
+STATUS=$?
+refused 'expected one unique SSH host alias per line'
+pass 'duplicate preference refuses'
+
+make_case empty-preference
+two_hosts
+printf '# no hosts\n' > "$HOME_DIR/config/worker-host-preference"
+OUT=$(ship)
+STATUS=$?
+refused 'expected at least one SSH host alias'
+pass 'empty preference refuses'
+
+make_case hetz-full
 two_hosts
 printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
 OUT=$(ship)
 STATUS=$?
 refused 'the Dell has room'
-assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-full-dell-room' 'refusal names the Dell partner route'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-full' 'refusal names the Dell partner route'
+case "$OUT" in *'hetzmate hetz-full'*) fail "refusal named the full Hetzner partner: $OUT" ;; esac
 hosts_probed 'hetzner-ax102 dell '
-assert_contains "$OUT" 'hetzner-ax102: ' 'the Hetzner reading carries its own name'
-pass 'a full Hetzner passes the worker to the Dell with room'
+pass 'a full Hetzner falls back to the Dell partner'
 
 make_case hetz-both-full
 two_hosts
@@ -203,30 +249,32 @@ pass 'the Mac starts only when every listed host has no room, naming each'
 
 make_case hetz-unreadable
 two_hosts
-printf '%s\n' "$LOW" > "$READING"
 OUT=$(FM_TEST_HETZ_FAILURE=1 ship)
 STATUS=$?
-launched_with 'hetzner-ax102 not readable: the host did not answer; Dell has no room: memory: low memory'
+refused 'the Dell has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-unreadable' 'unreachable Hetzner falls back to Dell'
 assert_contains "$OUT" 'warning' 'an unreadable host warns'
-pass 'an unreadable first host warns and the Mac starts when the Dell is full'
+pass 'an unreachable Hetzner warns and the Dell takes the worker'
 
 make_case hetz-tool
 two_hosts
+printf '%s\n' 'dell arch: missing none; gaps none' > "$TOOLS_LINE"
 printf '%s\n' 'hetzner-ax102 arch: missing plaud; gaps none' > "$CASE_DIR/hetz-tools.line"
-printf '%s\n' 'dell-v100 arch: missing none; gaps none' > "$TOOLS_LINE"
 OUT=$(ship --needs-tool plaud)
 STATUS=$?
 refused 'the Dell has room'
-pass 'a tool Hetzner lacks sends the worker to the Dell that has it'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-tool' 'tool gap falls back to Dell'
+pass 'a tool Hetzner lacks sends the worker to Dell when it has it'
 
-make_case hetz-partnerless
+make_case hetz-partnerless-dell
 two_hosts
-grep -v hetzmate "$HOME_DIR/data/secondmates.md" > "$CASE_DIR/reg" && mv "$CASE_DIR/reg" "$HOME_DIR/data/secondmates.md"
+grep -v dellmate "$HOME_DIR/data/secondmates.md" > "$CASE_DIR/reg" && mv "$CASE_DIR/reg" "$HOME_DIR/data/secondmates.md"
 OUT=$(ship)
 STATUS=$?
-refused 'the Dell has room'
-assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate' 'a host with room and a partner is named'
-pass 'a host with room where this home has a partner beats one where it has none'
+refused 'hetzner-ax102 has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate' 'a host with room and a partner is named'
+hosts_probed 'hetzner-ax102 '
+pass 'only registered partners are candidates'
 
 make_case room-ship
 OUT=$(ship)
@@ -238,13 +286,20 @@ assert_contains "$OUT" '--mac-reason' 'refusal names the way through'
 logged 'refused: the Dell has room'
 pass 'Mac ship with Dell room and no reason is refused toward the Dell partner, and the refusal is logged'
 
-make_case room-scout
-rm "$HOME_DIR/data/secondmates.md"
-OUT=$(spawn "$ID" "$PROJ_DIR" --scout)
-STATUS=$?
-refused 'the Dell has room'
-assert_contains "$OUT" 'no Dell partner' 'refusal says how to get a Dell partner'
-pass 'Mac scout uses the same placement'
+for kind in ship scout; do
+  make_case "no-partners-$kind"
+  rm "$HOME_DIR/data/secondmates.md"
+  if [ "$kind" = scout ]; then
+    OUT=$(spawn "$ID" "$PROJ_DIR" --scout)
+  else
+    OUT=$(ship)
+  fi
+  STATUS=$?
+  launched_with 'no remote partner registered'
+  [ ! -e "$PROBE_LOG" ] || fail 'no partner should need no host probes'
+  logged 'mac: no remote partner registered$'
+done
+pass 'Mac ship and scout start locally when no remote partner is registered'
 
 make_case room-child
 PARENT="$CASE_DIR/parent"
@@ -290,7 +345,7 @@ rm "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py
 OUT=$(ship)
 STATUS=$?
 expect_code 0 "$STATUS" "missing placement.py still starts: $OUT"
-grep -q '^mac_reason=Worker placement not readable: ' "$HOME_DIR/state/$ID.meta" || fail 'missing placement.py records no reason'
+grep -q '^mac_reason=worker placement not readable: ' "$HOME_DIR/state/$ID.meta" || fail 'missing placement.py records no reason'
 pass 'a missing AHR placement probe warns and starts on the Mac'
 
 make_case tool-gap

@@ -1843,15 +1843,26 @@ Independently of this file, ship and scout workers on a pane backend also start 
 ## Dell-first placement
 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
-Firstmate follows AHR's `placement.WORKER_HOSTS` in the supplied order; configure that list as `hetzner-ax102`, then the Dell, with the Mac used when neither worker host can take the task.
-When the module has no `WORKER_HOSTS` attribute, the fallback is `hetzner-ax102`, then the Dell.
-Each worker host is an ssh alias read by `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
+Worker hosts come from the remote partners' `host:` fields in this home's `data/secondmates.md`, or for a local secondmate home, its parent's remote routes, preferring the route on each host that names the local home.
+The default preference is `hetzner-ax102`, then `dell`, then any other registered hosts in registry order, with the Mac always last.
+An optional local, gitignored `config/worker-host-preference` in the spawning home replaces that remote preference with one unique SSH host alias per line; blank lines and lines beginning with `#` are ignored.
+An empty, duplicate, malformed or unreadable preference file refuses the spawn rather than silently changing the order.
+For example:
+
+```text
+hetzner-ax102
+dell
+```
+
+Preferred hosts without a registered partner are not probed; registered hosts omitted from the preference follow it in registry order.
+AHR supplies the capacity readings and limits, not the host order: `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
 Firstmate delegates floor interpretation to AHR, so AHR's `hetzner_floor_mb=8192` needs no Firstmate change.
 The legacy `fm-dell-first.py` filename and this section's heading remain for caller and link compatibility; they do not imply Dell-first ordering.
+Remote hosts must support that AHR probe and its shared filesystem layout.
 Each host in turn is skipped, adding its reason, when a `--needs-tool <lane-tool>` names a tool that host's `lane-tools.py --check` line reports absent (`tool missing on <host>: <tool>`), when it has no room by placement's limits (`<host> has no room: …`), or, with a warning, when it or the probe cannot be read (`<host> not readable: …`); the Dell is named `Dell`.
-The first host with room where this home has a partner refuses the spawn, naming the hand-off: a remote secondmate on that host in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route on that host that names it.
-When hosts have room but none holds a partner, the first of them refuses and says to provision one.
-The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>` or when every host was skipped, its reasons joined with `; `.
+The first registered host with room refuses the Mac spawn, naming that host's partner and hand-off command.
+The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>`, when no remote partner is registered (`no remote partner registered`), or when every candidate host was skipped, its reasons joined with `; `.
+An explicit `--mac-reason` bypasses remote placement and its preference file.
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
 Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
 A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on a worker host and a secondmate launch are never placed.
