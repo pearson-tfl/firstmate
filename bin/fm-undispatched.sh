@@ -20,8 +20,10 @@
 # The hourly cadence and age survive watcher restarts. A failed read does not
 # advance the clock or replace the ledger. Publication is through the existing
 # watcher check/wake path; this script never dispatches or mutates backlog rows.
-# A home with no markdown backlog is inert; non-markdown adapters do not need
-# that file. The routine backlog wrapper owns addressing in either case.
+# A home with neither a markdown backlog nor tasks-axi configuration is inert.
+# Configured homes still read through the wrapper, which validates full TOML;
+# backend selection alone does not validate it. Non-markdown adapters need no
+# markdown file. The routine backlog wrapper owns addressing in every case.
 # Backlog reads are bounded to 20 seconds each. Exit 1 reports read/write errors,
 # 2 usage errors; callers must surface errors, not treat them as an empty scan.
 set -u
@@ -56,7 +58,12 @@ case "$NOW" in ''|0*|*[!0-9]*) echo 'fm-undispatched: --now must be positive who
 [ -d "$DATA" ] || exit 0
 [ -d "$STATE" ] || fail "state directory missing: $STATE"
 fm_backlog_tasks_axi_addressing "$DATA" || fail "${FM_BACKLOG_TRANSITION_ERROR:-cannot resolve backlog}"
-if [ -n "$FM_BACKLOG_AXI_FILE" ] && [ ! -e "$FM_BACKLOG_AXI_FILE" ] && [ ! -L "$FM_BACKLOG_AXI_FILE" ]; then
+backlog_configured=${TASKS_AXI_BACKEND+x}
+for backlog_config in "$FM_BACKLOG_AXI_ROOT/.tasks.toml" "${HOME:-}/.tasks-axi/config.toml"; do
+  if [ -e "$backlog_config" ] || [ -L "$backlog_config" ]; then backlog_configured=x; fi
+done
+if [ -z "$backlog_configured" ] && [ -n "$FM_BACKLOG_AXI_FILE" ] \
+  && [ ! -e "$FM_BACKLOG_AXI_FILE" ] && [ ! -L "$FM_BACKLOG_AXI_FILE" ]; then
   exit 0
 fi
 old=''

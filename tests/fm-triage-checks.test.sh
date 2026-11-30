@@ -152,7 +152,8 @@ test_malformed_rows_preserve_clock() {
 test_missing_backlog_applicability() {
   local out
   make_home no-backlog
-  mkdir "$HOME_DIR/fakebin" || fail 'fakebin'
+  rm "$HOME_DIR/.tasks.toml" || fail 'remove fixture configuration'
+  mkdir "$HOME_DIR/fakebin" "$HOME_DIR/user" || fail 'fixture directories'
   # These parameters belong to the generated fixture, not this test.
   # shellcheck disable=SC2016
   printf '%s\n' '#!/usr/bin/env bash' \
@@ -162,17 +163,22 @@ test_missing_backlog_applicability() {
     'list) printf "tasks: 0 queued tasks in this backlog\n" ;;' \
     '*) exit 2 ;;' 'esac' > "$HOME_DIR/fakebin/tasks-axi"
   chmod +x "$HOME_DIR/fakebin/tasks-axi" || fail 'fake executable'
-  out=$(FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
+  out=$(HOME="$HOME_DIR/user" FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
     run_home fm-undispatched.sh scan --now 10000) || fail 'missing backlog scan'
   [ -z "$out" ] || fail 'missing backlog emitted output'
   [ ! -e "$HOME_DIR/reads" ] || fail 'missing markdown backlog called tasks-axi'
   [ ! -e "$HOME_DIR/state/.undispatched" ] || fail 'missing backlog advanced scan ledger'
-  out=$(FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
+  out=$(HOME="$HOME_DIR/user" FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
     TASKS_AXI_BACKEND=beads run_home fm-undispatched.sh scan --now 10000) || fail 'non-markdown scan'
   [ -z "$out" ] || fail 'empty non-markdown backlog emitted work'
   [ -s "$HOME_DIR/reads" ] || fail 'non-markdown backend skipped for absent markdown file'
   [ -f "$HOME_DIR/state/.undispatched" ] || fail 'non-markdown scan did not complete'
-  pass 'absent markdown backlog is inert without skipping a configured non-markdown backend'
+  printf 'this is invalid TOML\n' > "$HOME_DIR/.tasks.toml"
+  if out=$(HOME="$HOME_DIR/user" run_home fm-undispatched.sh scan --now 13601 2>&1); then
+    fail 'missing backlog hid malformed configuration'
+  fi
+  assert_contains "$out" 'VALIDATION_ERROR' 'configured homes still validate configuration'
+  pass 'unconfigured homes are inert; configured backends and malformed configuration still read'
 }
 
 test_watcher_wakes_main() {
