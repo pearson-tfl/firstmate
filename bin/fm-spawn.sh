@@ -5691,6 +5691,9 @@ EOF
       fi
       validate_spawn_worktree "orca worktree create" "$W"
       if [ -z "$ORCA_TERMINAL" ]; then
+        ORCA_TERMINAL=$(fm_backend_orca_worktree_terminal "$ORCA_WORKTREE_ID") || exit 1
+      fi
+      if [ -z "$ORCA_TERMINAL" ]; then
         ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
       fi
       T="$ORCA_TERMINAL"

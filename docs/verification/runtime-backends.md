@@ -2520,6 +2520,36 @@ tests/fm-bootstrap.test.sh
 
 The fake-Orca suite covers readiness, registration, create response parsing, metadata routing, popup-safe submit, path-matched release refusal, and the drawn-screen read contract.
 
+### Orca first-terminal reuse
+
+Verified on 2026-11-30 with Orca 1.4.282 on Linux through `bin/fm-spawn.sh` in a private test home and throwaway Git project, using a token-free `sleep 600 #` worker command.
+Orca's creation response contained `result.worktree.id` and `result.worktree.path`, but no `result.terminal`.
+Its worktree-scoped terminal inventory contained the automatically opened terminal with `handle` and matching `worktreeId` fields.
+Spawn reused that terminal, and its recorded `terminal=` matched the inventory's sole handle.
+
+The live commands were run with `FM_HOME` bound to that private home, `project` to the throwaway project, and `orca_worktree_id` read from the resulting task record:
+
+```sh
+bash bin/fm-spawn.sh probe "$project" --mode local-only --yolo off --backend orca --harness 'sleep 600 #'
+orca-ide terminal list --worktree "id:$orca_worktree_id" --json
+```
+
+Observed terminal counts before and after the fix:
+
+```text
+before: result.terminals.length=2
+after: result.terminals.length=1
+```
+
+The public-spawn regression covers both an automatically opened terminal with no handle in the creation response and an empty inventory requiring explicit creation.
+The adapter regression rejects failed, malformed, ambiguous, or misplaced inventories instead of creating another terminal.
+The opt-in real-Orca lane also asserts the sole-terminal count when exercising the adapter:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-spawn-orca-worktree.test.sh tests/fm-backend-orca.test.sh
+FM_ORCA_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-backend-orca-live-e2e.test.sh
+```
+
 ### Orca Claude account pin
 
 Verified on 2026-11-27 against fake Orca through the public spawn interface:

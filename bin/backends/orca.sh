@@ -266,6 +266,33 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
 
+# Resolve the first terminal of a just-created task worktree when create
+# omitted its handle (Orca 1.4.282). Empty inventory permits explicit creation;
+# an unreadable, ambiguous, or misplaced inventory refuses rather than guessing.
+# Never use this discovery for a secondmate home or an existing task relaunch.
+fm_backend_orca_worktree_terminal() {  # <new-worktree-id> -> handle or empty
+  local worktree_id=$1 out
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || {
+    echo "error: cannot list the new Orca worktree's terminals; refusing another terminal" >&2
+    return 1
+  }
+  printf '%s' "$out" | node -e '
+function refuse() {
+  console.error("error: cannot identify a sole terminal in the new Orca worktree; refusing another terminal");
+  process.exit(1);
+}
+let d;
+try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) { refuse(); }
+const terminals = d && d.result && d.result.terminals;
+if (!d || d.ok === false || !Array.isArray(terminals) || terminals.length > 1) refuse();
+if (terminals.length === 0) process.exit(0);
+const t = terminals[0];
+if (!t || t.worktreeId !== process.argv[1] || typeof t.handle !== "string" ||
+    !t.handle || /[\s\x00-\x1f\x7f]/.test(t.handle)) refuse();
+process.stdout.write(t.handle);
+' "$worktree_id"
+}
+
 fm_backend_orca_terminal_create() {  # <worktree-id> <title>
   local worktree_id=$1 title=$2 out terminal
   fm_backend_orca_tool_check || return 1
