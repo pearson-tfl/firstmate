@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Dell-first placement for a fresh ship or scout spawn on a Mac home: the
-Dell, then each further worker host AHR's placement lists, then the Mac.
+"""Worker-host placement for a fresh ship or scout spawn on a Mac home:
+hetzner-ax102, then the Dell, then the Mac, following AHR's WORKER_HOSTS.
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
@@ -164,7 +164,7 @@ def place(args):
         return reason
     placement, cfg = load_placement()
     reasons, partnerless = [], None
-    for host in getattr(placement, "WORKER_HOSTS", (placement.DELL,)):
+    for host in getattr(placement, "WORKER_HOSTS", ("hetzner-ax102", placement.DELL)):
         label = name(placement, host)
         try:
             lacking = host_lacks(placement, args.needs_tool, host) if args.needs_tool else []
@@ -210,7 +210,7 @@ def main():
     try:
         reason = place(args)
     except Unreadable as exc:
-        reason = "Dell not readable: " + one_line(exc)
+        reason = "Worker placement not readable: " + one_line(exc)
         print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
     except ValueError as exc:
         print(f"error: spawn refused: {exc}", file=sys.stderr)

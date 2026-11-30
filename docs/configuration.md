@@ -124,7 +124,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Watcher and wake-queue coordination, away-mode state, and generated Relay artifacts.
 - Inactive terminal-outcome receipts under `state/terminal-outcomes/`.
 - Merge-stall episodes under `state/.merge-stall`, review-round counts under `state/.merge-stall-rounds`, and the last approved-but-unmerged check time under `state/.approved-unmerged` ([`bin/fm-merge-stall.sh`](../bin/fm-merge-stall.sh)).
-- Dell-first placement decisions in `state/mac-placement.log` ([Dell-first placement](#dell-first-placement)).
+- Worker-host placement decisions in `state/mac-placement.log` ([Dell-first placement](#dell-first-placement)).
 - Enabled extension working namespaces under `state/extensions/`.
 - Parent-side remote ledger copies under `state/secondmate-summary-cache/`.
 - Shared per-task current-state results under `state/.crew-state-cache/` ([`bin/fm-crew-state.sh`](../bin/fm-crew-state.sh)).
@@ -644,7 +644,7 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 
 - A tern task additionally records `tern_session_id=`, `tern_tab_id=`, and `tern_block_id=`.
 - An hc task additionally records `hc_session=` and `hc_terminal=`, with `window=<hc_session>:<hc_terminal>`.
-- A ship or scout started on the Mac by a Mac home records `mac_reason=<one line>`, the reason Dell-first placement allowed the Mac; a relaunch keeps it, and a Dell-hosted spawn writes none ([Dell-first placement](#dell-first-placement)).
+- A ship or scout started on the Mac by a Mac home records `mac_reason=<one line>`, the reason worker-host placement allowed the Mac; a relaunch keeps it, and a Dell-hosted spawn writes none ([Dell-first placement](#dell-first-placement)).
 
 ### Task selectors
 
@@ -1843,13 +1843,20 @@ Independently of this file, ship and scout workers on a pane backend also start 
 ## Dell-first placement
 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
-The worker hosts are `placement.WORKER_HOSTS` in that order, the Dell first (only the Dell when the module lists none); each is an ssh alias read by `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
+The worker hosts are `placement.WORKER_HOSTS` in that order: `hetzner-ax102`, then the Dell, then the Mac when neither worker host can take the task.
+When the module has no `WORKER_HOSTS` attribute, the fallback is `hetzner-ax102`, then the Dell.
+Each worker host is an ssh alias read by `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
+Firstmate delegates floor interpretation to AHR, so AHR's `hetzner_floor_mb=8192` needs no Firstmate change.
+The legacy `fm-dell-first.py` filename and this section's heading remain for caller and link compatibility; they do not imply Dell-first ordering.
 Each host in turn is skipped, adding its reason, when a `--needs-tool <lane-tool>` names a tool that host's `lane-tools.py --check` line reports absent (`tool missing on <host>: <tool>`), when it has no room by placement's limits (`<host> has no room: …`), or, with a warning, when it or the probe cannot be read (`<host> not readable: …`); the Dell is named `Dell`.
-The first host with room where this home has a partner refuses the spawn, naming the hand-off: a remote secondmate on that host in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route on that host that names it. When hosts have room but none holds a partner, the first of them refuses and says to provision one.
+The first host with room where this home has a partner refuses the spawn, naming the hand-off: a remote secondmate on that host in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route on that host that names it.
+When hosts have room but none holds a partner, the first of them refuses and says to provision one.
 The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>` or when every host was skipped, its reasons joined with `; `.
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
 Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
 A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on a worker host and a secondmate launch are never placed.
+Mac-only lane preference is not yet built: once Suzy's MacBook is set up and in the worker pool, use it first when it has plenty of capacity, and John's Mac otherwise.
+No MacBook hostname or capacity-selection logic is configured here yet.
 
 ## Project capacity (config/project-capacity)
 

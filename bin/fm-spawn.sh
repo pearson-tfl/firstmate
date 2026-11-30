@@ -11,7 +11,7 @@
 #   meta, which a relaunch keeps, and leaves the start-proof record in the
 #   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates); every
 #   relaunch of such a task restarts its proof window and leaves a fresh record.
-#   --mac-reason <words> and --needs-tool <lane-tool> (repeatable) feed Dell-first
+#   --mac-reason <words> and --needs-tool <lane-tool> (repeatable) feed worker-host
 #   placement of a fresh ship or scout spawn on a Mac home, which records
 #   mac_reason= in the task's meta (docs/configuration.md "Dell-first placement").
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -4485,9 +4485,9 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
-# Dell-first placement (bin/fm-dell-first.py owns the decision), before anything
+# Hetzner, Dell, then Mac placement (bin/fm-dell-first.py owns the decision), before anything
 # is made; a relaunch replaces a worker where its worktree and endpoint already are.
-# A missing brief is refused below without a Dell read.
+# A missing brief is refused below without a worker-host read.
 SPAWN_MAC_REASON=
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] && [ "$(uname -s)" = Darwin ]; then
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
