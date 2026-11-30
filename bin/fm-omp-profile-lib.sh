@@ -103,11 +103,12 @@ fm_omp_profile_select() {
   printf '%s\n' "$name"
 }
 
-# fm_omp_profile_recorded <meta-file>
-# Reads an optional recorded worker pin; an empty field is malformed, not absent.
-# Callers source fm-meta-lib.sh and apply this only to an omp worker relaunch.
-fm_omp_profile_recorded() {
-  local meta=$1 name
+# fm_omp_profile_restore <target-harness> <prior-harness> <kind> <meta-file>
+# Restores an optional recorded worker pin only while remaining on omp.
+# An empty field is malformed, not absent. Callers source fm-meta-lib.sh.
+fm_omp_profile_restore() {
+  local target=$1 prior=$2 kind=$3 meta=$4 name
+  [ "$kind" != secondmate ] && [ "$target" = omp ] && [ "$prior" = omp ] || return 0
   grep -q '^omp_profile=' "$meta" || return 0
   name=$(fm_meta_get "$meta" omp_profile)
   if ! fm_omp_profile_read --name "$name"; then

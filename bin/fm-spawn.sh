@@ -1330,6 +1330,10 @@ done
   echo "error: --omp-profile requires a non-empty value" >&2
   exit 1
 }
+if [ "$OMP_PROFILE_SET" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  echo "error: --omp-profile applies only to ship and scout workers, not secondmates" >&2
+  exit 1
+fi
 [ "$MODEL_SET" -eq 0 ] || [ -n "$MODEL" ] || {
   echo "error: --model requires a non-empty value" >&2
   exit 1
@@ -3663,9 +3667,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch keeps the task's recorded omp profile; --omp-profile cannot override it" >&2
     exit 1
   }
-  if [ "$KIND" != secondmate ] && [ "$HARNESS" = omp ] && [ "$RELAUNCH_PRIOR_HARNESS" = omp ]; then
-    OMP_PROFILE=$(fm_omp_profile_recorded "$RELAUNCH_META") || exit 1
-  fi
+  OMP_PROFILE=$(fm_omp_profile_restore "$HARNESS" "$RELAUNCH_PRIOR_HARNESS" "$KIND" "$RELAUNCH_META") || exit 1
 fi
 OMP_PROFILE_MATE=
 [ "$KIND" != secondmate ] || OMP_PROFILE_MATE=$ID

@@ -1170,10 +1170,8 @@ resolve_relaunch_profile() {
     "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$account_project" "$account_override") || return 1
   TARGET_ACCOUNT_ROOT=${account_selection#*$'\t'}
   TARGET_ACCOUNT_ROOT=${TARGET_ACCOUNT_ROOT%%$'\t'*}
-  local worker_omp_profile=''
-  if [ "$KIND" != secondmate ] && [ "$TARGET_HARNESS" = omp ] && [ "$PRIOR_HARNESS" = omp ]; then
-    worker_omp_profile=$(fm_omp_profile_recorded "$META") || return 1
-  fi
+  local worker_omp_profile
+  worker_omp_profile=$(fm_omp_profile_restore "$TARGET_HARNESS" "$PRIOR_HARNESS" "$KIND" "$META") || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" '' "$worker_omp_profile" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
