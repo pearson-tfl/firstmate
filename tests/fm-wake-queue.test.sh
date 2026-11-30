@@ -2449,7 +2449,7 @@ test_recovery_arm_check_poll_skips_locks_only_for_unwritten_states() {
   if arm_poll >/dev/null; then
     fail "a queued row under an acknowledged marker needs the locked write, yet the check returned without the lock"
   fi
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
   rm -rf "$state/.wake-queue.lock"
   out=$(arm_poll) || fail "the locked arm-check failed once the lock was free (rc=$?)"
   [ "$out" = recover ] || fail "acknowledged marker with a queued row: expected recover, got '$out'"
