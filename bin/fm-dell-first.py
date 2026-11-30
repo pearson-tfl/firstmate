@@ -55,7 +55,7 @@ def whose(placement, host):
     return "the Dell's" if host == placement.DELL else f"{host}'s"
 
 
-def dell_lacks(placement, tools, host):
+def host_lacks(placement, tools, host):
     """The named tools the host lacks, per its lane-tools --check line."""
     path = AHR / "ops/lane-tools/tools.json"
     try:
@@ -83,7 +83,7 @@ def dell_lacks(placement, tools, host):
     return [t for t in tools if t in absent]
 
 
-def dell_room(placement, cfg, project, host):
+def host_room(placement, cfg, project, host):
     """None when the host has room, else why not. Capacity only: Claude usage,
     trust and clone checks belong to AHR's own lanes, not every worker vendor."""
     args = SimpleNamespace(repo=project, account=None, codex=True, glm=None, backend=None)
@@ -97,12 +97,13 @@ def dell_room(placement, cfg, project, host):
         raise Unreadable(f"{whose(placement, host)} placement probe failed: {exc}") from exc
     if dell is None:
         raise Unreadable(why)
+    named = {} if host == placement.DELL else {"name": host}
     kb, disc = dell.get("mem_available_kb"), dell.get("disc_free_mb")
     if type(kb) is not int or type(disc) is not int or not placement.usable_cpu(dell):
-        raise Unreadable("no usable capacity reading: " + placement.dell_readings(dell, why, cfg))
+        raise Unreadable("no usable capacity reading: " + placement.dell_readings(dell, why, cfg, **named))
     dell = {k: v for k, v in dell.items() if k not in ("repo_error", "account_error")}
     fault, detail = placement.dell_fault(dell, why, cfg, anthropic=False)
-    print(f"fm-spawn: {placement.dell_readings(dell, why, cfg)}", file=sys.stderr)
+    print(f"fm-spawn: {placement.dell_readings(dell, why, cfg, **named)}", file=sys.stderr)
     return f"{fault}: {detail}" if fault else None
 
 
@@ -124,7 +125,7 @@ done < "$2"
     return [(sid, text) for sid, rhost, text in rows if rhost == host]
 
 
-def dell_route(home, task, host):
+def host_route(home, task, host):
     """How this home hands the task to its partner on host, or None when it
     has none there. A local secondmate's partner is registered in its parent
     home, and is the route on host whose line names this home when one does."""
@@ -166,11 +167,11 @@ def place(args):
     for host in getattr(placement, "WORKER_HOSTS", (placement.DELL,)):
         label = name(placement, host)
         try:
-            lacking = dell_lacks(placement, args.needs_tool, host) if args.needs_tool else []
+            lacking = host_lacks(placement, args.needs_tool, host) if args.needs_tool else []
             if lacking:
                 reasons.append(f"tool missing on {label}: " + ", ".join(lacking))
                 continue
-            fault = dell_room(placement, cfg, args.project, host)
+            fault = host_room(placement, cfg, args.project, host)
         except Unreadable as exc:
             reasons.append(f"{label} not readable: " + one_line(exc))
             print(f"warning: {reasons[-1]}", file=sys.stderr)
@@ -178,7 +179,7 @@ def place(args):
         if fault:
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
-        route = dell_route(args.home, args.task, host)
+        route = host_route(args.home, args.task, host)
         if route:
             refuse(placement, host, route)
         partnerless = partnerless or host

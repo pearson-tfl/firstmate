@@ -1843,11 +1843,13 @@ Independently of this file, ship and scout workers on a pane backend also start 
 ## Dell-first placement
 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
-The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>`, when a `--needs-tool <lane-tool>` names a tool the Dell's `lane-tools.py --check` line reports absent (`tool missing on Dell: <tool>`), when the Dell has no room by placement's limits, or, with a warning, when the Dell or the probe cannot be read.
-Otherwise the Dell has room and the spawn refuses, naming the hand-off to the home's Dell partner: a remote secondmate in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route that names it.
-Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
+The worker hosts are `placement.WORKER_HOSTS` in that order, the Dell first (only the Dell when the module lists none); each is an ssh alias read by `read_dell` for the Dell and `read_host` with its own `host_settings` floors otherwise.
+Each host in turn is skipped, adding its reason, when a `--needs-tool <lane-tool>` names a tool that host's `lane-tools.py --check` line reports absent (`tool missing on <host>: <tool>`), when it has no room by placement's limits (`<host> has no room: …`), or, with a warning, when it or the probe cannot be read (`<host> not readable: …`); the Dell is named `Dell`.
+The first host with room where this home has a partner refuses the spawn, naming the hand-off: a remote secondmate on that host in this home's `data/secondmates.md`, or for a local secondmate home, its parent's route on that host that names it. When hosts have room but none holds a partner, the first of them refuses and says to provision one.
+The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>` or when every host was skipped, its reasons joined with `; `.
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
-A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on the Dell and a secondmate launch are never placed.
+Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
+A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on a worker host and a secondmate launch are never placed.
 
 ## Project capacity (config/project-capacity)
 

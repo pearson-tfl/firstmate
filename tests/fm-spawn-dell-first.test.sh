@@ -94,8 +94,8 @@ def dell_fault(dell, why, cfg, anthropic=True):
     return None, 'room available'
 
 
-def dell_readings(dell, why, cfg):
-    return 'the Dell: %d kB available' % dell['mem_available_kb']
+def dell_readings(dell, why, cfg, name='the Dell'):
+    return '%s: %d kB available' % (name, dell['mem_available_kb'])
 PY
 }
 
@@ -176,6 +176,7 @@ STATUS=$?
 refused 'hetz has room'
 assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate hetz-room' 'refusal names the hetz partner route'
 case "$OUT" in *'dellmate hetz-room'*) fail "refusal named the full Dell's partner: $OUT" ;; esac
+assert_contains "$OUT" 'hetz: ' 'the second host reading carries its own name'
 pass 'a full Dell passes the worker to the next host with room'
 
 make_case hetz-both-full
