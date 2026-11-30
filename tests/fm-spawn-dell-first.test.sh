@@ -38,13 +38,21 @@ SH
 #!/bin/sh
 cat >/dev/null
 [ "${FM_TEST_SSH_FAILURE:-0}" = 0 ] || exit 255
+host=dell reading=$FM_TEST_DELL_READING tools=$FM_TEST_TOOLS_LINE
 for a in "$@"; do
   case "$a" in
-  *lane-tools.py*) printf 'tools\n' >> "$FM_TEST_PROBE_LOG"; cat "$FM_TEST_TOOLS_LINE"; exit 0 ;;
+  hetz) host=hetz reading=$FM_TEST_HETZ_READING tools=$FM_TEST_HETZ_TOOLS ;;
   esac
 done
+for a in "$@"; do
+  case "$a" in
+  *lane-tools.py*) printf 'tools\n' >> "$FM_TEST_PROBE_LOG"; cat "$tools"; exit 0 ;;
+  esac
+done
+[ "$host" != hetz ] || [ "${FM_TEST_HETZ_FAILURE:-0}" = 0 ] || exit 255
 printf 'probed\n' >> "$FM_TEST_PROBE_LOG"
-cat "$FM_TEST_DELL_READING"
+printf '%s\n' "$host" >> "$FM_TEST_PROBE_LOG.hosts"
+cat "$reading"
 SH
   chmod +x "$FAKEBIN/uname" "$FAKEBIN/ssh"
   printf '%s\n' "$ROOM" > "$READING"
@@ -94,6 +102,7 @@ PY
 spawn() {
   FM_TEST_PROBE_LOG="$PROBE_LOG" FM_TEST_DELL_READING="$READING" \
     FM_TEST_TOOLS_LINE="$TOOLS_LINE" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
+    FM_TEST_HETZ_READING="$CASE_DIR/hetz.json" FM_TEST_HETZ_TOOLS="$CASE_DIR/hetz-tools.line" \
     fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN" "$@"
 }
 
@@ -120,6 +129,89 @@ launched_with() {
   grep -qxF "mac_reason=$1" "$HOME_DIR/state/$ID.meta" ||
     fail "meta lacks mac_reason=$1: $(cat "$HOME_DIR/state/$ID.meta")"
 }
+
+# A second worker host after the Dell, as AHR's placement lists it.
+two_hosts() {
+  printf '%s\n' "$ROOM" > "$CASE_DIR/hetz.json"
+  printf '%s\n' 'hetz arch: missing none; gaps none' > "$CASE_DIR/hetz-tools.line"
+  printf '%s\n' '- hetzmate - Hetzner partner. (host: hetz; root: /r; home: /h; scope: all; projects: p; added 2026-11-30)' \
+    >> "$HOME_DIR/data/secondmates.md"
+  cat >> "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py" <<'PY2'
+
+WORKER_HOSTS = ("dell", "hetz")
+
+
+def read_host(host, args, cfg):
+    proc = subprocess.run(['ssh', host, 'probe'], input='probe', text=True,
+                          capture_output=True)
+    if proc.returncode:
+        return None, 'the host did not answer'
+    return json.loads(proc.stdout), None
+
+
+def host_settings(host, cfg):
+    return cfg
+PY2
+}
+
+hosts_probed() {
+  [ "$(tr '\n' ' ' < "$PROBE_LOG.hosts" 2>/dev/null)" = "$1" ] ||
+    fail "hosts probed: '$(tr '\n' ' ' < "$PROBE_LOG.hosts" 2>/dev/null)', wanted '$1'"
+}
+
+make_case hetz-dell-room
+two_hosts
+OUT=$(ship)
+STATUS=$?
+refused 'the Dell has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh dellmate hetz-dell-room' 'the Dell stays first'
+hosts_probed 'dell '
+pass 'with two hosts listed, a Dell with room still takes the worker and the second host is not read'
+
+make_case hetz-room
+two_hosts
+printf '%s\n' "$LOW" > "$READING"
+OUT=$(ship)
+STATUS=$?
+refused 'hetz has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate hetz-room' 'refusal names the hetz partner route'
+case "$OUT" in *'dellmate hetz-room'*) fail "refusal named the full Dell's partner: $OUT" ;; esac
+pass 'a full Dell passes the worker to the next host with room'
+
+make_case hetz-both-full
+two_hosts
+printf '%s\n' "$LOW" > "$READING"
+printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
+OUT=$(ship)
+STATUS=$?
+launched_with 'Dell has no room: memory: low memory; hetz has no room: memory: low memory'
+pass 'the Mac starts only when every listed host has no room, naming each'
+
+make_case hetz-unreadable
+two_hosts
+printf '%s\n' "$LOW" > "$READING"
+OUT=$(FM_TEST_HETZ_FAILURE=1 ship)
+STATUS=$?
+launched_with 'Dell has no room: memory: low memory; hetz not readable: the host did not answer'
+assert_contains "$OUT" 'warning' 'an unreadable host warns'
+pass 'an unreadable second host warns and the Mac starts'
+
+make_case hetz-tool
+two_hosts
+printf '%s\n' 'dell-v100 arch: missing plaud; gaps none' > "$TOOLS_LINE"
+OUT=$(ship --needs-tool plaud)
+STATUS=$?
+refused 'hetz has room'
+pass 'a tool the Dell lacks sends the worker to a host that has it'
+
+make_case hetz-partnerless-dell
+two_hosts
+grep -v dellmate "$HOME_DIR/data/secondmates.md" > "$CASE_DIR/reg" && mv "$CASE_DIR/reg" "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'hetz has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate' 'a host with room and a partner is named'
+pass 'a host with room where this home has a partner beats one where it has none'
 
 make_case room-ship
 OUT=$(ship)

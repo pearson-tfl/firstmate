@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Dell-first placement for a fresh ship or scout spawn on a Mac home.
+"""Dell-first placement for a fresh ship or scout spawn on a Mac home: the
+Dell, then each further worker host AHR's placement lists, then the Mac.
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the one-line mac_reason and exits 0 to start on
@@ -26,7 +27,7 @@ TOOLS_SECONDS = 60
 
 
 class Unreadable(Exception):
-    """The Dell or AHR's probe of it could not be read."""
+    """A worker host or AHR's probe of it could not be read."""
 
 
 def one_line(text):
@@ -46,8 +47,16 @@ def load_placement():
         raise Unreadable(f"AHR placement probe failed to load: {exc}") from exc
 
 
-def dell_lacks(placement, tools):
-    """The named tools the Dell lacks, per its lane-tools --check line."""
+def name(placement, host):
+    return "Dell" if host == placement.DELL else host
+
+
+def whose(placement, host):
+    return "the Dell's" if host == placement.DELL else f"{host}'s"
+
+
+def dell_lacks(placement, tools, host):
+    """The named tools the host lacks, per its lane-tools --check line."""
     path = AHR / "ops/lane-tools/tools.json"
     try:
         known = {t["name"] for t in json.loads(path.read_text())["tools"]}
@@ -60,28 +69,32 @@ def dell_lacks(placement, tools):
     check = f"{placement.DELL_CHECKOUT}/ops/lane-tools/lane-tools.py"
     try:
         proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", placement.DELL,
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host,
              "python3", check, "--check"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOLS_SECONDS)
     except subprocess.TimeoutExpired as exc:
-        raise Unreadable(f"the Dell's lane-tools --check did not answer within {TOOLS_SECONDS}s") from exc
+        raise Unreadable(f"{whose(placement, host)} lane-tools --check did not answer within {TOOLS_SECONDS}s") from exc
     # --check exits 1 when an installable tool is missing; its line still stands.
     m = re.search(r": missing (.*?); gaps (.*?)(?: \(reasons in .*\))?$", proc.stdout.strip())
     if not m:
-        raise Unreadable(f"the Dell's lane-tools --check gave no line (exit {proc.returncode}: "
+        raise Unreadable(f"{whose(placement, host)} lane-tools --check gave no line (exit {proc.returncode}: "
                          f"{one_line(proc.stderr)})")
     absent = {n for group in m.groups() for n in group.split(", ") if n != "none"}
     return [t for t in tools if t in absent]
 
 
-def dell_room(placement, cfg, project):
-    """None when the Dell has room, else why not. Capacity only: Claude usage,
+def dell_room(placement, cfg, project, host):
+    """None when the host has room, else why not. Capacity only: Claude usage,
     trust and clone checks belong to AHR's own lanes, not every worker vendor."""
+    args = SimpleNamespace(repo=project, account=None, codex=True, glm=None, backend=None)
     try:
-        dell, why = placement.read_dell(SimpleNamespace(
-            repo=project, account=None, codex=True, glm=None, backend=None), cfg)
+        if host == placement.DELL:
+            dell, why = placement.read_dell(args, cfg)
+        else:
+            cfg = placement.host_settings(host, cfg)
+            dell, why = placement.read_host(host, args, cfg)
     except (Exception, SystemExit) as exc:
-        raise Unreadable(f"the Dell's placement probe failed: {exc}") from exc
+        raise Unreadable(f"{whose(placement, host)} placement probe failed: {exc}") from exc
     if dell is None:
         raise Unreadable(why)
     kb, disc = dell.get("mem_available_kb"), dell.get("disc_free_mb")
@@ -112,9 +125,9 @@ done < "$2"
 
 
 def dell_route(home, task, host):
-    """How this home hands the task to its Dell partner. A local secondmate's
-    partner is registered in its parent home, and is the Dell route whose line
-    names this home when one does."""
+    """How this home hands the task to its partner on host, or None when it
+    has none there. A local secondmate's partner is registered in its parent
+    home, and is the route on host whose line names this home when one does."""
     routes = [f"bin/fm-backlog-handoff.sh {p} {task}" for p, _ in registered(home, host)]
     try:
         marker = dict(line.split("=", 1) for line in
@@ -128,28 +141,50 @@ def dell_route(home, task, host):
         mine = [p for p, text in theirs if re.search(rf"\b{re.escape(me)}\b", text)] if me else []
         routes += [f"FM_HOME={parent} bin/fm-backlog-handoff.sh {p} {task}"
                    for p in (mine or [p for p, _ in theirs])]
-    if routes:
-        return "hand it to the Dell partner with " + " or ".join(routes)
-    return ("no Dell partner is registered for this home in data/secondmates.md; provision one "
-            "(secondmate-provisioning, remote route) and hand the task to it")
+    return " or ".join(routes) or None
+
+
+def refuse(placement, host, route):
+    where = "the Dell" if host == placement.DELL else host
+    how = (f"hand it to the {name(placement, host)} partner with {route}" if route else
+           f"no {name(placement, host)} partner is registered for this home in data/secondmates.md; "
+           "provision one (secondmate-provisioning, remote route) and hand the task to it")
+    raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
+                     "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
+                     "(or --needs-tool <tool> for a lane tool the worker hosts lack)")
 
 
 def place(args):
+    """The Mac reason, else ValueError naming the first listed host with room,
+    preferring one where this home has a partner. Each host without room or
+    unreadable adds its reason; an unreadable one also warns."""
     reason = one_line(args.mac_reason)
     if reason:
         return reason
     placement, cfg = load_placement()
-    if args.needs_tool:
-        lacking = dell_lacks(placement, args.needs_tool)
-        if lacking:
-            return "tool missing on Dell: " + ", ".join(lacking)
-    fault = dell_room(placement, cfg, args.project)
-    if fault:
-        return "Dell has no room: " + one_line(fault)
-    route = dell_route(args.home, args.task, placement.DELL)
-    raise ValueError(f"the Dell has room, so this worker belongs there: {route}. "
-                     "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
-                     "(or --needs-tool <tool> for a lane tool the Dell lacks)")
+    reasons, partnerless = [], None
+    for host in getattr(placement, "WORKER_HOSTS", (placement.DELL,)):
+        label = name(placement, host)
+        try:
+            lacking = dell_lacks(placement, args.needs_tool, host) if args.needs_tool else []
+            if lacking:
+                reasons.append(f"tool missing on {label}: " + ", ".join(lacking))
+                continue
+            fault = dell_room(placement, cfg, args.project, host)
+        except Unreadable as exc:
+            reasons.append(f"{label} not readable: " + one_line(exc))
+            print(f"warning: {reasons[-1]}", file=sys.stderr)
+            continue
+        if fault:
+            reasons.append(f"{label} has no room: " + one_line(fault))
+            continue
+        route = dell_route(args.home, args.task, host)
+        if route:
+            refuse(placement, host, route)
+        partnerless = partnerless or host
+    if partnerless:
+        refuse(placement, partnerless, None)
+    return "; ".join(reasons)
 
 
 def log(path, task, outcome):
