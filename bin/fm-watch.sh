@@ -3959,6 +3959,12 @@ watcher_waited() {  # <command...>
   return "$rc"
 }
 
+undispatched_scan() {
+  fm_exec_timed 45 2 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    FM_DATA_OVERRIDE="${FM_DATA_OVERRIDE:-$FM_HOME/data}" FM_CONFIG_OVERRIDE="$CONFIG" \
+    bash "$SCRIPT_DIR/fm-undispatched.sh" scan 2>&1
+}
+
 merge_stall_scan() {
   local meta task_count=0 read_timeout=${FM_MERGE_STALL_READ_TIMEOUT:-20} value task_budget scan_budget
   for value in "$CHECK_TIMEOUT" "$read_timeout"; do
@@ -4686,6 +4692,23 @@ while :; do
     # teardown logs state-gone rather than turning a failed mktemp or scan
     # into a bogus merge-stall wake or silent exit 1.
     watcher_exit_if_ground_gone
+    # Queue the hourly ready-work reminder before any chatty check can end this
+    # sweep. The scanner owns cadence; this shared path covers every primary
+    # harness and runtime backend without a separate scheduler.
+    undispatched_reason=
+    undispatched_rc=0
+    watcher_waited undispatched_scan || undispatched_rc=$?
+    watcher_exit_if_ground_gone
+    undispatched_out=$WATCHER_CAPTURE
+    if [ "$undispatched_rc" -ne 0 ]; then
+      undispatched_out=$(printf '%s' "$undispatched_out" | LC_ALL=C tr '\t\r\n' '   ' | cut -c1-1200)
+      undispatched_reason="check: undispatched: scan failed (rc=$undispatched_rc): ${undispatched_out:-no diagnostic}; repair the ready-work check"
+    elif [ -n "$undispatched_out" ]; then
+      undispatched_reason="check: undispatched: $undispatched_out"
+    fi
+    if [ -n "$undispatched_reason" ]; then
+      watcher_wake_append check undispatched "$undispatched_reason"
+    fi
     merge_stall_reason=
     merge_stall_rc=0
     # Let the scan's nested timeout runners finish their two-second cleanup
@@ -4846,6 +4869,9 @@ EOF
     touch "$STATE/.last-check" || watcher_exit_if_ground_gone
     if [ -n "$contribution_check_output" ]; then
       wake "$contribution_check_output"
+    fi
+    if [ -n "$undispatched_reason" ]; then
+      wake "$undispatched_reason"
     fi
     if [ -n "$merge_stall_reason" ]; then
       wake "$merge_stall_reason"
