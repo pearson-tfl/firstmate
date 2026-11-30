@@ -1940,9 +1940,7 @@ The [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#ra
 An optional top-level `"shared_quota": true` declares this home draws every provider's usage from one single shared budget, such as one workplace AI spend line, so per-provider quota rows do not describe what is left.
 An optional rule-local `"declared_order": true` selects the same ordering behavior for that rule alone, without claiming a shared budget or affecting other rules or the top-level default.
 Typed resolution applies the flag of the rule selected after confidence fallback, not the model's rejected first pick.
-Either active declaration makes typed dispatch resolution call no `quota-axi`, apply no quota floor or runway gate, rank nothing by `spendPriority`, and resolve the selected profiles in declared order; every candidate line still prints, stating whether the home or rule disabled quota ranking.
-`preferred_provider` is a separate home preference, not a quota signal, so it still narrows the eligible pool before declared order picks within it.
-Firstmate's own `quota-array-dispatch` intake honors the same declarations while retaining catalog, concrete authentication, and required reasoning-class checks.
+The [declared-order selection procedure](../.agents/skills/quota-array-dispatch/SKILL.md#declared-order-opt-outs) owns quota bypass, provider preference, eligibility, and candidate reporting for both declarations.
 Neither declaration bypasses profile validation, confidence requirements, or captain approval.
 Absent or false values preserve quota-ranked selection unless the other declaration applies; a false rule flag cannot cancel a true home-wide flag.
 Both fields must be booleans when present; bootstrap validates them even without a resolver credential, and the enabled resolver rejects malformed values before making any request.
