@@ -29,6 +29,9 @@ set -u
 case "${1:-}" in
   ''|-h|--help) sed -n '2,/^set -u/{/^set -u/d;s/^# \{0,1\}//;p;}' "$0"; [ -n "${1:-}" ]; exit ;;
 esac
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-notion-card-lib.sh
+. "$SCRIPT_DIR/fm-notion-card-lib.sh"
 conf=$1
 [ -z "${2:-}" ] || exec <"$2"
 get() { [ -f "$conf" ] && sed -n "s/^$1=//p" "$conf" | tail -n 1; }
@@ -52,10 +55,7 @@ while IFS=$'\t' read -r id url; do
   [ -n "$id" ] || continue
   # The page id is the last standalone 32-hex or dashed-UUID run of a Notion
   # URL path; a title slug ending in a hex letter must not join it.
-  page=$(printf '%s\n' "$url" | perl -ne '
-    m{^https://([a-z0-9-]+\.)?notion\.(so|site|com)/([^?#]*)}i or exit;
-    my @ids = $3 =~ /(?<![0-9a-f])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![0-9a-f])/gi;
-    ($_ = lc $ids[-1]) =~ s/-//g, print if @ids')
+  page=$(fm_notion_card_id "$url")
   [ -n "$page" ] || continue
   json=$("$ntn" api "v1/pages/$page" -X GET </dev/null 2>/dev/null) || continue
   printf '%s' "$json" | perl -MJSON::PP -e '

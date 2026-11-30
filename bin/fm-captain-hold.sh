@@ -36,6 +36,10 @@
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
 #   fm-captain-hold.sh reconcile note <task-id> --note-file <path>
 #
+# On a home with config/captain-board, `hold` requires a Notion card link
+# (HTTPS Notion page URL or standalone 32-hex page id) in --reason before any
+# mutation. This checks syntax only, not live board membership. Without that
+# config file, hold behavior is unchanged.
 # `hold` places an existing task under an active captain hold, or creates the
 # task first when no work item exists to hold (--title required to create; the
 # optional --origin records provenance in the new task's body and supplies the
@@ -240,6 +244,9 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+
+# shellcheck source=bin/fm-notion-card-lib.sh
+. "$SCRIPT_DIR/fm-notion-card-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note>
@@ -1088,6 +1095,10 @@ command_hold() {
   done
   validate_slug task-id "$id"
   [ -n "$reason" ] || fail "reason must not be empty"
+  if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/captain-board" ]; then
+    [ -n "$(fm_notion_card_id "$reason" reason)" ] \
+      || fail "--reason is missing a Notion card link (Notion page URL or bare 32-hex page id)"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
