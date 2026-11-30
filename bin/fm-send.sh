@@ -176,6 +176,11 @@
 # open-decision ledger fm-wake-drain folds lives in this home's own state dir
 # (a remote mate's escalations reach it through the parent-replies ingest);
 # only the answer message crosses the backend or remote transport.
+# For a secondmate that cannot answer, combine --resolve-key with
+# --fire-and-forget <16-hex-delivery-id> and a nonempty informational notice:
+# the same closing record is written after durable delivery, but no new reply
+# expectation is opened and the notice requests no correlated reply.
+# Without --fire-and-forget, --resolve-key keeps ordinary reply tracking.
 #
 # Answering a decision is the gate-answer path and is main-owned while
 # attended: when any named key is an open needs-decision or a captain-held task
@@ -665,11 +670,6 @@ if [ -n "$FIRE_AND_FORGET_ID" ]; then
   [ "$MARK_FROM_FIRSTMATE" = 1 ] ||
     {
       echo "error: --fire-and-forget requires a recorded secondmate task selector" >&2
-      exit 1
-    }
-  [ -z "$RESOLVE_KEYS" ] ||
-    {
-      echo "error: --fire-and-forget cannot accompany --resolve-key" >&2
       exit 1
     }
 fi

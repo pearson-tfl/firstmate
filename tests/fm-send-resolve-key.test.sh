@@ -486,6 +486,8 @@ test_local_secondmate_answer_marked_and_closed() {
     "$FM_FROMFIRST_MARK"corr=*) : ;;
     *) fail "the secondmate answer's record lost its from-firstmate marker/corr framing: $got" ;;
   esac
+  [ "$(find "$home/state/pending-replies" -maxdepth 1 -type f -not -name '.*' | wc -l | tr -d '[:space:]')" = 1 ] \
+    || fail "ordinary --resolve-key must still create a reply expectation for a secondmate"
   closing=$(grep -F 'resolved [key=fleet-split]' "$home/state/domain.status" || true)
   [ -n "$closing" ] || fail "the secondmate decision was not closed: $(cat "$home/state/domain.status")"
   case "$closing" in
@@ -500,6 +502,46 @@ test_local_secondmate_answer_marked_and_closed() {
     fail "the answered secondmate decision still lists as open: $out"
   fi
   pass "fm-send --resolve-key: a marked local-secondmate answer closes with the plain answer text"
+}
+
+# Closing a missed-reply decision for a mate that cannot answer must not open
+# another reply expectation. The notice remains a durable fire-and-forget
+# record, and the same reserved-key close must disappear from OPEN DECISIONS.
+test_secondmate_close_without_reply_expectation() {
+  local dir fb log home rc out key corr got
+  dir="$TMP_ROOT/close-only"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home close-only)
+  corr=abcdef0123456789
+  key="pending-reply-$corr"
+  fm_write_secondmate_meta "$home/state/domain.meta" "$home" "sess:fm-domain"
+  printf 'blocked [key=%s]: pending-reply-missed: task=domain pending-reply-id=%s request=report back\n' \
+    "$key" "$corr" > "$home/state/domain.status"
+  out=$(drain_out "$home")
+  assert_contains "$out" "[key=$key]" "precondition: the missed-reply decision should be open"
+
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
+    FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" fm-domain --resolve-key "$key" --fire-and-forget 0123456789abcdef \
+    "Dismissed the missed reply; no reply needed" > "$dir/send.out" 2> "$dir/send.err"; rc=$?
+  expect_code 0 "$rc" "close-only resolution should succeed: $(cat "$dir/send.err")"
+  got=$(bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" \
+    "$home/state/domain.inbox/001.msg")
+  assert_contains "$got" "Dismissed the missed reply; no reply needed" "the notice must be durably delivered"
+  case "$got" in
+    *corr=*) fail "a close-only notice must not request a correlated reply" ;;
+  esac
+  grep -qF 'delivery=fire-and-forget' "$home/state/domain.inbox/001.msg" \
+    || fail "the notice must stay outside the ordinary acknowledgement escalation ladder"
+  [ -z "$(find "$home/state/pending-replies" -type f -not -name '.*' 2>/dev/null)" ] \
+    || fail "close-only resolution opened a new reply expectation"
+  grep -qF "pending-reply-resolved: task=domain pending-reply-id=$corr via=operator-resolve-key" \
+    "$home/state/domain.status" || fail "close-only resolution lost the reserved-key closing record"
+  out=$(drain_out "$home")
+  if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
+    fail "the close-only decision is still presented: $out"
+  fi
+  pass "fm-send --resolve-key: fire-and-forget closes a missed-reply key without a new expectation"
 }
 
 # Remote secondmate: the answer crosses the (stubbed) ssh transport through the
@@ -933,6 +975,7 @@ test_multiple_keys_close_together
 test_multiple_keys_close_after_fold_is_self_announced
 test_omp_required_skill_request
 test_local_secondmate_answer_marked_and_closed
+test_secondmate_close_without_reply_expectation
 test_remote_secondmate_answer_closes_locally
 test_remote_reply_corr_tag_does_not_block_resolve_key
 test_remote_transport_failure_does_not_close
