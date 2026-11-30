@@ -46,6 +46,16 @@ test_hold_card_forms_and_legacy() {
   if run_home fm-captain-hold.sh hold bad --title Bad --reason 'https://example.com/0123456789abcdef0123456789abcdef' >/dev/null 2>&1; then
     fail 'unrelated URL accepted as a Notion card'
   fi
+  for reason in 'https://notion.site/0123456789abcdef0123456789abcdef' \
+    'https://notion.com/0123456789abcdef0123456789abcdef'; do
+    if out=$(run_home fm-captain-hold.sh hold question-1 --reason "$reason" 2>&1); then
+      fail 'extra Notion URL host accepted as a hold card'
+    fi
+    assert_contains "$out" 'Notion card link' 'extra host refusal names missing link'
+    out=$(run_home fm-tasks-axi.sh show question-1 --full) || fail 'read refused host update'
+    assert_contains "$out" 'https://www.notion.so/estate/Card-' 'refused host leaves prior reason untouched'
+    assert_not_contains "$out" "$reason" 'refused host not stored'
+  done
   rm "$HOME_DIR/config/captain-board" || fail 'remove board config'
   run_home fm-captain-hold.sh hold legacy --title Legacy --reason 'Waiting without a card' >/dev/null || fail 'legacy hold refused'
   pass 'Notion URL and bare page ids accepted; homes without a board unchanged'
