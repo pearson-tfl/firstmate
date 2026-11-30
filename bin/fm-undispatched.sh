@@ -20,6 +20,8 @@
 # The hourly cadence and age survive watcher restarts. A failed read does not
 # advance the clock or replace the ledger. Publication is through the existing
 # watcher check/wake path; this script never dispatches or mutates backlog rows.
+# A home with no markdown backlog is inert; non-markdown adapters do not need
+# that file. The routine backlog wrapper owns addressing in either case.
 # Backlog reads are bounded to 20 seconds each. Exit 1 reports read/write errors,
 # 2 usage errors; callers must surface errors, not treat them as an empty scan.
 set -u
@@ -30,6 +32,10 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 LEDGER="$STATE/.undispatched"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 fail() { printf 'fm-undispatched: %s\n' "$*" >&2; exit 1; }
@@ -49,6 +55,10 @@ case "$NOW" in ''|0*|*[!0-9]*) echo 'fm-undispatched: --now must be positive who
 [ ! -e "$FM_HOME/.fm-secondmate-home" ] || exit 0
 [ -d "$DATA" ] || exit 0
 [ -d "$STATE" ] || fail "state directory missing: $STATE"
+fm_backlog_tasks_axi_addressing "$DATA" || fail "${FM_BACKLOG_TRANSITION_ERROR:-cannot resolve backlog}"
+if [ -n "$FM_BACKLOG_AXI_FILE" ] && [ ! -e "$FM_BACKLOG_AXI_FILE" ] && [ ! -L "$FM_BACKLOG_AXI_FILE" ]; then
+  exit 0
+fi
 old=''
 if [ -e "$LEDGER" ] || [ -L "$LEDGER" ]; then
   [ -f "$LEDGER" ] && [ ! -L "$LEDGER" ] || fail 'ledger is not a regular file'

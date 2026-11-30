@@ -149,6 +149,32 @@ test_malformed_rows_preserve_clock() {
   pass 'malformed successful backend rows preserve the observed ready clock'
 }
 
+test_missing_backlog_applicability() {
+  local out
+  make_home no-backlog
+  mkdir "$HOME_DIR/fakebin" || fail 'fakebin'
+  # These parameters belong to the generated fixture, not this test.
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$1" >> "$FM_TEST_BACKLOG_READ_LOG"' \
+    'case "$1" in' \
+    'ready) printf "ready: 0 unblocked queued tasks\n" ;;' \
+    'list) printf "tasks: 0 queued tasks in this backlog\n" ;;' \
+    '*) exit 2 ;;' 'esac' > "$HOME_DIR/fakebin/tasks-axi"
+  chmod +x "$HOME_DIR/fakebin/tasks-axi" || fail 'fake executable'
+  out=$(FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
+    run_home fm-undispatched.sh scan --now 10000) || fail 'missing backlog scan'
+  [ -z "$out" ] || fail 'missing backlog emitted output'
+  [ ! -e "$HOME_DIR/reads" ] || fail 'missing markdown backlog called tasks-axi'
+  [ ! -e "$HOME_DIR/state/.undispatched" ] || fail 'missing backlog advanced scan ledger'
+  out=$(FM_TEST_BACKLOG_READ_LOG="$HOME_DIR/reads" PATH="$HOME_DIR/fakebin:$PATH" \
+    TASKS_AXI_BACKEND=beads run_home fm-undispatched.sh scan --now 10000) || fail 'non-markdown scan'
+  [ -z "$out" ] || fail 'empty non-markdown backlog emitted work'
+  [ -s "$HOME_DIR/reads" ] || fail 'non-markdown backend skipped for absent markdown file'
+  [ -f "$HOME_DIR/state/.undispatched" ] || fail 'non-markdown scan did not complete'
+  pass 'absent markdown backlog is inert without skipping a configured non-markdown backend'
+}
+
 test_watcher_wakes_main() {
   local now out
   make_home watcher
@@ -169,4 +195,4 @@ test_watcher_wakes_main() {
   pass 'actual watcher queues a main-only undispatched-item check wake'
 }
 
-fm_test_run test_hold_requires_card test_hold_card_forms_and_legacy test_ready_age_and_cadence test_empty_and_ineligible test_age_reset_and_read_failure test_malformed_rows_preserve_clock test_watcher_wakes_main
+fm_test_run test_hold_requires_card test_hold_card_forms_and_legacy test_ready_age_and_cadence test_empty_and_ineligible test_age_reset_and_read_failure test_malformed_rows_preserve_clock test_missing_backlog_applicability test_watcher_wakes_main
