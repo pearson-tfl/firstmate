@@ -109,12 +109,52 @@ test_return_cleanup() {
   runner=$!
   wait_for_file "$home/state/daemon-started" || fail 'return fixture did not start'
   child=$(head -n 1 "$home/state/daemon-started")
-  rm "$home/state/.afk"
+  # fm-afk-return writes its catch-up record before daemon shutdown and keeps
+  # the flag until the shutdown flush ends. Exercise that deliberate race.
+  touch "$home/state/.afk-return-catchup"
+  kill "$child"
   wait "$runner" || rc=$?
   [ "$rc" = 0 ] || fail "return hook emitted a spurious continuation: $rc"
+  [ -e "$home/state/.afk" ] || fail 'hook, rather than return owner, removed the posture flag'
   [ -e "$home/state/daemon-stopped" ] || fail 'return did not terminate the owned daemon'
   ! kill -0 "$child" 2>/dev/null || fail 'return orphaned its daemon'
   pass 'return stops and reaps the hook-owned daemon without feedback'
+}
+
+test_single_flight() {
+  local home="$TMP_ROOT/single-flight" rc=0
+  fixture "$home"
+  FM_HOME="$home" FM_LOCK_HOLDER=claude ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=fixture \
+    bash -c '
+      printf "%s\\n" "$$" > "$FM_HOME/state/helm-pid"
+      "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/first-output" 2>&1 &
+      first=$!
+      attempt=0
+      while [ ! -s "$FM_HOME/state/daemon-started" ] && [ "$attempt" -lt 200 ]; do
+        sleep 0.05; attempt=$((attempt + 1))
+      done
+      "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/second-output" 2>&1
+      second_rc=$?
+      rm "$FM_HOME/state/.afk"
+      wait "$first"; first_rc=$?
+      [ "$second_rc" = 0 ] && [ "$first_rc" = 0 ]
+    ' || rc=$?
+  [ "$rc" = 0 ] || fail "overlapping hook returned $rc"
+  [ "$(wc -l < "$home/state/daemon-started" | tr -d ' ')" = 1 ] || fail 'overlapping hooks started multiple daemons'
+  [ ! -s "$home/second-output" ] || fail 'duplicate hook emitted feedback'
+  pass 'overlapping Stop hooks start exactly one owned daemon'
+}
+
+test_external_code_root_startup() {
+  local home="$TMP_ROOT/startup" out rc=0
+  fixture "$home"
+  printf '#!/usr/bin/env bash\nprintf "SCRATCH_STARTUP_DIGEST\\n"\n' > "$home/bin/fm-session-start.sh"
+  chmod +x "$home/bin/fm-session-start.sh"
+  out=$(FM_HOME="$home" FM_LOCK_HOLDER=claude ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=fixture \
+    bash -c 'printf "%s\\n" "$$" > "$FM_HOME/state/helm-pid"; "$FM_HOME/bin/fm-sessionstart-run.sh" --source startup' 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "pinned startup hook returned $rc"
+  assert_contains "$out" SCRATCH_STARTUP_DIGEST 'pinned Claude startup lost its digest through a separate code root'
+  pass 'pinned Claude startup runs the digest through a separate code root'
 }
 
 test_delivery
@@ -123,3 +163,5 @@ test_foreign unrelated
 test_daemon_lifecycle away
 test_daemon_lifecycle quiet
 test_return_cleanup
+test_external_code_root_startup
+test_single_flight

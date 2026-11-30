@@ -2520,6 +2520,25 @@ tests/fm-bootstrap.test.sh
 
 The fake-Orca suite covers readiness, registration, create response parsing, metadata routing, popup-safe submit, path-matched release refusal, and the drawn-screen read contract.
 
+### Pane-free Claude away supervision
+
+Verified on 2026-11-30 on macOS with Claude Code 2.1.332 in a real pinned Orca bot against an isolated scratch home.
+The installed absolute SessionStart and asyncRewake Stop commands ran from a linked code copy; the pinned helm ancestry and named home lock, rather than the code copy's git shape, admitted the owner.
+An inbox note submitted without a chat message reached the owned daemon, produced `inject queued for the Claude Stop hook`, and was answered and acknowledged in an automatic turn while the away record remained present.
+Quiet mode survived ordinary chat, and explicit return removed the record and stopped the owned hook and daemon.
+After restarting only the scratch Claude process, the existing away entry survived, the Stop hook restarted its daemon without a model-issued launch, and the startup entry point reported that same away record.
+The runner's ordinary resume-versus-startup routing is unchanged.
+The hook and lifecycle mechanics are owned by `bin/fm-claude-away-hook.sh`; portable owner, startup, return, and delivery regressions refresh with:
+
+```sh
+bash tests/fm-claude-away-hook.test.sh
+bash tests/fm-daemon.test.sh
+bash tests/fm-sessionstart-nudge.test.sh
+```
+
+The real-bot proof requires an explicitly authorized scratch bot and its pinned home; these portable commands do not submit model prompts or claim to repeat the live proof.
+No live home, account setting, or Oh My Pi delivery path was changed by that proof.
+
 ### Orca Claude account pin
 
 Verified on 2026-11-27 against fake Orca through the public spawn interface:

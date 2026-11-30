@@ -29,6 +29,7 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 
 fm_claude_pane_free_primary "$FM_HOME" "$STATE" || exit 0
 [ -e "$STATE/.afk" ] || fm_afk_contract_present "$STATE" || exit 0
+[ ! -e "$STATE/.afk-return-catchup" ] || exit 0
 LOCK="$STATE/.claude-away-hook.lock"
 fm_lock_try_acquire "$LOCK" || exit 0
 DAEMON_PID=
@@ -69,8 +70,12 @@ deliver() {
   return 0
 }
 
+# Sourcing fm-afk-start below intentionally isolates its STATE and job-table
+# changes; subsequent code uses this hook's original state and child pid.
+# shellcheck disable=SC2031
 while fm_claude_pane_free_primary "$FM_HOME" "$STATE"; do
   [ -e "$STATE/.afk" ] || fm_afk_contract_present "$STATE" || exit 0
+  [ ! -e "$STATE/.afk-return-catchup" ] || exit 0
   deliver; RC=$?
   [ "$RC" -ne 2 ] || exit 2
   [ "$RC" -eq 0 ] || { printf 'Claude away supervision could not deliver its durable escalation; it remains queued.\n' >&2; exit 2; }
@@ -78,6 +83,7 @@ while fm_claude_pane_free_primary "$FM_HOME" "$STATE"; do
     # Refresh the flag from the record without clearing an interrupted daemon's
     # undelivered buffer. Isolate fm-afk-start's source-time shell options.
     (
+      # shellcheck source=bin/fm-afk-start.sh
       . "$DIR/fm-afk-start.sh"
       fm_afk_flag_write "$STATE" "$(fm_afk_contract_mode "$STATE" 2>/dev/null || true)"
     ) || { printf 'Claude away supervision could not prepare its posture flag.\n' >&2; exit 2; }
@@ -86,6 +92,10 @@ while fm_claude_pane_free_primary "$FM_HOME" "$STATE"; do
       "$DIR/fm-afk-start.sh" >> "$STATE/.claude-away-daemon.log" 2>&1 &
     DAEMON_PID=$!
   elif ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+    # Return writes this record before stopping the daemon, and clears the
+    # posture only after its flush. That deliberate shutdown is not a failure.
+    [ ! -e "$STATE/.afk-return-catchup" ] || exit 0
+    [ -e "$STATE/.afk" ] || fm_afk_contract_present "$STATE" || exit 0
     printf 'Claude away supervision stopped unexpectedly; inspect state/.claude-away-daemon.log before restarting it.\n' >&2
     exit 2
   fi

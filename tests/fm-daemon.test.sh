@@ -2106,6 +2106,9 @@ test_omp_backend_queues_delivery_without_typing() {
 test_claude_backend_queues_delivery_without_typing() {
   local dir state fakebin sent deliveries
   dir=$(make_supercase claude-delivery)
+  # Match main's lazy identity-library load before creating a real target.
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$ROOT/bin/fm-wake-lib.sh"
   state="$dir/state"; fakebin="$dir/fakebin"; sent="$dir/sent.log"
   deliveries="$state/extensions/claude-primary-watch/deliveries"
   : > "$sent"
@@ -2128,6 +2131,16 @@ test_claude_backend_queues_delivery_without_typing() {
   grep -F 'done: Claude scratch proof' "$deliveries"/*.msg >/dev/null || fail 'Claude delivery lost the digest'
   [ -e "$state/.afk" ] || fail 'Claude delivery cleared away posture'
   pass 'Claude queues exactly one escalation for its verified async hook without typing'
+}
+
+test_claude_rearm_is_internal() {
+  local state="$TMP_ROOT/claude-rearm"
+  mkdir -p "$state"
+  FM_SUPERVISOR_BACKEND=claude handle_wake 'check: rearm-resurface' "$state" || fail 'Claude repair pulse failed'
+  [ ! -s "$state/.subsuper-escalations" ] || fail 'Claude repair pulse would create an endless model continuation'
+  FM_SUPERVISOR_BACKEND=claude handle_wake 'check: captain inbox note proof-note' "$state" || fail 'Claude captain note routing failed'
+  grep -q 'captain inbox note proof-note' "$state/.subsuper-escalations" || fail 'Claude repair suppression swallowed an actual captain note'
+  pass 'Claude self-handles its repair pulse but still escalates actual captain notes'
 }
 
 test_marker_detection() {
@@ -3607,6 +3620,7 @@ test_afk_absent_daemon_does_not_inject
 test_busy_guard_defers_when_supervisor_busy
 test_omp_backend_queues_delivery_without_typing
 test_claude_backend_queues_delivery_without_typing
+test_claude_rearm_is_internal
 test_marker_detection
 test_afk_turn_exemption
 test_should_exit_afk_when_afk_inactive

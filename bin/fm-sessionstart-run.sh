@@ -61,6 +61,8 @@ COMPLETION_FILE="$STATE/.session-start-complete"
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-hook-host-lib.sh
 . "$SCRIPT_DIR/fm-hook-host-lib.sh"
+# shellcheck source=bin/fm-claude-primary-lib.sh
+. "$SCRIPT_DIR/fm-claude-primary-lib.sh"
 
 SOURCE=
 PI_PREREQUISITE=0
@@ -97,7 +99,11 @@ if [ ! -d "$STATE" ] && fm_primary_root_matches "$FM_ROOT"; then
     stand_down
   fi
 fi
-fm_primary_scope_matches "$FM_ROOT" "$STATE" || stand_down
+# A pinned pane-free Claude bot can load absolute hooks from a separate code
+# root. Its named lock and helm ancestry prove ownership, not that root's git
+# shape; every unrelated worker or second chat still stands down.
+fm_primary_scope_matches "$FM_ROOT" "$STATE" \
+  || fm_claude_pane_free_primary "$FM_HOME" "$STATE" || stand_down
 
 session_start_completed() {
   local lock_pid completion_pid
