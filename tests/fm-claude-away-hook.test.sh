@@ -14,13 +14,14 @@ fixture() {
   printf 'away\n0\n' > "$home/state/.afk"
   # A controlled foreground daemon at the actual executable boundary: its
   # parent must own, terminate and reap it before the hook delivers feedback.
-  cat > "$home/bin/fm-afk-start.sh" <<'SH'
+  cat > "$home/bin/fm-supervise-daemon.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >> "$FM_HOME/state/daemon-started"
+printf '%s\n' "${FM_AFK_STATE_PREPARED:-}:${FM_DAEMON_PRIMARY_HARNESS:-}:${FM_SUPERVISOR_BACKEND:-}:${FM_SUPERVISOR_TARGET:-}" > "$FM_HOME/state/daemon-env"
 trap 'touch "$FM_HOME/state/daemon-stopped"; exit 0' TERM INT
 while :; do sleep 0.05; done
 SH
-  chmod +x "$home/bin/fm-afk-start.sh"
+  chmod +x "$home/bin/fm-supervise-daemon.sh"
 }
 
 run_hook() {
@@ -62,6 +63,63 @@ test_foreign() {
   pass "$mode hook cannot start pane-free supervision"
 }
 
+wait_for_file() {
+  local file=$1 attempt=0
+  while [ "$attempt" -lt 200 ]; do
+    [ ! -s "$file" ] || return 0
+    sleep 0.05
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+test_daemon_lifecycle() {
+  local mode=${1:-away} home="$TMP_ROOT/lifecycle-${1:-away}" runner child rc=0
+  fixture "$home"
+  rm "$home/state/.afk"
+  FM_HOME="$home" FM_AFK_MODE="$mode" bash "$home/bin/fm-afk-contract.sh" enter --words 'startup proof' > "$home/entry"
+  printf 'pending escalation survives hook restart\n' > "$home/state/.subsuper-escalations"
+  run_hook "$home" owner > "$home/output" 2>&1 &
+  runner=$!
+  if ! wait_for_file "$home/state/daemon-started"; then
+    kill "$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+    fail 'away hook did not start its owned daemon'
+  fi
+  child=$(head -n 1 "$home/state/daemon-started")
+  mkdir -p "$home/state/extensions/claude-primary-watch/deliveries"
+  FM_HOME="$home" bash "$ROOT/bin/fm-operational-input.sh" encode away-supervisor \
+    <<< 'check: captain inbox pending lifecycle-proof' \
+    > "$home/state/extensions/claude-primary-watch/deliveries/001.msg"
+  wait "$runner" || rc=$?
+  [ "$rc" = 2 ] || fail "owned daemon delivery returned $rc"
+  [ -e "$home/state/daemon-stopped" ] || fail 'feedback left its daemon running'
+  ! kill -0 "$child" 2>/dev/null || fail 'daemon was not reaped'
+  [ ! -e "$home/state/.claude-away-hook-loaded" ] || fail 'hook left its ownership marker'
+  assert_contains "$(cat "$home/state/daemon-env")" '1:claude:claude:' 'daemon must preserve prepared state and use Claude identity'
+  [ "$(head -n 1 "$home/state/.afk")" = "$mode" ] || fail 'startup lost the posture mode'
+  assert_contains "$(cat "$home/state/.subsuper-escalations")" 'pending escalation survives hook restart' 'hook restart discarded its pending buffer'
+  pass "Claude async hook owns and reaps the daemon after $mode-record startup without losing its buffer"
+}
+
+test_return_cleanup() {
+  local home="$TMP_ROOT/return" runner child rc=0
+  fixture "$home"
+  run_hook "$home" owner > "$home/output" 2>&1 &
+  runner=$!
+  wait_for_file "$home/state/daemon-started" || fail 'return fixture did not start'
+  child=$(head -n 1 "$home/state/daemon-started")
+  rm "$home/state/.afk"
+  wait "$runner" || rc=$?
+  [ "$rc" = 0 ] || fail "return hook emitted a spurious continuation: $rc"
+  [ -e "$home/state/daemon-stopped" ] || fail 'return did not terminate the owned daemon'
+  ! kill -0 "$child" 2>/dev/null || fail 'return orphaned its daemon'
+  pass 'return stops and reaps the hook-owned daemon without feedback'
+}
+
 test_delivery
 test_foreign foreign
 test_foreign unrelated
+test_daemon_lifecycle away
+test_daemon_lifecycle quiet
+test_return_cleanup

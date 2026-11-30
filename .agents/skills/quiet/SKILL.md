@@ -37,7 +37,8 @@ For captain-held rechecks under quiet, see [architecture](../../../docs/architec
    `FM_AFK_MODE=quiet` in the shell that invokes `bin/fm-afk-launch.sh enter`
    and `start` (or `start-native`), so the record notes quiet mode and
    `state/.afk`'s first line reads `quiet` instead of `away`.
-   On a home that runs the supervision host, launch the daemon on the path
+   A pinned pane-free Claude primary keeps the hook-owned path in `afk` step 2; record entry is enough there.
+   Otherwise, on a home that runs the supervision host, launch the daemon on the path
    this harness uses without the host; `start` and `start-native` take quiet
    mode from the record `enter` wrote.
    Keep `FM_AFK_MODE=quiet` on a quiet refresh: an `/afk` entry, even without new words, replaces a quiet record with an away record and starts hold-for-return.

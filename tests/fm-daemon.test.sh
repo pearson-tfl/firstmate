@@ -2103,6 +2103,33 @@ test_omp_backend_queues_delivery_without_typing() {
   pass "the omp backend queues the away-supervisor envelope for the extension even while busy, and never types"
 }
 
+test_claude_backend_queues_delivery_without_typing() {
+  local dir state fakebin sent deliveries
+  dir=$(make_supercase claude-delivery)
+  state="$dir/state"; fakebin="$dir/fakebin"; sent="$dir/sent.log"
+  deliveries="$state/extensions/claude-primary-watch/deliveries"
+  : > "$sent"
+  printf '%s\n%s\n' "$$" "$(fm_pid_identity "$$")" > "$state/.claude-away-hook-loaded"
+  escalate_add "$state" 'done: Claude scratch proof'
+  afk_enter "$state"
+  if PATH="$fakebin:$PATH" FM_FAKE_TMUX_SENT="$sent" \
+    FM_SUPERVISOR_BACKEND=claude FM_SUPERVISOR_TARGET=999999 \
+    FM_ESCALATE_BATCH_SECS=0 escalate_flush "$state"; then
+    fail 'Claude delivery accepted a foreign hook target'
+  fi
+  [ -s "$state/.subsuper-escalations" ] || fail 'foreign Claude target lost the buffer'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_SENT="$sent" \
+    FM_SUPERVISOR_BACKEND=claude FM_SUPERVISOR_TARGET=$$ \
+    FM_ESCALATE_BATCH_SECS=0 escalate_flush "$state" || fail 'live Claude hook delivery failed'
+  [ ! -s "$sent" ] || fail 'Claude delivery typed into a terminal'
+  [ "$(find "$deliveries" -name '*.msg' | wc -l | tr -d ' ')" = 1 ] || fail 'Claude delivery count is not one'
+  grep -F "${FM_OPERATIONAL_PREFIX}v1 away-supervisor: " "$deliveries"/*.msg >/dev/null \
+    || fail 'Claude delivery lost the operational envelope'
+  grep -F 'done: Claude scratch proof' "$deliveries"/*.msg >/dev/null || fail 'Claude delivery lost the digest'
+  [ -e "$state/.afk" ] || fail 'Claude delivery cleared away posture'
+  pass 'Claude queues exactly one escalation for its verified async hook without typing'
+}
+
 test_marker_detection() {
   local marker_hex
   marker_hex=$(printf '%s' "$FM_INJECT_MARK" | od -An -tx1 | tr -d ' \n')
@@ -3579,6 +3606,7 @@ test_collapse_newlines_pure
 test_afk_absent_daemon_does_not_inject
 test_busy_guard_defers_when_supervisor_busy
 test_omp_backend_queues_delivery_without_typing
+test_claude_backend_queues_delivery_without_typing
 test_marker_detection
 test_afk_turn_exemption
 test_should_exit_afk_when_afk_inactive

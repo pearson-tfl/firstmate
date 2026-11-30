@@ -75,7 +75,14 @@ while fm_claude_pane_free_primary "$FM_HOME" "$STATE"; do
   [ "$RC" -ne 2 ] || exit 2
   [ "$RC" -eq 0 ] || { printf 'Claude away supervision could not deliver its durable escalation; it remains queued.\n' >&2; exit 2; }
   if [ -z "$DAEMON_PID" ]; then
-    FM_SUPERVISOR_BACKEND=claude FM_SUPERVISOR_TARGET=$$ FM_SUPERVISOR_HARNESS=claude \
+    # Refresh the flag from the record without clearing an interrupted daemon's
+    # undelivered buffer. Isolate fm-afk-start's source-time shell options.
+    (
+      . "$DIR/fm-afk-start.sh"
+      fm_afk_flag_write "$STATE" "$(fm_afk_contract_mode "$STATE" 2>/dev/null || true)"
+    ) || { printf 'Claude away supervision could not prepare its posture flag.\n' >&2; exit 2; }
+    FM_AFK_STATE_PREPARED=1 FM_DAEMON_PRIMARY_HARNESS=claude \
+      FM_SUPERVISOR_BACKEND=claude FM_SUPERVISOR_TARGET=$$ \
       "$DIR/fm-afk-start.sh" >> "$STATE/.claude-away-daemon.log" 2>&1 &
     DAEMON_PID=$!
   elif ! kill -0 "$DAEMON_PID" 2>/dev/null; then

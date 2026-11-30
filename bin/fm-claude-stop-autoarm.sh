@@ -9,7 +9,10 @@
 #
 #   - Scope: only a genuine primary checkout (plain checkout or validly marked
 #     secondmate home) with AGENTS.md, bin/, and the effective state dir - the
-#     exact fm-turnend-guard.sh scope. Child crew/scout worktrees stay inert.
+#     exact fm-turnend-guard.sh scope. A pinned pane-free Claude primary may
+#     load its away hook from a separate code root; fm-claude-primary-lib.sh
+#     verifies its helm ancestry and named lock. Child crew/scout worktrees
+#     without that owning ancestry stay inert.
 #   - Identity: only when THIS session holds state/.lock, as
 #     bin/fm-session-lock-lib.sh decides it: line 1 is holder:<name> matching
 #     this process's FM_LOCK_HOLDER. A pid line is never owned.
@@ -17,9 +20,10 @@
 #     the hook delegates guarded recovery to bin/fm-lock.sh and then re-verifies
 #     ownership. A live owner, missing lock, malformed lock, or unnamed
 #     session remains inert, so a competing session never arms or rewakes.
-#   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
-#     this hook exits 0 and NEVER rewakes the primary (checked again at
-#     translation time so a mid-cycle AFK transition is honored).
+#   - AFK: a pinned pane-free Claude primary dispatches its owned daemon and
+#     durable escalation feedback through fm-claude-away-hook.sh. Elsewhere,
+#     while state/.afk exists the away daemon owns the watcher and triage;
+#     this hook exits 0 (checked again at translation time).
 #   - Need: arms only while the home needs supervision, as
 #     bin/fm-supervision-lib.sh defines it; an idle home exits 0.
 #   - Single-flight: Claude does not dedupe async hooks, so exactly one
