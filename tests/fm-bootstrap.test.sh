@@ -1367,6 +1367,31 @@ test_preferred_provider_validation() {
   pass 'bootstrap validates preferred_provider with and without resolver opt-in'
 }
 
+test_declared_order_validation() {
+  local case_dir fakebin out value key
+  case_dir="$TMP_ROOT/declared-order"
+  mkdir -p "$case_dir/home/config"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  add_real_jq "$fakebin"
+  for key in '' test-key; do
+    for value in null '"true"' 1 '[]' '{}'; do
+      printf '{"rules":[{"when":"simple","use":{"harness":"claude"},"declared_order":%s}]}\n' "$value" > "$case_dir/home/config/crew-dispatch.json"
+      out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+        TYPESAFE_API_KEY="$key" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+      assert_contains "$out" 'CREW_DISPATCH: invalid config/crew-dispatch.json - rule declared_order must be true or false when present' \
+        "invalid declared_order $value is diagnosed with or without resolver opt-in"
+    done
+    for value in true false; do
+      printf '{"rules":[{"when":"simple","use":{"harness":"claude"},"declared_order":%s}]}\n' "$value" > "$case_dir/home/config/crew-dispatch.json"
+      out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+        TYPESAFE_API_KEY="$key" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+      assert_equals '' "$out" "boolean declared_order $value is accepted"
+    done
+  done
+  pass 'bootstrap validates rule-local declared_order with and without resolver opt-in'
+}
+
 test_crew_dispatch_validation() {
   local label body expect mode case_dir fakebin out child_env n cred declaration
   n=0
@@ -1581,4 +1606,5 @@ test_tasks_axi_verdict_handoff_is_consumed_once
 test_crew_dispatch_active_rules_are_verbose_bootstrap_info
 test_pr_health_monitor_arms_only_with_its_flag
 test_preferred_provider_validation
+test_declared_order_validation
 test_crew_dispatch_validation
