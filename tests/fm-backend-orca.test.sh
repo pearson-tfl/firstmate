@@ -707,6 +707,36 @@ test_worktree_and_terminal_helpers_parse_json() {
   pass "Orca lifecycle helpers: register repo, create worktree, create terminal, parse stable ids"
 }
 
+test_new_worktree_terminal_inventory() {
+  local response out status name
+  for name in sole empty multiple misplaced malformed missing-handle error unreadable; do
+    orca_case "new-worktree-terminal-$name"
+    case "$name" in
+      sole) response='{"ok":true,"result":{"terminals":[{"handle":"term-first","worktreeId":"wt-new"}]}}' ;;
+      empty) response='{"ok":true,"result":{"terminals":[]}}' ;;
+      multiple) response='{"ok":true,"result":{"terminals":[{"handle":"term-first","worktreeId":"wt-new"},{"handle":"term-other","worktreeId":"wt-new"}]}}' ;;
+      misplaced) response='{"ok":true,"result":{"terminals":[{"handle":"term-foreign","worktreeId":"wt-other"}]}}' ;;
+      malformed) response='not json' ;;
+      missing-handle) response='{"ok":true,"result":{"terminals":[{"worktreeId":"wt-new"}]}}' ;;
+      error) response='{"ok":false,"error":{"message":"unavailable"}}' ;;
+      unreadable) response=''; printf '1\n' > "$RESP/1.exit" ;;
+    esac
+    printf '%s\n' "$response" > "$RESP/1.out"
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_worktree_terminal wt-new' "$ROOT" 2>"$CASE_DIR/error")
+    status=$?
+    case "$name" in
+      sole) expect_code 0 "$status" "a sole terminal must be reusable"; assert_equals term-first "$out" "must return its handle" ;;
+      empty) expect_code 0 "$status" "empty inventory must permit explicit creation"; assert_equals '' "$out" "must not invent a handle" ;;
+      *) [ "$status" -ne 0 ] || fail "$name inventory must refuse rather than create another terminal"
+         assert_equals '' "$out" "a refused inventory must return no handle"
+         assert_grep 'refusing another terminal' "$CASE_DIR/error" "must explain the inventory refusal" ;;
+    esac
+    assert_contains "$(cat "$LOG")" $'terminal\x1flist\x1f--worktree\x1fid:wt-new\x1f--json' "inventory must be scoped to the new worktree"
+  done
+  pass "new Orca worktree inventory reuses one terminal, permits an empty fallback, and refuses uncertain ownership"
+}
+
 test_worktree_create_removes_worktree_when_path_missing() {
   local out status
   orca_case lifecycle-missing-path
@@ -982,7 +1012,8 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails() {
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-terminal-fail"}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"worktree":{"id":"wt-terminal-fail::/orca/wt-terminal-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
-  printf '1\n' > "$RESP/4.exit"
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
+  printf '1\n' > "$RESP/5.exit"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1015,8 +1046,9 @@ test_spawn_preserves_orca_metadata_when_abort_cleanup_fails() {
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-cleanup-fail"}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"worktree":{"id":"wt-cleanup-fail::/orca/wt-cleanup-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
-  printf '1\n' > "$RESP/4.exit"
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
   printf '1\n' > "$RESP/5.exit"
+  printf '1\n' > "$RESP/6.exit"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1048,10 +1080,11 @@ test_spawn_releases_orca_resources_when_metadata_write_fails() {
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-meta-fail"}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"worktree":{"id":"wt-meta-fail::/orca/wt-meta-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail"}}}\n' > "$RESP/4.out"
-  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/5.out" > "$RESP/6.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/7.out"
-  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/8.out"
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail"}}}\n' > "$RESP/5.out"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/6.out" > "$RESP/7.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/8.out"
+  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/9.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1995,6 +2028,7 @@ test_worktree_path_resolves_id
 test_dispatcher_sources_orca_and_routes_primitives
 test_json_get_ignores_undocumented_terminal_id_shapes
 test_worktree_and_terminal_helpers_parse_json
+test_new_worktree_terminal_inventory
 test_worktree_create_removes_worktree_when_path_missing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness

@@ -136,8 +136,14 @@ assert_equals "$wt_path" "$(fm_backend_orca_worktree_path "$WT_ID")" "Orca $VERS
 assert_equals "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" \
   "$(git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir)" \
   "Orca $VERSION: the worktree must share the project's git common dir"
+[ -n "$TERM_ID" ] || TERM_ID=$(fm_backend_orca_worktree_terminal "$WT_ID") ||
+  fail "Orca $VERSION: first terminal lookup failed"
 [ -n "$TERM_ID" ] || TERM_ID=$(fm_backend_orca_terminal_create "$WT_ID" fm-orca-live) ||
   fail "Orca $VERSION: terminal create failed"
+terminal_inventory=$(orca terminal list --worktree "id:$WT_ID" --json) ||
+  fail "Orca $VERSION: terminal inventory failed"
+assert_equals 1 "$(printf '%s' "$terminal_inventory" | fm_backend_orca_agent_json live-terminals)" \
+  "Orca $VERSION: a new task worktree must have exactly one worker terminal"
 # Production spawn's pre-key check must accept a real fresh Orca shell.
 fm_backend_orca_fresh_shell "$TERM_ID" "$WT_ID" || fail "Orca $VERSION: spawn's fresh-shell check refused this guard's own new terminal"
 
@@ -222,6 +228,7 @@ teardown_case() {  # <name> <landed|unlanded>
   c=$(fm_backend_orca_worktree_create "$REPO" "$name") || fail "Orca $VERSION: worktree create failed for $name"
   id=$(printf '%s' "$c" | cut -f1); path=$(printf '%s' "$c" | cut -f2); term=$(printf '%s' "$c" | cut -f3)
   WT_ID=$id
+  [ -n "$term" ] || term=$(fm_backend_orca_worktree_terminal "$id") || fail "Orca $VERSION: first terminal lookup failed for $name"
   [ -n "$term" ] || term=$(fm_backend_orca_terminal_create "$id" "$name") || fail "Orca $VERSION: terminal create failed for $name"
   branch=$(git -C "$path" rev-parse --abbrev-ref HEAD)
   printf '%s\n' "$name" > "$path/$name.txt"
