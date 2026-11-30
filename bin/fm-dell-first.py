@@ -135,6 +135,12 @@ while IFS= read -r line || [ -n "$line" ]; do
         exit 2
       }
       if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
+        case "$SECONDMATE_REGISTRY_HOST" in
+          ''|-*|*[!A-Za-z0-9._-]*)
+            printf 'unsafe SSH host alias for %s: %s\\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" >&2
+            exit 2
+            ;;
+        esac
         printf '%s\\t%s\\t%s %s\\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" \\
           "$SECONDMATE_REGISTRY_SUMMARY" "$SECONDMATE_REGISTRY_SCOPE"
       fi

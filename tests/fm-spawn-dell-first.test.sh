@@ -171,6 +171,15 @@ assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate fallback-order' 'fallback
 hosts_probed 'hetzner-ax102 '
 pass 'without WORKER_HOSTS the fallback still prefers Hetzner over the Dell'
 
+make_case unsafe-host
+printf '%s\n' '- badmate - Partner. (host: -V; root: /r; home: /h; scope: all; projects: p; added 2026-11-30)' \
+  > "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'unsafe SSH host alias'
+[ ! -e "$PROBE_LOG" ] || fail 'unsafe host must refuse before SSH'
+pass 'registry host aliases cannot be SSH options'
+
 make_case hetz-dell-room
 two_hosts
 OUT=$(ship)
