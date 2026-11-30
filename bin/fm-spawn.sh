@@ -574,6 +574,14 @@
 #   Other harnesses, raw commands, provider-owned T3 launches, ships, and scouts
 #   never read this file.
 #
+# omp worker profile (--omp-profile <name>, also --omp-profile=<name>):
+#   Optional for a canonical omp ship/scout launch, never a raw command or
+#   secondmate. Uses the name validation in bin/fm-omp-profile-lib.sh. The pin
+#   selects both the catalog and launch and is recorded as omp_profile=.
+#   --relaunch refuses this flag and reuses the recorded pin only while staying
+#   on omp; switching harness clears it. No pin keeps ambient behavior.
+#   docs/configuration.md "omp worker profile pin" owns the dispatch schema.
+#
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
@@ -616,8 +624,8 @@
 #     __PITURNEND__ absolute path to .pi/extensions/fm-primary-turnend-guard.ts in a pi secondmate home
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
 #     __OMPBIN__   quoted concrete omp executable path resolved from PATH
-#     __OMPPROFILE__ optional ` --profile '<name>'` from the per-secondmate omp
-#                  profile pin (supplies its own leading space, empty otherwise)
+#     __OMPPROFILE__ optional ` --profile '<name>'` from the selected omp profile
+#                  pin (supplies its own leading space, empty otherwise)
 #     __OMPEXT__   absolute path to state/<task-id>.omp-ext.ts (omp busy-state extension,
 #                  written by this script; outside the worktree so omp's cwd-only
 #                  auto-discovery cannot load it a second time; a secondmate names
@@ -1101,6 +1109,8 @@ KIND=ship
 SECONDMATE_LOCK_HOLDER=
 KIND_SET=0
 HARNESS_ARG=
+OMP_PROFILE=
+OMP_PROFILE_SET=0
 MODEL=
 EFFORT=
 BACKEND_ARG=
@@ -1152,6 +1162,10 @@ for a in "$@"; do
     harness)
       HARNESS_ARG=$a
       HARNESS_SET=1
+      ;;
+    omp-profile)
+      OMP_PROFILE=$a
+      OMP_PROFILE_SET=1
       ;;
     model)
       MODEL=$a
@@ -1232,6 +1246,11 @@ for a in "$@"; do
     HARNESS_ARG=${a#--harness=}
     HARNESS_SET=1
     ;;
+  --omp-profile) want_value=omp-profile ;;
+  --omp-profile=*)
+    OMP_PROFILE=${a#--omp-profile=}
+    OMP_PROFILE_SET=1
+    ;;
   --model) want_value=model ;;
   --model=*)
     MODEL=${a#--model=}
@@ -1305,6 +1324,10 @@ done
 }
 [ "$HARNESS_SET" -eq 0 ] || [ -n "$HARNESS_ARG" ] || {
   echo "error: --harness requires a non-empty value" >&2
+  exit 1
+}
+[ "$OMP_PROFILE_SET" -eq 0 ] || [ -n "$OMP_PROFILE" ] || {
+  echo "error: --omp-profile requires a non-empty value" >&2
   exit 1
 }
 [ "$MODEL_SET" -eq 0 ] || [ -n "$MODEL" ] || {
@@ -2254,6 +2277,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     shared_args+=(--required-skill "$required_skill")
   done
   [ -z "$HARNESS_ARG" ] || shared_args+=(--harness "$HARNESS_ARG")
+  [ "$OMP_PROFILE_SET" -eq 0 ] || shared_args+=(--omp-profile "$OMP_PROFILE")
   [ -z "$MODEL" ] || shared_args+=(--model "$MODEL")
   [ -z "$EFFORT" ] || shared_args+=(--effort "$EFFORT")
   [ -z "$BACKEND_ARG" ] || shared_args+=(--backend "$BACKEND_ARG")
@@ -3632,15 +3656,22 @@ if [ "$EFFORT" = ultra ]; then
     exit 1
   }
 fi
-# Per-secondmate omp profile pin (header above): resolved before any endpoint,
-# worktree, or record exists, and before the catalog check that must read the
-# same profile. A ship or scout passes no mate, so it never reads a pin and
-# launches under the ambient profile.
+# Resolve the omp profile before provisioning or checking the model catalog.
+# Secondmates re-read their file; workers reuse their recorded pin on relaunch.
+if [ "$RELAUNCH" -eq 1 ]; then
+  [ "$OMP_PROFILE_SET" -eq 0 ] || {
+    echo "error: --relaunch keeps the task's recorded omp profile; --omp-profile cannot override it" >&2
+    exit 1
+  }
+  if [ "$KIND" != secondmate ] && [ "$HARNESS" = omp ] && [ "$RELAUNCH_PRIOR_HARNESS" = omp ]; then
+    OMP_PROFILE=$(fm_omp_profile_recorded "$RELAUNCH_META") || exit 1
+  fi
+fi
 OMP_PROFILE_MATE=
 [ "$KIND" != secondmate ] || OMP_PROFILE_MATE=$ID
 OMP_PROFILE_RAW=
 [ "$RAW_LAUNCH" = 0 ] || OMP_PROFILE_RAW=$ARG3
-OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW") || exit 1
+OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW" "$OMP_PROFILE") || exit 1
 if [ "$HARNESS" = omp ]; then
   omp_model_validate "$OMP_BIN" "$MODEL" "$OMP_PROFILE_PIN" || exit 1
 fi

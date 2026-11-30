@@ -280,6 +280,35 @@ run_on_path() {
 KEY='test-key-9f1c2d3e-never-on-argv'
 code='' out='' err=''
 
+# An omp worker profile is part of the concrete dispatch identity, not a hint.
+(
+  reset_log
+  write_response "$RESPONSE" rule_4 0.9
+  jq '.shared_quota = true | .rules[3].use = [
+    {harness:"omp",model:"openai-codex/gpt-6-astra",effort:"xhigh",provider:"codex",omp_profile:"reviewer"},
+    {harness:"omp",model:"openai-codex/gpt-6-astra",effort:"xhigh",provider:"codex",omp_profile:"backup"}
+  ]' "$BASE_RULES" > "$RULES"
+  TYPESAFE_API_KEY="$KEY" run code out err "$BRIEF"
+  expect_code 0 "$code" "profiles differing only by omp_profile must be distinct: $err"
+  assert_contains "$out" "profile: --harness 'omp' --model 'openai-codex/gpt-6-astra' --effort 'xhigh' --omp-profile 'reviewer'" "resolution must carry the chosen worker profile to spawn"
+  pass "dispatch resolution preserves the omp worker profile as part of its identity"
+  for value in 'null' 'false' '42' '""' '"INVALID"' '"reviewer\\n"' '"reviewer\\u0000"' '"nul.x"' '"bad/name"' '"reviewer."'; do
+    reset_log
+    jq --argjson pin "$value" '.default = {harness:"omp",provider:"codex",omp_profile:$pin}' "$BASE_RULES" > "$RULES"
+    TYPESAFE_API_KEY="$KEY" run code out err "$BRIEF"
+    expect_code 2 "$code" "malformed omp profile $value must refuse"
+    assert_contains "$err" 'omp_profile requires harness omp' 'malformed profile diagnostic'
+    assert_absent "$LOG/argv" 'malformed omp profile must send no request'
+  done
+  reset_log
+  jq '.rules[3].use = {harness:"pi",provider:"codex",omp_profile:"reviewer"}' "$BASE_RULES" > "$RULES"
+  TYPESAFE_API_KEY="$KEY" run code out err "$BRIEF"
+  expect_code 2 "$code" 'a worker profile on another harness must refuse'
+  assert_absent "$LOG/argv" 'a profile on another harness must send no request'
+  pass 'dispatch resolution rejects malformed and foreign omp profile declarations before any request'
+) || exit 1
+cp "$BASE_RULES" "$RULES"
+
 # --- preferred family: public resolution across accounts of one family -----
 test_preferred_provider() (
   local scenario=$1 expected="--harness 'pi' --model 'openai-codex/gpt-6-astra'"

@@ -1060,6 +1060,55 @@ test_same_harness_relaunch_keeps_the_profile_axes() {
   pass "fm-control relaunch: a same-harness relaunch keeps the profile axes it was running with"
 }
 
+test_worker_omp_profile_survives_relaunch_and_refuses_before_stop() {
+  local dir out rc kind id
+  for kind in ship scout; do
+    id=omp-profile-$kind
+    dir=$(new_case "$id" "$id")
+    add_ship_task "$dir" "$id" omp
+    if [ "$kind" = scout ]; then
+      sed 's/kind=ship/kind=scout/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+      mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+    fi
+    printf 'omp_profile=reviewer\n' >> "$dir/home/state/$id.meta"
+    printf omp > "$dir/fake/command"
+    printf omp > "$dir/fake/becomes"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/omp"
+    chmod +x "$dir/fakebin/omp"
+    out=$(run_control "$dir" "$id" relaunch --note 'keep the profile'); rc=$?
+    expect_code 0 "$rc" "an omp $kind relaunch must succeed: $out"
+    [ "$(meta_field "$dir" "$id" omp_profile)" = reviewer ] || fail "relaunch lost the $kind profile"
+    assert_contains "$(cat "$dir/fake/literal")" "--profile 'reviewer'" "relaunch did not use the recorded $kind profile"
+    : > "$dir/fake/literal"
+    sed 's/omp_profile=reviewer/omp_profile=INVALID/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+    mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+    out=$(run_control "$dir" "$id" relaunch --note 'must not stop'); rc=$?
+    expect_code 1 "$rc" "a malformed recorded $kind profile must refuse: $out"
+    [ ! -s "$dir/fake/literal" ] || fail "a malformed profile stopped the live $kind agent"
+    sed 's/omp_profile=INVALID/omp_profile=/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+    mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+    out=$(run_control "$dir" "$id" relaunch --note 'empty pin must not fall back'); rc=$?
+    expect_code 1 "$rc" "an empty recorded profile must refuse: $out"
+    [ ! -s "$dir/fake/literal" ] || fail 'an empty recorded profile stopped the live agent'
+    sed 's/^omp_profile=$/omp_profile=reviewer/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+    mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+    printf zsh > "$dir/fake/command"
+    out=$(run_spawn "$dir" "$id" --relaunch --omp-profile other); rc=$?
+    expect_code 1 "$rc" "relaunch must refuse a profile override: $out"
+    assert_contains "$out" 'recorded omp profile' 'override refusal must explain the recorded pin'
+    out=$(run_spawn "$dir" "$id" --relaunch); rc=$?
+    expect_code 0 "$rc" "direct relaunch must reuse the pin: $out"
+    [ "$(meta_field "$dir" "$id" omp_profile)" = reviewer ] || fail 'direct relaunch lost the pin'
+    printf zsh > "$dir/fake/command"
+    : > "$dir/fake/literal"
+    out=$(run_spawn "$dir" "$id" --relaunch --harness claude); rc=$?
+    expect_code 0 "$rc" "switching away must clear the pin: $out"
+    [ -z "$(meta_field "$dir" "$id" omp_profile)" ] || fail 'switching harness retained an omp pin'
+    assert_not_contains "$(cat "$dir/fake/literal")" '--profile' 'foreign launch received an omp flag'
+  done
+  pass "worker omp profiles survive relaunch and malformed records refuse before stop"
+}
+
 test_native_ultra_relaunch_preserves_profile_and_rejects_before_stop() {
   local dir out rc id=rl-ultra
   dir=$(new_case native-ultra "$id")
@@ -3270,6 +3319,7 @@ test_harness_switch_does_not_carry_the_old_profile_axes
 test_harness_switch_resolves_a_prefixed_recorded_harness
 test_prefixed_recorded_harness_requires_explicit_replacement
 test_same_harness_relaunch_keeps_the_profile_axes
+test_worker_omp_profile_survives_relaunch_and_refuses_before_stop
 test_native_ultra_relaunch_preserves_profile_and_rejects_before_stop
 test_signed_out_worker_account_pin_refuses_before_stop
 test_worker_account_pin_follows_the_relaunch

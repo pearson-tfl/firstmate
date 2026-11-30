@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # fm-omp-profile-lib.sh - the single owner of which omp profile a launch uses:
-# the opt-in per-secondmate omp profile pin (which launch reads it, how the pin
-# file is parsed, and the refusals).
+# the opt-in per-secondmate file pin and explicit ship/scout profile pin,
+# their parsing, and their refusals.
 #
 # docs/configuration.md "Per-secondmate omp profile" owns the operator-facing
 # contract. Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
 #
-# The pin is config/secondmate-accounts/<id>/omp-profile in the launching
+# A ship/scout pin is an explicit --omp-profile name, reused from omp_profile=
+# on relaunch while the harness remains omp. It never reads secondmate files.
+# config/crew-dispatch.json carries that name as omp_profile; the validator
+# below shares the same name parser with spawn and control.
+#
+# The secondmate pin is config/secondmate-accounts/<id>/omp-profile in the launching
 # (primary) home. Only a local secondmate's own omp agent reads it: ships,
 # scouts, other harnesses, and remote secondmates never do, and there is no
 # home-wide fallback file. It names an omp profile (`omp --profile <name>`,
@@ -23,38 +28,56 @@
 # the ambient profile once the file exists. A raw omp launch command runs
 # verbatim and cannot receive the flag, so a pinned mate refuses it.
 
-# fm_omp_profile_read <file>
-# Prints the profile name for a valid pin. Parses bytes before the shell can
+# fm_omp_profile_read <file> | --name <name>
+# Prints the profile name for a valid file pin or exact explicit name. Parses bytes before the shell can
 # drop NULs or trailing newlines. Returns 0 on success, 3 when the file does
 # not exist, 4 when it cannot be inspected (one error already printed), 5 when
 # it is not a readable regular file, and 6 when it is malformed.
 fm_omp_profile_read() {
   perl -MErrno=ENOENT -e '
-    my ($f) = @ARGV;
-    unless (lstat $f) {
-      exit 3 if $! == ENOENT;
-      print STDERR "error: cannot inspect configuration source at $f: $!\n";
-      exit 4;
+    my ($f, $value) = @ARGV;
+    my $body;
+    if ($f eq "--name") {
+      $body = $value // "";
+    } else {
+      unless (lstat $f) {
+        exit 3 if $! == ENOENT;
+        print STDERR "error: cannot inspect configuration source at $f: $!\n";
+        exit 4;
+      }
+      (-f $f && -r _) or exit 5;
+      open(my $fh, "<", $f) or exit 5;
+      $body = do { local $/; <$fh> } // "";
+      $body =~ s/\n\z//;
     }
-    (-f $f && -r _) or exit 5;
-    open(my $fh, "<", $f) or exit 5;
-    my $body = do { local $/; <$fh> } // "";
-    $body =~ /\A([a-z0-9][a-z0-9._-]{0,63})\n?\z/ or exit 6;
+    $body =~ /\A([a-z0-9][a-z0-9._-]{0,63})\z/ or exit 6;
     my $name = $1;
     $name =~ /\.\z/ and exit 6;
     $name =~ /\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)/ and exit 6;
     print $name;
-  ' -- "$1"
+  ' -- "$@"
 }
 
-# fm_omp_profile_select <harness> <config-dir> <secondmate-id> [<raw-command>]
-# The whole launch-time decision. Prints nothing when no profile applies: a
-# harness other than omp, a ship or scout (empty secondmate id), or an absent
-# pin file. Prints the pinned name for a pinned local secondmate. On refusal prints one error naming the file and
+# fm_omp_profile_select <harness> <config-dir> <secondmate-id> [<raw-command>] [<worker-profile>]
+# The whole launch-time decision. Prints nothing when no profile applies.
+# An explicit worker profile is accepted only for a canonical omp ship/scout;
+# otherwise only a local omp secondmate reads its pin file.
+# Prints the selected name. On refusal prints one error naming the source and
 # returns 1. bin/fm-spawn.sh runs it before any endpoint exists, and
 # bin/fm-control.sh before a relaunch stops the live agent.
 fm_omp_profile_select() {
-  local harness=$1 config=$2 mate=${3:-} raw=${4:-} cfg name rc
+  local harness=$1 config=$2 mate=${3:-} raw=${4:-} worker=${5:-} cfg name rc
+  if [ -n "$worker" ]; then
+    if [ "$harness" != omp ] || [ -n "$mate" ] || [ -n "$raw" ]; then
+      echo "error: --omp-profile requires a ship or scout using the canonical --harness omp launch" >&2
+      return 1
+    fi
+    if ! fm_omp_profile_read --name "$worker"; then
+      echo "error: --omp-profile must name one valid omp profile (lowercase letters, digits, dot, underscore, hyphen; 1-64 characters, no trailing dot or reserved device name)" >&2
+      return 1
+    fi
+    return 0
+  fi
   [ "$harness" = omp ] || return 0
   [ -n "$mate" ] || return 0
   cfg="$config/secondmate-accounts/$mate/omp-profile"
@@ -78,4 +101,38 @@ fm_omp_profile_select() {
     return 1
   fi
   printf '%s\n' "$name"
+}
+
+# fm_omp_profile_recorded <meta-file>
+# Reads an optional recorded worker pin; an empty field is malformed, not absent.
+# Callers source fm-meta-lib.sh and apply this only to an omp worker relaunch.
+fm_omp_profile_recorded() {
+  local meta=$1 name
+  grep -q '^omp_profile=' "$meta" || return 0
+  name=$(fm_meta_get "$meta" omp_profile)
+  if ! fm_omp_profile_read --name "$name"; then
+    echo "error: invalid recorded omp_profile in $meta" >&2
+    return 1
+  fi
+}
+
+# fm_omp_dispatch_validate <json-file>
+# After structural dispatch-schema validation, check optional omp_profile
+# fields using the launch parser. Prints one diagnostic on stdout on refusal.
+fm_omp_dispatch_validate() {
+  local file=$1 profiles name
+  profiles=$(jq -c '[((.rules // [])[] | .use), .default // empty]
+    | map(if type == "array" then .[] else . end)
+    | map(select(has("omp_profile")))' "$file") || return 1
+  if ! jq -e 'all(.[]; .harness == "omp" and
+      (.omp_profile | type == "string" and (contains("\u0000") | not)))' <<< "$profiles" >/dev/null; then
+    echo 'omp_profile requires harness omp and a valid omp profile name'
+    return 1
+  fi
+  while IFS= read -r -d '' name; do
+    if ! fm_omp_profile_read --name "$name" >/dev/null; then
+      echo 'omp_profile requires harness omp and a valid omp profile name'
+      return 1
+    fi
+  done < <(jq -j '.[] | .omp_profile, "\u0000"' <<< "$profiles")
 }

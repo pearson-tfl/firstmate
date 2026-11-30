@@ -491,6 +491,81 @@ test_crew_antigravity_route_gets_system_prompt_without_profile() {
   pass "fm-spawn: an antigravity-cli omp ship or scout launches under the ambient profile with the replacement system prompt; other providers get neither"
 }
 
+test_worker_omp_profile_pin() {
+  local kind rec id out status launch
+  for kind in ship scout; do
+    id=omp-pinned-$kind
+    rec=$(make_spawn_case "pinned-$kind" omp "$id")
+    read_case_record "$rec"
+    # A worker never inherits even a malformed secondmate pin with its id.
+    mkdir -p "$HOME_DIR/config/secondmate-accounts/$id"
+    printf 'INVALID\n' > "$HOME_DIR/config/secondmate-accounts/$id/omp-profile"
+    local -a args=("$id" "$PROJ_DIR" --harness omp --omp-profile reviewer --model openai-codex/gpt-6-reviewer --effort xhigh)
+    if [ "$kind" = scout ]; then
+      args+=(--scout)
+    else
+      args+=(--mode no-mistakes --yolo off)
+    fi
+    out=$(FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "${args[@]}")
+    status=$?
+    expect_code 0 "$status" "a pinned omp $kind must validate its own catalog: $out"
+    launch=$(cat "$LAUNCH_LOG")
+    assert_contains "$launch" "'$FAKEBIN_DIR/omp' --profile 'reviewer' --config" "the $kind launch must use the pinned profile"
+    assert_grep 'omp_profile=reviewer' "$HOME_DIR/state/$id.meta" "the $kind record must preserve the profile"
+    assert_contains "$out" 'omp_profile=reviewer' "the spawned line must report the profile"
+  done
+  id=omp-pinned-batch
+  rec=$(make_spawn_case pinned-batch omp "$id")
+  read_case_record "$rec"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id=$PROJ_DIR" --harness omp --omp-profile reviewer --model openai-codex/gpt-6-reviewer)
+  status=$?
+  expect_code 0 "$status" "a batch must forward its worker profile: $out"
+  assert_contains "$(cat "$LAUNCH_LOG")" "--profile 'reviewer'" 'batch launch lost the profile'
+  assert_grep 'omp_profile=reviewer' "$HOME_DIR/state/$id.meta" 'batch record lost the profile'
+  pass "fm-spawn: ship, scout, and batch profile pins select the catalog, launch, and recorded profile independently of secondmate pins"
+}
+
+test_worker_omp_profile_refusals_and_antigravity() {
+  local rec id out status pin n=0
+  for pin in '' INVALID 'bad/name' 'bad name' reviewer. nul.x com7 $'reviewer\n' "$(printf 'a%.0s' {1..65})"; do
+    n=$((n + 1))
+    id=omp-worker-bad-$n
+    rec=$(make_spawn_case "worker-bad-$n" omp "$id")
+    read_case_record "$rec"
+    out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp "--omp-profile=$pin")
+    status=$?
+    expect_code 1 "$status" "a malformed worker profile must refuse: $out"
+    assert_contains "$out" '--omp-profile' 'refusal must name the profile argument'
+    assert_absent "$HOME_DIR/state/$id.meta" 'a malformed profile must publish no record'
+    [ ! -s "$LAUNCH_LOG" ] || fail 'a malformed profile launched a worker'
+  done
+  for pin in claude 'omp --auto-approve'; do
+    n=$((n + 1))
+    id=omp-worker-wrong-$n
+    rec=$(make_spawn_case "worker-wrong-$n" omp "$id")
+    read_case_record "$rec"
+    out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "$pin" --omp-profile reviewer)
+    status=$?
+    expect_code 1 "$status" "a foreign harness or raw launch cannot apply a worker profile: $out"
+    assert_absent "$HOME_DIR/state/$id.meta" 'an unsupported profile must publish no record'
+    [ ! -s "$LAUNCH_LOG" ] || fail 'an unsupported profile launched a worker'
+  done
+  local world
+  world=$(make_omp_secondmate_world worker-profile-on-mate)
+  out=$(run_omp_secondmate_spawn "$world" --harness omp --omp-profile reviewer --secondmate)
+  status=$?
+  expect_code 1 "$status" "a worker profile flag cannot replace the secondmate file contract: $out"
+  assert_absent "$world/home/state/sm.meta" 'worker profile flag must not launch a secondmate'
+  id=omp-worker-agy-pin
+  rec=$(make_spawn_case worker-agy-pin omp "$id")
+  read_case_record "$rec"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --omp-profile=reviewer --model antigravity-cli/gemini-4-neon)
+  status=$?
+  expect_code 0 "$status" "a pinned antigravity route must retain its prompt: $out"
+  assert_contains "$(cat "$LAUNCH_LOG")" "--profile 'reviewer' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md'" 'pin must compose with the antigravity prompt'
+  pass 'worker profile pins reject malformed and unsupported launches and compose with the antigravity system prompt'
+}
+
 test_secondmate_omp_profile_malformed_refuses() {
   # A malformed pin, including a name omp rejects as a Windows reserved device
   # name, refuses before any record or launch, naming the file.
@@ -1231,6 +1306,8 @@ test_spawn_launch_line_and_worker_wiring
 test_spawn_model_validation_scoped_to_listed_providers
 test_secondmate_launch_relies_on_discovery
 test_secondmate_config_pinned_model_is_validated
+test_worker_omp_profile_pin
+test_worker_omp_profile_refusals_and_antigravity
 test_secondmate_omp_profile_pin
 test_secondmate_omp_profile_absent_or_foreign_adds_nothing
 test_secondmate_antigravity_route_replaces_system_prompt
