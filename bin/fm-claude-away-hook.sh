@@ -45,12 +45,8 @@ cleanup() {
     done
     if kill -0 "$DAEMON_PID" 2>/dev/null; then kill "$DAEMON_PID" 2>/dev/null || true; fi
     wait "$DAEMON_PID" 2>/dev/null || true
-    # A host cancellation can bypass the child's trap. Remove only this
-    # reaped child's stale pid record, never a successor daemon's record.
-    if [ "$(head -n 1 "$STATE/.supervise-daemon.pid" 2>/dev/null)" = "$DAEMON_PID" ] \
-      && ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-      rm -f "$STATE/.supervise-daemon.pid"
-    fi
+    # The daemon owns its pid record under its own lock. Never unlink it
+    # here: a successor may publish between an unlocked comparison and rm.
   fi
   if fm_claude_away_hook_alive "$STATE" "$$"; then
     rm -f "$STATE/.claude-away-hook-loaded"

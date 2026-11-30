@@ -6,7 +6,16 @@ set -u
 # Reuse the bounded hand-back wait and its timeout diagnostic dump.
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
-export -f wait_until_deadline dump_host_handback_diagnostics hook_exited
+wait_for_hook() {
+  local home=$1 file
+  wait_until_deadline 60 hook_exited "$home" && return 0
+  for file in "$home/output" "$home/first-output" "$home/state/.claude-away-daemon.log"; do
+    printf '\n--- %s ---\n' "$file" >&2
+    if [ -f "$file" ]; then cat "$file" >&2; else printf '(missing)\n' >&2; fi
+  done
+  return 1
+}
+export -f wait_until_deadline dump_host_handback_diagnostics hook_exited wait_for_hook
 TMP_ROOT=$(fm_test_tmproot fm-claude-away-hook)
 
 fixture() {
@@ -23,7 +32,7 @@ fixture() {
 printf '%s\n' "$$" >> "$FM_HOME/state/daemon-started"
 printf '%s\n' "$$" > "$FM_HOME/state/.supervise-daemon.pid"
 printf '%s\n' "${FM_AFK_STATE_PREPARED:-}:${FM_DAEMON_PRIMARY_HARNESS:-}:${FM_SUPERVISOR_BACKEND:-}:${FM_SUPERVISOR_TARGET:-}" > "$FM_HOME/state/daemon-env"
-trap 'touch "$FM_HOME/state/daemon-stopped"; exit 0' TERM INT
+trap 'if [ ! -e "$FM_HOME/keep-pid-on-exit" ]; then rm -f "$FM_HOME/state/.supervise-daemon.pid"; fi; touch "$FM_HOME/state/daemon-stopped"; exit 0' TERM INT
 while :; do sleep 0.05; done
 SH
   chmod +x "$home/bin/fm-supervise-daemon.sh"
@@ -98,7 +107,7 @@ test_daemon_lifecycle() {
   FM_HOME="$home" bash "$ROOT/bin/fm-operational-input.sh" encode away-supervisor \
     <<< 'check: captain inbox pending lifecycle-proof' \
     > "$home/state/extensions/claude-primary-watch/deliveries/001.msg"
-  wait_until_deadline 60 hook_exited "$home" || fail 'hook hand-back timed out'
+  wait_for_hook "$home" || fail 'hook hand-back timed out'
   wait "$runner" || rc=$?
   [ "$rc" = 2 ] || fail "owned daemon delivery returned $rc"
   [ -e "$home/state/daemon-stopped" ] || fail 'feedback left its daemon running'
@@ -121,7 +130,7 @@ test_return_cleanup() {
   # the flag until the shutdown flush ends. Exercise that deliberate race.
   touch "$home/state/.afk-return-catchup"
   kill "$child"
-  wait_until_deadline 60 hook_exited "$home" || fail 'return hand-back timed out'
+  wait_for_hook "$home" || fail 'return hand-back timed out'
   wait "$runner" || rc=$?
   [ "$rc" = 0 ] || fail "return hook emitted a spurious continuation: $rc"
   [ -e "$home/state/.afk" ] || fail 'hook, rather than return owner, removed the posture flag'
@@ -146,7 +155,7 @@ test_single_flight() {
       "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/second-output" 2>&1
       second_rc=$?
       rm "$FM_HOME/state/.afk"
-      wait_until_deadline 60 hook_exited "$FM_HOME" || exit 1
+      wait_for_hook "$FM_HOME" || exit 1
       wait "$first"; first_rc=$(head -n 1 "$FM_HOME/hook.rc")
       [ "$second_rc" = 0 ] && [ "$first_rc" = 0 ]
     ' || rc=$?
@@ -187,7 +196,7 @@ SH
   # Give an unlocked return a chance to complete before allowing publication.
   sleep 0.5
   touch "$home/release-publication"
-  wait_until_deadline 60 hook_exited "$home" || fail 'publication hand-back timed out'
+  wait_for_hook "$home" || fail 'publication hand-back timed out'
   wait_until_deadline 60 test -s "$home/stop.rc" || fail 'serialized return timed out'
   wait "$runner" || fail 'hook rejected an intentional return'
   wait "$stopper" || fail 'return runner failed'
@@ -195,6 +204,72 @@ SH
   [ ! -e "$home/state/.afk" ] || fail 'late hook publication resurrected away mode'
   [ ! -e "$home/state/.afk-contract" ] || fail 'return did not archive the contract'
   pass 'return and hook flag publication share one lifecycle lock'
+}
+
+successor_cleanup_ready() {
+  [ -e "$1/pid-read-paused" ] || [ -e "$1/cleanup-ready" ]
+}
+
+test_preserve_successor_record() {
+  local home="$TMP_ROOT/successor" runner successor record rc=0
+  fixture "$home"
+  touch "$home/keep-pid-on-exit"
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/head" <<'SH'
+#!/usr/bin/env bash
+/usr/bin/head "$@"
+rc=$?
+for last; do :; done
+if [ "$last" = "$FM_HOME/state/.supervise-daemon.pid" ]; then
+  touch "$FM_HOME/pid-read-paused"
+  count=0
+  while [ ! -e "$FM_HOME/release-cleanup" ] && [ "$count" -lt 600 ]; do
+    sleep 0.1; count=$((count + 1))
+  done
+fi
+exit "$rc"
+SH
+  cat > "$home/fakebin/rm" <<'SH'
+#!/usr/bin/env bash
+for last; do :; done
+if [ "$last" = "$FM_HOME/state/.claude-away-hook-loaded" ]; then
+  touch "$FM_HOME/cleanup-ready"
+  count=0
+  while [ ! -e "$FM_HOME/release-cleanup" ] && [ "$count" -lt 600 ]; do
+    sleep 0.1; count=$((count + 1))
+  done
+fi
+exec /bin/rm "$@"
+SH
+  chmod +x "$home/fakebin/head" "$home/fakebin/rm"
+  PATH="$home/fakebin:$PATH" run_hook "$home" owner > "$home/output" 2>&1 &
+  runner=$!
+  wait_for_file "$home/state/daemon-started" || fail 'successor fixture did not start'
+  mkdir -p "$home/state/extensions/claude-primary-watch/deliveries"
+  FM_HOME="$home" bash "$ROOT/bin/fm-operational-input.sh" encode away-supervisor \
+    <<< 'check: scratch successor preservation' \
+    > "$home/state/extensions/claude-primary-watch/deliveries/001.msg"
+  wait_until_deadline 60 successor_cleanup_ready "$home" || fail 'cleanup did not reach replacement boundary'
+  FM_HOME="$home" bash -c '
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    lock="$FM_HOME/state/.supervise-daemon.lock"
+    fm_lock_try_acquire "$lock" || exit 1
+    printf "%s\\n" "$$" > "$FM_HOME/state/.supervise-daemon.pid"
+    trap '\''fm_lock_release "$lock"; exit 0'\'' TERM INT
+    touch "$FM_HOME/successor-ready"
+    while :; do sleep 0.05; done
+  ' > "$home/successor.out" 2>&1 &
+  successor=$!
+  wait_until_deadline 60 test -e "$home/successor-ready" || fail 'successor could not acquire daemon ownership'
+  touch "$home/release-cleanup"
+  wait_for_hook "$home" || fail 'successor hand-back timed out'
+  wait "$runner" || rc=$?
+  record=$(cat "$home/state/.supervise-daemon.pid" 2>/dev/null) || record=missing
+  kill "$successor"
+  wait "$successor" || true
+  [ "$rc" = 2 ] || fail "successor hand-back returned $rc"
+  [ "$record" = "$successor" ] || fail 'hook cleanup deleted the successor daemon record'
+  pass 'hook cleanup preserves a replacement record published by the next daemon owner'
 }
 
 test_external_code_root_startup() {
@@ -218,3 +293,4 @@ test_return_cleanup
 test_external_code_root_startup
 test_single_flight
 test_return_serializes_publication
+test_preserve_successor_record
