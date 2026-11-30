@@ -64,16 +64,12 @@
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
 #
-# Shared-quota opt-out: an optional top-level "shared_quota": true in the
-#   rules file declares this home draws every provider's usage from one single
-#   shared budget, so per-provider quota rows do not describe what is left.
-#   With it set, this tool makes no quota-axi call, applies no quota floor or
-#   runway gate, ranks nothing by spendPriority, and resolves the matched
-#   rule's `use` profiles in declared order; preferred_provider still narrows
-#   the pool; declared order then picks within it. Every candidate line still
-#   prints, stating quota ranking is off by home declaration. Without the
-#   setting, behavior is unchanged. The declared value must be a boolean;
-#   anything else is an actionable configuration error.
+# Declared-order opt-outs: top-level shared_quota or the finally selected rule's
+#   declared_order skips the quota snapshot, floors, runway and spendPriority.
+#   preferred_provider still narrows the pool before declared order picks.
+#   Every candidate states whether the home or rule disabled quota ranking.
+#   Confidence fallback is resolved once before the quota/no-quota decision;
+#   captain approval and profile validation apply in either mode.
 #   docs/configuration.md "Crew dispatch profiles" owns the declared fields and
 #   "Typed dispatch resolution" owns this tool's operator contract.
 #
@@ -347,6 +343,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
   elif any((.rules // [])[]; has("select") and .select != "quota-balanced") then
     "unknown select: " + ([.rules[] | select(has("select") and .select != "quota-balanced") | .select] | unique | join(", "))
   elif has("shared_quota") and (.shared_quota | type) != "boolean" then "shared_quota must be true or false when present"
+  elif any((.rules // [])[]; has("declared_order") and (.declared_order | type) != "boolean") then "rule declared_order must be true or false when present"
   elif any((.rules // [])[]; has("floor") and floor_bad(.floor; true)) then "rule floor needs scope, min_percent 0..100, and provider matching ^[a-z0-9]+(-[a-z0-9]+)*\\z"
   elif any((.rules // [])[] | profiles(.use)[]; profile_bad(.)) then "each use profile needs harness; model, effort, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\\z when present"
   elif any((.rules // [])[]; duplicate_profiles(profiles(.use))) then "each rule use must not contain duplicate harness, model, and effort profiles"
@@ -556,13 +553,47 @@ jq -e --slurpfile rules "$RULES" '
        (.usage.output_tokens | type) == "number"))' \
   "$RESP_FILE" >/dev/null 2>&1 || emit_error "response is not a rule Choice answer"
 
-# ---- quota evidence: one quota-axi --json snapshot, skipped entirely under the
-# ---- shared-quota opt-out (a stub keeps the slurpfile contract intact) ---------
-SQ=false
-SHARED_QUOTA=$(jq -r '.shared_quota // false' "$RULES" 2>/dev/null) || SHARED_QUOTA=false
-if [ "$SHARED_QUOTA" = true ]; then
+# Resolve confidence fallback before deciding whether the selected rule needs
+# quota. Keep this selection for the final result so both stages use one rule.
+SELECTION=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --arg none_criterion "$DEFAULT_WHEN" \
+  --slurpfile resp "$RESP_FILE" --slurpfile rules "$RULES" '
+  $rules[0] as $cfg | $resp[0].answers.rule as $a |
+  def rule_at($c):
+    if ($c | test("^rule_[1-9][0-9]*$")) then
+      ($c | ltrimstr("rule_") | tonumber) as $n |
+      if $n <= (($cfg.rules // []) | length) then $cfg.rules[$n - 1] else null end
+    else null end;
+  def declared_confidence($c): rule_at($c) as $x | $x != null and ($x | has("min_confidence"));
+  def confidence_floor($c): if declared_confidence($c) then rule_at($c).min_confidence else ($floor | tonumber) end;
+  ($a.choice) as $picked |
+  (confidence_floor($picked)) as $picked_floor |
+  # A declared floor checks option probability for both picks and runner-ups.
+  # Undeclared floors retain the global check on answer confidence.
+  (if declared_confidence($picked) | not then
+     (if $a.confidence >= $picked_floor then {below: false} else {below: true, global: true} end)
+   elif $a.probabilities[$picked] >= $picked_floor then {below: false}
+   else
+     ([$a.probabilities | to_entries[] | select(.key != $picked and .value >= confidence_floor(.key))]
+       | sort_by(-.value)) as $ok |
+     if ($ok | length) == 0 then {below: true, why: "no other option clears its own floor"}
+     elif ($ok | length) > 1 and $ok[1].value == $ok[0].value then {below: true, why: "runner-up tie"}
+     else {below: true, to: $ok[0].key, p: $ok[0].value, to_floor: confidence_floor($ok[0].key)} end
+   end) as $fb |
+  (if $fb.to then $fb.to else $picked end) as $choice |
+  def when_of($c): (if rule_at($c) == null then $none_criterion else rule_at($c).when end | .[0:60]);
+  {picked: $picked, picked_floor: $picked_floor, fb: $fb, choice: $choice,
+   rule: rule_at($choice), rule_when: when_of($picked), choice_when: when_of($choice)}
+') || emit_error "rule selection failed"
+
+# ---- quota evidence: skip only for a home or selected-rule declaration --------
+ORDER_REASON=$(jq -nr --slurpfile rules "$RULES" --argjson selection "$SELECTION" '
+  if $rules[0].shared_quota == true then "home declares a single shared quota"
+  elif $selection.rule.declared_order == true then "rule declares profile order"
+  else "" end') || emit_error "profile order selection failed"
+ORDERED=false
+if [ -n "$ORDER_REASON" ]; then
   printf '{"providers":[]}\n' > "$QUOTA"
-  SQ=true
+  ORDERED=true
 else
   command -v quota-axi >/dev/null 2>&1 || emit_error "quota-axi not installed"
   quota-axi --json > "$QUOTA" 2>/dev/null || emit_error "quota-axi --json failed"
@@ -570,7 +601,7 @@ else
 fi
 
 # ---- resolution: declared gates + quota evidence + argmax, all in jq ------------
-RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg none_criterion "$DEFAULT_WHEN" --argjson pmap "$PMAP" --argjson sq "$SQ" \
+RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --argjson selection "$SELECTION" --arg order_reason "$ORDER_REASON" --argjson pmap "$PMAP" --argjson ordered "$ORDERED" \
   --slurpfile resp "$RESP_FILE" --slurpfile rules "$RULES" --slurpfile quota "$QUOTA" "$FM_QUOTA_ROW_JQ"'
   ($resp[0]) as $r | ($rules[0]) as $cfg | ($quota[0]) as $q | ($r.answers.rule) as $a |
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
@@ -600,8 +631,8 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     $rows | map({scope, status, pct: (.effectivePercentRemaining // null), runway: (.runway.status // null), spendPriority: (.selection.spendPriority // null)});
   def evaluate($c):
     (provider_of($c)) as $p | (lane_of($c)) as $lane |
-    if $sq then
-      {profile: $c, provider: $p, eligible: true, sq: true, reason: "ok"}
+    if $ordered then
+      {profile: $c, provider: $p, eligible: true, order_reason: $order_reason, reason: "ok"}
     elif $p == null then {profile: $c, eligible: false, reason: "no provider family for harness \($c.harness); declare provider on the profile"}
     elif prov($p; $lane) == null then
       {profile: $c, provider: $p, eligible: true, unranked: true,
@@ -644,33 +675,9 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
          spendPriority: $limiting.selection.spendPriority, runway: $limiting.runway.status, eligible: true, reason: "ok"}
       end
     end;
-  def rule_at($c):
-    if ($c | test("^rule_[1-9][0-9]*$")) then
-      ($c | ltrimstr("rule_") | tonumber) as $n |
-      if $n <= (($cfg.rules // []) | length) then $cfg.rules[$n - 1] else null end
-    else null end;
-  def declared_confidence($c): rule_at($c) as $x | $x != null and ($x | has("min_confidence"));
-  def confidence_floor($c): if declared_confidence($c) then rule_at($c).min_confidence else ($floor | tonumber) end;
-  ($a.choice) as $picked |
-  (confidence_floor($picked)) as $picked_floor |
-  # A declared floor is checked against the probability of that option whether
-  # it is the pick or a runner-up, so a runner-up never needs weaker support
-  # than it would as the pick. Only a rule that declares its own floor falls
-  # through to a runner-up, so a file with no declared floors keeps the single
-  # global floor on the answer confidence exactly.
-  (if declared_confidence($picked) | not then
-     (if $a.confidence >= $picked_floor then {below: false} else {below: true, global: true} end)
-   elif $a.probabilities[$picked] >= $picked_floor then {below: false}
-   else
-     ([$a.probabilities | to_entries[] | select(.key != $picked and .value >= confidence_floor(.key))]
-       | sort_by(-.value)) as $ok |
-     if ($ok | length) == 0 then {below: true, why: "no other option clears its own floor"}
-     elif ($ok | length) > 1 and $ok[1].value == $ok[0].value then {below: true, why: "runner-up tie"}
-     else {below: true, to: $ok[0].key, p: $ok[0].value, to_floor: confidence_floor($ok[0].key)} end
-   end) as $fb |
-  (if $fb.to then $fb.to else $picked end) as $choice |
-  (rule_at($choice)) as $rule |
-  (if $sq or $rule == null then "none" else floor_state($rule.floor; $rule.floor.provider; "") end) as $rule_floor_state |
+  $selection.picked as $picked | $selection.picked_floor as $picked_floor |
+  $selection.fb as $fb | $selection.choice as $choice | $selection.rule as $rule |
+  (if $ordered or $rule == null then "none" else floor_state($rule.floor; $rule.floor.provider; "") end) as $rule_floor_state |
   (if $choice != "default" and $rule == null then []
    elif $rule == null then profiles($cfg.default // null)
    else profiles($rule.use)
@@ -682,14 +689,13 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
    elif $rule_floor_state == "below"
      then {source: "default", use: profiles($cfg.default // null), note: "rule \($choice) floor \($rule.floor.scope) below \($rule.floor.min_percent)%: fall through to default"}
    else {source: $choice, use: profiles($rule.use), note: "rule matched"} end) as $sel |
-  def when_of($c): (if rule_at($c) == null then $none_criterion else rule_at($c).when end | .[0:60]);
   {
     model: $r.model, latency_ms: $lat, tokens: ($r.usage // null),
     rule: $picked,
-    rule_when: when_of($picked),
+    rule_when: $selection.rule_when,
     confidence: $a.confidence, probabilities: $a.probabilities
   }
-  + (if $fb.to then {fallback: "\($choice) (\(when_of($choice))) probability \($fb.p) clears its floor \($fb.to_floor); \($picked) probability \($a.probabilities[$picked]) is below its floor \($picked_floor)"} else {} end)
+  + (if $fb.to then {fallback: "\($choice) (\($selection.choice_when)) probability \($fb.p) clears its floor \($fb.to_floor); \($picked) probability \($a.probabilities[$picked]) is below its floor \($picked_floor)"} else {} end)
   as $ev |
   if $sel.invalid then $ev + {status: "error", reason: $sel.invalid}
   elif $fb.below and $fb.global then
@@ -716,8 +722,8 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         (if ($preferred | length) > 0 then " in preferred provider \($cfg.preferred_provider); uncertainty does not authorize fallback" else "" end)),
       note: $sel.note, candidates: $cands}
     else
-      (if $sq then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
-      (if $sq then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
+      (if $ordered then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
+      (if $ordered then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
       if $ties > 1 then $ev + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
       else $ev + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
         + (if ($unranked | length) > 0 then
@@ -745,7 +751,7 @@ TEXT=$(jq -r '
       + (if .provider then "  provider=\(.provider | flat)" else "" end)
       + (if .scope then "  scope=\(.scope | flat)  remaining=\(show(.pct))%  spendPriority=\(show(.spendPriority))  runway=\(show(.runway))" else "" end)
       + (if (.bounds // [] | length) > 1 then "  bounds=" + ([.bounds[] | "\(.scope | flat):\(show(.pct))%/\((.runway // .status) | flat)"] | join(",")) else "" end)
-      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .sq then "eligible (quota ranking off: home declares a single shared quota)" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
+      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .order_reason then "eligible (quota ranking off: \(.order_reason | flat))" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
   (if .chosen then "  profile: --harness \(.chosen.profile.harness | shell_arg)"
       + (if .chosen.profile.model then " --model \(.chosen.profile.model | shell_arg)" else "" end)
       + (if .chosen.profile.effort then " --effort \(.chosen.profile.effort | shell_arg)" else "" end) else empty end)' <<<"$RESULT") || emit_error "output rendering failed"

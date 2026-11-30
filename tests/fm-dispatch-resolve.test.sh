@@ -447,6 +447,77 @@ assert_not_contains "$body" 'spendPriority' "quota never leaves the machine"
 assert_not_contains "$body" 'cursor-grok' "use profiles never leave the machine"
 pass "clear: one rule Choice request, key on the fd header only, spendPriority argmax over every candidate"
 
+# --- rule-local declared order: only the selected rule opts out -------------
+jq '.rules[3].declared_order = true' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "declared-order clear exits 0"
+assert_contains "$out" '  status: clear' "declared-order clear status"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "rule-local order beats the quota argmax"
+assert_absent "$LOG/quota-axi.calls" "declared-order rule never reads quota-axi"
+[ "$(printf '%s\n' "$out" | grep -c 'quota ranking off: rule declares profile order')" -eq 3 ] ||
+  fail "declared-order rule accounts for every candidate with its own opt-out reason"
+pass "rule-local declared order selects the first profile without quota"
+assert_not_contains "$out" 'spendPriority=' "declared order emits no quota evidence"
+assert_not_contains "$(cat "$LOG/body")" 'declared_order' "the model never sees the selection policy"
+
+# Opt-out scope is the finally selected rule, never a sibling or the default.
+for policy in '.rules[3].declared_order = false' '.rules[0].declared_order = true'; do
+  jq "$policy" "$BASE_RULES" > "$RULES"
+  reset_log
+  TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "false and sibling declarations retain quota ranking"
+  assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "unaffected rule reads quota once"
+  assert_not_contains "$out" 'quota ranking off' "unaffected rule has no opt-out reason"
+done
+jq '.rules[3].declared_order = true' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" default 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" 'spendPriority=' "default does not inherit a rule-local declaration"
+assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "default still reads quota once"
+
+jq '.rules[3].declared_order = true | .rules[3].approval = "captain"' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" '  status: escalate' "declared order cannot bypass captain approval"
+assert_not_contains "$out" '  profile:' "approval still suppresses the launch profile"
+assert_absent "$LOG/quota-axi.calls" "approval does not cause a quota lookup for declared order"
+
+# Reuse shared-quota semantics: quota floors are skipped, family preference is not.
+jq '.rules[3].declared_order = true | .preferred_provider = "codex" | .rules[3].use = [
+  {harness:"claude",model:"sonnet",effort:"high"},
+  {harness:"pi",model:"openai-codex/gpt-5.6-sol",provider:"codex",floor:{scope:"all_models",min_percent:100}},
+  {harness:"codex",model:"gpt-5.6-sol"}] | .rules[3].floor = {provider:"codex",scope:"all_models",min_percent:100}' "$BASE_RULES" > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY FAKE_QUOTA_FAIL=1 run code out err "$BRIEF"
+assert_contains "$out" '  status: clear' "rule-local order bypasses quota floors and availability just like shared quota"
+assert_contains "$out" "  profile: --harness 'pi' --model 'openai-codex/gpt-5.6-sol'" "family preference narrows the pool before declared order"
+assert_absent "$LOG/quota-axi.calls" "floors cannot trigger a quota read for declared order"
+[ "$(printf '%s\n' "$out" | grep -c '^  candidate: ')" -eq 3 ] || fail "declared order must list every candidate"
+
+for value in null '"true"' 1 '[]' '{}'; do
+  jq --argjson v "$value" '.rules[3].declared_order = $v' "$BASE_RULES" > "$RULES"
+  reset_log
+  TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  expect_code 2 "$code" "non-boolean declared_order is invalid: $value"
+  assert_contains "$err" 'rule declared_order must be true or false when present' "invalid declared_order is actionable"
+  assert_absent "$LOG/argv" "invalid policy is rejected before a model request"
+  assert_absent "$LOG/quota-axi.calls" "invalid policy is rejected before quota lookup"
+done
+# Declared order changes no existing verified-harness or effort requirements.
+for invalid in '.rules[3].use[0].harness = "spaceship"' '.rules[3].use[0].effort = "ultra"'; do
+  jq ".rules[3].declared_order = true | $invalid" "$BASE_RULES" > "$RULES"
+  reset_log
+  TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  expect_code 2 "$code" "declared order retains profile validation"
+  assert_absent "$LOG/argv" "invalid declared-order profile never reaches the model"
+done
+cp "$BASE_RULES" "$RULES"
+pass "rule-local ordering preserves sibling/default ranking, preference, approval, and schema requirements"
+
 # --- OpenRouter uses the same Choice validation and resolution path ---------
 OR_KEY='test-openrouter-key-never-in-child-env-or-argv'
 OR_RESPONSE="$TMP_ROOT/openrouter-response.json"
@@ -1256,6 +1327,33 @@ assert_contains "$out" '  status: ambiguous' "without declared floors a low pick
 assert_contains "$out" '  reason: confidence 0.55 below floor 0.6' "without declared floors the global floor reason is unchanged"
 assert_not_contains "$out" '  fallback:' "without declared floors no runner-up is taken"
 pass "per-rule confidence floors fall to the most probable runner-up that clears its own floor"
+
+# Policy follows the rule selected AFTER confidence fallback in both directions.
+jq '.rules[3].declared_order = true' "$FLOOR_RULES" > "$RULES"
+reset_log
+write_floor_response "$RESPONSE" rule_2 0.76 0.02 0.76 0.02 0.18 0.02
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" '  fallback: rule_4' "confidence fallback selects the declared-order rule"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "fallback rule uses its own declared order"
+assert_absent "$LOG/quota-axi.calls" "fallback into declared order skips quota"
+
+jq '.rules[1].declared_order = true' "$FLOOR_RULES" > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" '  fallback: rule_4' "confidence fallback leaves the declared-order rule"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "fallback rule does not inherit the rejected rule policy"
+assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "fallback out of declared order reads quota once"
+
+# Home-wide opt-out still wins over a false per-rule flag.
+jq '.shared_quota = true | .rules[3].declared_order = false' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "false cannot cancel the home-wide opt-out"
+assert_contains "$out" 'quota ranking off: home declares a single shared quota' "home-wide reason remains accurate"
+assert_absent "$LOG/quota-axi.calls" "home-wide declaration still skips quota"
+cp "$BASE_RULES" "$RULES"
+pass "ordering follows confidence fallback and preserves home-wide opt-out precedence"
 
 # --- the model sees only the task-specific brief sections ----------------------
 SCAFFOLD_BRIEF="$TMP_ROOT/scaffold-brief.md"
