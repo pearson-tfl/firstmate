@@ -3,6 +3,10 @@
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# Reuse the bounded hand-back wait and its timeout diagnostic dump.
+# shellcheck source=tests/supervision-host-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
+export -f wait_until_deadline dump_host_handback_diagnostics hook_exited
 TMP_ROOT=$(fm_test_tmproot fm-claude-away-hook)
 
 fixture() {
@@ -17,6 +21,7 @@ fixture() {
   cat > "$home/bin/fm-supervise-daemon.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >> "$FM_HOME/state/daemon-started"
+printf '%s\n' "$$" > "$FM_HOME/state/.supervise-daemon.pid"
 printf '%s\n' "${FM_AFK_STATE_PREPARED:-}:${FM_DAEMON_PRIMARY_HARNESS:-}:${FM_SUPERVISOR_BACKEND:-}:${FM_SUPERVISOR_TARGET:-}" > "$FM_HOME/state/daemon-env"
 trap 'touch "$FM_HOME/state/daemon-stopped"; exit 0' TERM INT
 while :; do sleep 0.05; done
@@ -25,14 +30,16 @@ SH
 }
 
 run_hook() {
-  local home=$1 mode=$2
+  local home=$1 mode=$2 rc=0
   FM_HOME="$home" FM_LOCK_HOLDER=claude ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=fixture \
     bash -c '
       printf "%s\n" "$$" > "$FM_HOME/state/helm-pid"
       if [ "$1" = foreign ]; then printf "holder:other\n" > "$FM_HOME/state/.lock"; fi
       if [ "$1" = unrelated ]; then printf "1\n" > "$FM_HOME/state/helm-pid"; fi
       printf "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
-    ' _ "$mode"
+    ' _ "$mode" || rc=$?
+  printf '%s\n' "$rc" > "$home/hook.rc"
+  return "$rc"
 }
 
 test_delivery() {
@@ -91,6 +98,7 @@ test_daemon_lifecycle() {
   FM_HOME="$home" bash "$ROOT/bin/fm-operational-input.sh" encode away-supervisor \
     <<< 'check: captain inbox pending lifecycle-proof' \
     > "$home/state/extensions/claude-primary-watch/deliveries/001.msg"
+  wait_until_deadline 60 hook_exited "$home" || fail 'hook hand-back timed out'
   wait "$runner" || rc=$?
   [ "$rc" = 2 ] || fail "owned daemon delivery returned $rc"
   [ -e "$home/state/daemon-stopped" ] || fail 'feedback left its daemon running'
@@ -113,11 +121,13 @@ test_return_cleanup() {
   # the flag until the shutdown flush ends. Exercise that deliberate race.
   touch "$home/state/.afk-return-catchup"
   kill "$child"
+  wait_until_deadline 60 hook_exited "$home" || fail 'return hand-back timed out'
   wait "$runner" || rc=$?
   [ "$rc" = 0 ] || fail "return hook emitted a spurious continuation: $rc"
   [ -e "$home/state/.afk" ] || fail 'hook, rather than return owner, removed the posture flag'
   [ -e "$home/state/daemon-stopped" ] || fail 'return did not terminate the owned daemon'
   ! kill -0 "$child" 2>/dev/null || fail 'return orphaned its daemon'
+  [ ! -e "$home/state/.supervise-daemon.pid" ] || fail 'return left its reaped daemon pid record'
   pass 'return stops and reaps the hook-owned daemon without feedback'
 }
 
@@ -127,7 +137,7 @@ test_single_flight() {
   FM_HOME="$home" FM_LOCK_HOLDER=claude ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=fixture \
     bash -c '
       printf "%s\\n" "$$" > "$FM_HOME/state/helm-pid"
-      "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/first-output" 2>&1 &
+      ( "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/first-output" 2>&1; printf "%s\\n" "$?" > "$FM_HOME/hook.rc" ) &
       first=$!
       attempt=0
       while [ ! -s "$FM_HOME/state/daemon-started" ] && [ "$attempt" -lt 200 ]; do
@@ -136,13 +146,55 @@ test_single_flight() {
       "$FM_HOME/bin/fm-claude-stop-autoarm.sh" <<< "{}" > "$FM_HOME/second-output" 2>&1
       second_rc=$?
       rm "$FM_HOME/state/.afk"
-      wait "$first"; first_rc=$?
+      wait_until_deadline 60 hook_exited "$FM_HOME" || exit 1
+      wait "$first"; first_rc=$(head -n 1 "$FM_HOME/hook.rc")
       [ "$second_rc" = 0 ] && [ "$first_rc" = 0 ]
     ' || rc=$?
   [ "$rc" = 0 ] || fail "overlapping hook returned $rc"
   [ "$(wc -l < "$home/state/daemon-started" | tr -d ' ')" = 1 ] || fail 'overlapping hooks started multiple daemons'
   [ ! -s "$home/second-output" ] || fail 'duplicate hook emitted feedback'
   pass 'overlapping Stop hooks start exactly one owned daemon'
+}
+
+test_return_serializes_publication() {
+  local home="$TMP_ROOT/publication-race" runner stopper
+  fixture "$home"
+  FM_HOME="$home" bash "$home/bin/fm-afk-contract.sh" enter --words 'publication race' > "$home/entry"
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+for last; do :; done
+if [ "$last" = "$FM_HOME/state/.afk" ]; then
+  touch "$FM_HOME/publication-paused"
+  count=0
+  while [ ! -e "$FM_HOME/release-publication" ] && [ "$count" -lt 600 ]; do
+    sleep 0.1; count=$((count + 1))
+  done
+  [ -e "$FM_HOME/release-publication" ] || exit 99
+fi
+exec /bin/mv "$@"
+SH
+  chmod +x "$home/fakebin/mv"
+  PATH="$home/fakebin:$PATH" run_hook "$home" owner > "$home/output" 2>&1 &
+  runner=$!
+  wait_until_deadline 60 test -e "$home/publication-paused" || fail 'publication never paused'
+  touch "$home/state/.afk-return-catchup"
+  (
+    FM_HOME="$home" bash "$home/bin/fm-afk-launch.sh" stop > "$home/stop.out" 2>&1
+    printf '%s\n' "$?" > "$home/stop.rc"
+  ) &
+  stopper=$!
+  # Give an unlocked return a chance to complete before allowing publication.
+  sleep 0.5
+  touch "$home/release-publication"
+  wait_until_deadline 60 hook_exited "$home" || fail 'publication hand-back timed out'
+  wait_until_deadline 60 test -s "$home/stop.rc" || fail 'serialized return timed out'
+  wait "$runner" || fail 'hook rejected an intentional return'
+  wait "$stopper" || fail 'return runner failed'
+  [ "$(cat "$home/stop.rc")" = 0 ] || fail 'return failed'
+  [ ! -e "$home/state/.afk" ] || fail 'late hook publication resurrected away mode'
+  [ ! -e "$home/state/.afk-contract" ] || fail 'return did not archive the contract'
+  pass 'return and hook flag publication share one lifecycle lock'
 }
 
 test_external_code_root_startup() {
@@ -165,3 +217,4 @@ test_daemon_lifecycle quiet
 test_return_cleanup
 test_external_code_root_startup
 test_single_flight
+test_return_serializes_publication

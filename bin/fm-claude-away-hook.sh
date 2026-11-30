@@ -34,9 +34,23 @@ LOCK="$STATE/.claude-away-hook.lock"
 fm_lock_try_acquire "$LOCK" || exit 0
 DAEMON_PID=
 cleanup() {
+  local attempt=0
   if [ -n "$DAEMON_PID" ]; then
-    kill "$DAEMON_PID" 2>/dev/null || true
+    # Return owns the daemon's shutdown flush. Do not send a second TERM into
+    # its cleanup trap while the lifecycle owner is already stopping it.
+    while [ -e "$STATE/.afk-return-catchup" ] && kill -0 "$DAEMON_PID" 2>/dev/null \
+      && [ "$attempt" -lt 100 ]; do
+      sleep 0.1
+      attempt=$((attempt + 1))
+    done
+    if kill -0 "$DAEMON_PID" 2>/dev/null; then kill "$DAEMON_PID" 2>/dev/null || true; fi
     wait "$DAEMON_PID" 2>/dev/null || true
+    # A host cancellation can bypass the child's trap. Remove only this
+    # reaped child's stale pid record, never a successor daemon's record.
+    if [ "$(head -n 1 "$STATE/.supervise-daemon.pid" 2>/dev/null)" = "$DAEMON_PID" ] \
+      && ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+      rm -f "$STATE/.supervise-daemon.pid"
+    fi
   fi
   if fm_claude_away_hook_alive "$STATE" "$$"; then
     rm -f "$STATE/.claude-away-hook-loaded"
@@ -83,10 +97,21 @@ while fm_claude_pane_free_primary "$FM_HOME" "$STATE"; do
     # Refresh the flag from the record without clearing an interrupted daemon's
     # undelivered buffer. Isolate fm-afk-start's source-time shell options.
     (
-      # shellcheck source=bin/fm-afk-start.sh
-      . "$DIR/fm-afk-start.sh"
-      fm_afk_flag_write "$STATE" "$(fm_afk_contract_mode "$STATE" 2>/dev/null || true)"
-    ) || { printf 'Claude away supervision could not prepare its posture flag.\n' >&2; exit 2; }
+      # The launcher owns the same lock during return. Recheck posture inside
+      # that lock so a completed return cannot be undone by a late refresh.
+      # shellcheck source=bin/fm-afk-launch.sh
+      . "$DIR/fm-afk-launch.sh"
+      fm_afk_launch_lock_acquire || exit 1
+      trap fm_afk_launch_lock_release EXIT
+      [ ! -e "$STATE/.afk-return-catchup" ] || exit 3
+      [ -e "$STATE/.afk" ] || fm_afk_contract_present "$STATE" || exit 3
+      fm_afk_launch_flag_write
+    )
+    PREPARED=$?
+    [ "$PREPARED" -ne 3 ] || exit 0
+    [ "$PREPARED" -eq 0 ] || { printf 'Claude away supervision could not prepare its posture flag.\n' >&2; exit 2; }
+    [ ! -e "$STATE/.afk-return-catchup" ] || exit 0
+    [ -e "$STATE/.afk" ] || fm_afk_contract_present "$STATE" || exit 0
     FM_AFK_STATE_PREPARED=1 FM_DAEMON_PRIMARY_HARNESS=claude \
       FM_SUPERVISOR_BACKEND=claude FM_SUPERVISOR_TARGET=$$ \
       "$DIR/fm-afk-start.sh" >> "$STATE/.claude-away-daemon.log" 2>&1 &

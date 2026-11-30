@@ -2536,8 +2536,26 @@ bash tests/fm-daemon.test.sh
 bash tests/fm-sessionstart-nudge.test.sh
 ```
 
-The real-bot proof requires an explicitly authorized scratch bot and its pinned home; these portable commands do not submit model prompts or claim to repeat the live proof.
-No live home, account setting, or Oh My Pi delivery path was changed by that proof.
+Refresh the real ownership and hand-back path with an already authorized, attended scratch bot, its installed hooks, and the home/chat/sender/evidence variables required by the guard's header:
+
+```sh
+FM_CLAUDE_AWAY_LIVE_E2E=1 bash tests/fm-claude-away-live-e2e.test.sh
+```
+
+Observed output on Claude Code 2.1.332:
+
+```text
+ok - real Claude bot entered away with its owned async hook
+ok - real Claude bot automatically replied and acknowledged without a chat doorbell
+ok - real Claude bot resumed its owned daemon after hand-back
+ok - real Claude bot returned with no away record or owned daemon
+```
+
+The guard refuses a home without `.fm-lab-home`, a foreign bot pin, a non-Claude chat, and an existing away record.
+It does not provision a bot, install hooks, restart Orca, or change account settings.
+The portable commands above do not submit model prompts or claim to repeat this live proof.
+For the startup-record check, `bash bin/fm-sessionstart-run.sh --source startup` on the resumed scratch bot printed `Away mode: active` and the AFK section retained the existing entry rather than creating or archiving one.
+No live home, account setting, or Oh My Pi delivery path was changed by these proofs.
 
 ### Orca Claude account pin
 
