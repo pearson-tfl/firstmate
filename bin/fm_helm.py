@@ -236,9 +236,11 @@ class Home:
                 raise Refused('not the admitted current native conversation')
         return owner
 
-    def hook_owned(self):
+    def hook_owned(self, generation=None):
         payload = json.loads(sys.stdin.read(8 * 1024 * 1024))
         owner = self.owned()
+        if generation is not None and generation != owner['generation']:
+            raise Refused('native guard belongs to a retired admission generation')
         if (payload.get('hook_event_name') not in ('UserPromptSubmit', 'PreToolUse', 'PreSkillShellCommand')
                 or payload.get('session_id') != owner.get('session')):
             raise Refused('native prompt/tool belongs to a different conversation')
@@ -364,21 +366,39 @@ class Home:
         if settings.get('disableAllHooks'):
             raise Refused('managed coordinator cannot disable its native admission hooks')
         hooks = settings.setdefault('hooks', {})
-        starts = hooks.setdefault('SessionStart', [])
-        hook = shlex.join(['bash', str(ROOT / 'fm-helm-transfer.sh'), 'hook-adopt'])
-        if not any(item.get('command') == hook for entry in starts for item in entry.get('hooks', [])):
-            starts.append({'hooks': [{'type': 'command', 'command': hook, 'timeout': 120}]})
-        guard = shlex.join(['bash', str(ROOT / 'fm-helm-transfer.sh'), 'hook-owned']) + ' || exit 2'
+        entry_command = ['bash', str(ROOT / 'fm-helm-transfer.sh')]
+
+        def install(event, action, **policy):
+            # Caller matchers/background flags cannot weaken owned hooks. Keep
+            # unrelated hooks, but regenerate our entries without their wrapper.
+            entries = []
+            for entry in hooks.get(event, []):
+                retained = []
+                for item in entry.get('hooks', []):
+                    try:
+                        words = shlex.split(item.get('command', ''))
+                    except ValueError:
+                        words = []
+                    if words[:3] != entry_command + [action]:
+                        retained.append(item)
+                if retained or not entry.get('hooks'):
+                    entries.append(dict(entry, hooks=retained))
+            # Distinct generations have distinct handlers, avoiding vendor
+            # cross-settings deduplication against an earlier weak handler.
+            command = shlex.join(entry_command + [action, '--generation', generation])
+            if action == 'hook-owned':
+                command += ' || exit 2'
+            entries.append({'hooks': [dict(type='command', command=command, **policy)]})
+            hooks[event] = entries
+
+        install('SessionStart', 'hook-adopt', timeout=120)
         for event in ('UserPromptSubmit', 'PreToolUse', 'PreSkillShellCommand'):
-            entries = hooks.setdefault(event, [])
-            if not any(item.get('command') == guard for entry in entries for item in entry.get('hooks', [])):
-                entries.append({'hooks': [{'type': 'command', 'command': guard,
-                                          'timeout': 15, 'onFailure': 'block'}]})
+            install(event, 'hook-owned', timeout=15, onFailure='block')
         path = self.private / ('hooks-' + generation + '.json')
         put(path, settings)
         return command + ['--settings', str(path)]
 
-    def hook_adopt(self):
+    def hook_adopt(self, generation=None):
         # The vendor's command-hook interface emits JSON stdin. Do not invent
         # CLAUDE_PID/CLAUDE_CODE_SESSION_ID to simulate an undocumented channel.
         payload = json.loads(sys.stdin.read(8 * 1024 * 1024))
@@ -390,6 +410,8 @@ class Home:
             raise Refused('native event session identity absent')
         with self.fence(blocking=True):
             owner = self.owned(adopting=True)
+            if generation is not None and generation != owner['generation']:
+                raise Refused('native startup belongs to a retired admission generation')
             if not owner.get('native'):
                 raise Refused('native event has no admitted Claude executable')
             # Durable intent precedes the sole sidecar writer. Reverse can
@@ -437,6 +459,7 @@ def main():
     parser.add_argument('--home')
     parser.add_argument('--transport', choices=('tmux', 'bot'))
     parser.add_argument('--operation', default='acquire')
+    parser.add_argument('--generation')
     parser.add_argument('--socket')
     parser.add_argument('--pane')
     parser.add_argument('--bot', default='firstmate')
@@ -457,9 +480,9 @@ def main():
         elif args.action == 'owned':
             home.owned()
         elif args.action == 'hook-adopt':
-            home.hook_adopt()
+            home.hook_adopt(args.generation)
         elif args.action == 'hook-owned':
-            home.hook_owned()
+            home.hook_owned(args.generation)
         elif args.action == 'lock-check':
             planned = home.lock_check(args.operation)
             if planned:

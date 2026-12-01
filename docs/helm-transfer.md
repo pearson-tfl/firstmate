@@ -73,6 +73,8 @@ A retired binding, missing fork entry, malformed namespace or incompatible runti
 The bridge does not change how an unrelated unmanaged Claude seat starts.
 
 Native exec merges generation-specific admission hooks into existing CLI settings, preserving other settings and launch arguments.
+Managed hook entries are regenerated unconditionally, preserving unrelated caller hooks but replacing owned entries with synchronous, unfiltered policy.
+Their commands bind the admission generation, so an earlier settings source's identical handler cannot deduplicate away the new guard.
 Managed launch refuses explicit `disableAllHooks` and requires Claude Code 2.x at least 2.1.333; rerun the native guard on runtime/SDK upgrades.
 SessionStart exit 2 alone is nonblocking: separate `UserPromptSubmit`, `PreToolUse` and `PreSkillShellCommand` guards use `onFailure: block`.
 The vendor [hook contract](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) owns those semantics; supported deployment must permit these command hooks.

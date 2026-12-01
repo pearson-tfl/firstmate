@@ -3,10 +3,11 @@
 # documented command-hook JSON, not a vendor behavior proof or permission seed.
 set -eu
 session=
+settings=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --session-id|--resume) session=$2; shift 2 ;;
-    --settings) shift 2 ;;
+    --settings) settings=$2; shift 2 ;;
     *) exit 30 ;;
   esac
 done
@@ -15,6 +16,27 @@ unset CLAUDE_PID CLAUDE_CODE_SESSION_ID
 emit_start() {
   printf '{"hook_event_name":"SessionStart","session_id":"%s","source":"resume"}\n' "$session" |
     bash "$HELM_FIXTURE_CODE/bin/fm-sessionstart-run.sh"
+  if [ -n "$settings" ]; then
+    # The serializer supplies an epoch, not a grant. Run its guard inside the
+    # actual admitted fixture ancestry after the public SessionStart seam.
+    generation=$(python3 - "$settings" <<'PY'
+import json, shlex, sys
+hooks = json.load(open(sys.argv[1]))['hooks']['PreToolUse']
+command = hooks[-1]['hooks'][0]['command']
+words = shlex.split(command)
+print(words[words.index('--generation') + 1])
+PY
+)
+    payload=$(printf '{"hook_event_name":"PreToolUse","session_id":"%s"}' "$session")
+    printf '%s\n' "$payload" | bash "$HELM_FIXTURE_CODE/bin/fm-helm-transfer.sh" \
+      hook-owned --generation "$generation"
+    if printf '%s\n' "$payload" | bash "$HELM_FIXTURE_CODE/bin/fm-helm-transfer.sh" \
+      hook-owned --generation retired-fixture-epoch > "$FM_HOME/retired-guard.out" 2>&1; then
+      exit 32
+    fi
+    grep -q 'retired admission generation' "$FM_HOME/retired-guard.out" || exit 33
+    printf '%s|%s|%s\n' "$session" "$generation" "$$" > "$FM_HOME/fixture-hooks-ready"
+  fi
 }
 emit_start
 while :; do

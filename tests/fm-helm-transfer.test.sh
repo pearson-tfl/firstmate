@@ -37,6 +37,8 @@ printf '%s\n' "$visibility" | python3 -c 'import json,os,sys; p=json.load(sys.st
 pass 'initial effective-owner visibility is explicit and does not grant admission'
 python3 "$ROOT/tests/helm-process-observation.py" "$ROOT/bin" \
   || fail 'bounded kernel observation regression failed'
+python3 "$ROOT/tests/helm-native-settings.py" "$ROOT/bin" \
+  || fail 'native admission-hook policy regression failed'
 # The fixture crosses exactly the same executable/receipt seam as Claude,
 # without manufacturing a CLAUDE_PID or trusting a fake vendor session id.
 # shellcheck disable=SC2016 # Variables belong to the admitted child, not this caller.

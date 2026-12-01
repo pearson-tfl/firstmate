@@ -81,7 +81,14 @@ class InterruptedTransfer(unittest.TestCase):
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
                     original = status()
-                    if original.get('session') == 'portable-original-crash':
+                    ready = home / 'fixture-hooks-ready'
+                    expected = (f"portable-original-crash|{original.get('generation')}|"
+                                f"{original.get('kernel', {}).get('pid')}")
+                    # The fixture's public adoption is followed by guard tests.
+                    # Wait for that actual producer to finish, not merely SID
+                    # publication while its short-lived fork is still starting.
+                    if (original.get('session') == 'portable-original-crash'
+                            and ready.exists() and ready.read_text().strip() == expected):
                         break
                     time.sleep(.1)
                 else:
