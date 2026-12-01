@@ -15,6 +15,8 @@
 #   relaunch of such a task restarts its proof window and leaves a fresh record.
 #   Worker placement on Mac/Dell homes: docs/configuration.md "Dell-first placement".
 #   --mac-reason '<category>: <why>' declares a Mac resource; --needs-tool <lane-tool> filters hosts.
+#   needs_tools= holds the space-separated declared tool names; a Mac relaunch
+#   rechecks placement with those requirements and the recorded Mac reason.
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (.agents/firstmate-supervisor.md section 7); data/projects.md holds the captain's
@@ -4772,10 +4774,12 @@ if [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
   { [ "$SPAWN_LOCAL_HOST" = Darwin ] || { [ "$RELAUNCH" -eq 0 ] && [ "$SPAWN_LOCAL_HOST" = dell-v100 ]; }; }; then
   if [ "$RELAUNCH" -eq 1 ]; then
     MAC_REASON=$(fm_meta_get "$RELAUNCH_META" mac_reason)
+    read -r -a NEEDS_TOOL_ARGS <<< "$(fm_meta_get "$RELAUNCH_META" needs_tools)"
   fi
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
     --log "$STATE/mac-placement.log")
   [ "$SPAWN_LOCAL_HOST" = Darwin ] || placement_args+=(--dell)
+  [ "$RELAUNCH" -eq 0 ] || placement_args+=(--recorded-reason)
   for needs_tool in ${NEEDS_TOOL_ARGS[@]+"${NEEDS_TOOL_ARGS[@]}"}; do
     placement_args+=(--needs-tool "$needs_tool")
   done
@@ -8007,6 +8011,10 @@ preserve_relaunch_meta() {
   [ -z "$RELAUNCH_REQUIRED_SKILLS" ] || echo "required_skills_window=$(fm_required_skills_window_mark "$STATE/$ID.status")"
   # Why a Mac home started this worker on the Mac (bin/fm-dell-first.py); kept on relaunch.
   [ -z "$SPAWN_MAC_REASON" ] || echo "mac_reason=$SPAWN_MAC_REASON"
+  # Keep the original declared tool requirements for replacement placement.
+  if [ "$RELAUNCH" -eq 0 ] && [ "${#NEEDS_TOOL_ARGS[@]}" -gt 0 ]; then
+    printf 'needs_tools=%s\n' "$(printf '%s' "${NEEDS_TOOL_ARGS[*]}" | tr '[:space:]' ' ')"
+  fi
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"

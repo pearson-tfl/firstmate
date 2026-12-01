@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Place fresh Mac/Dell ships and scouts via registered worker hosts.
+"""Place Mac/Dell ships and scouts via registered worker hosts.
 --dell permits local fallback below load 12, checked again with --check-dell-load.
 The Mac requires an explicit reason identifying a Mac-only resource.
 --mac-reason takes '<category>: <specific Mac-only need>':
 account (Mac-only credential), mac-config (live Mac configuration), macos-tools
 (macOS-only tool or attached device), route (Mac launchd job), or john
 (explicitly requested Mac session); the need must still name the resource.
+--recorded-reason rechecks automatic placement outcomes instead of treating
+those prior results as explicit declarations; other recorded text must meet
+the current --mac-reason syntax.
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the validated one-line mac_reason and exits 0
 to start on the Mac (empty stdout on Dell); exits 1 with the refusal on stderr.
@@ -302,7 +305,13 @@ def check_dell_load():
 
 def place(args):
     """Use shared remote placement; only the Dell permits a local fallback."""
-    reason = "" if args.dell else mac_reason(args.mac_reason)
+    reason = one_line(args.mac_reason)
+    if args.recorded_reason and (reason == "no remote partner registered" or re.match(
+            r"^(?:tool missing on [^:]+:|[^:]+ has no room:|[^:]+ not readable:|"
+            r"worker placement not readable:)", reason)):
+        # Prior capacity/tool/probe results are evidence, not standing Mac permission.
+        reason = ""
+    reason = "" if args.dell else mac_reason(reason)
     if reason:
         return reason
     routes = host_routes(args.home, args.task)
@@ -361,6 +370,8 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("--mac-reason", default="", metavar="CATEGORY: NEED",
                         help="explicit Mac-only requirement; see categories above")
+    parser.add_argument("--recorded-reason", action="store_true",
+                        help="re-evaluate an automatic recorded placement outcome on relaunch")
     parser.add_argument("--needs-tool", action="append", default=[])
     parser.add_argument("--log", default="")
     args = parser.parse_args()
