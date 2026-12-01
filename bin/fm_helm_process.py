@@ -226,7 +226,9 @@ def inventory(owner_uid=None):
     rows = []
     for line in out.splitlines():
         values = line.split()
-        if len(values) != 3 or not all(v.isdigit() for v in values):
+        # macOS ps prints uid 4294967294 (nobody) as -2; it never matches owner_uid.
+        if len(values) != 3 or not all(v.isdigit() for v in values[:2]) \
+                or not values[2].removeprefix('-').isdigit():
             raise OSError('process inventory unreadable')
         pid, parent, uid = map(int, values)
         if uid == owner_uid:

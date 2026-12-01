@@ -69,6 +69,19 @@ class KernelObservation(unittest.TestCase):
                 rows = processes.inventory()
         self.assertIn(os.getpid(), [pid for pid, _ in rows])
 
+    def test_inventory_skips_a_negative_uid_row_from_macos_ps(self):
+        # macOS ps prints nobody (uid 4294967294) as -2, e.g. distnoted.
+        real = shutil.which('ps')
+        with tempfile.TemporaryDirectory() as shim:
+            Path(shim, 'ps').write_text(
+                '#!/bin/sh\n' + real + ' "$@" || exit\necho "  384     1    -2"\n')
+            os.chmod(Path(shim, 'ps'), 0o755)
+            with patch.dict(os.environ, {'PATH': shim + os.pathsep + os.environ['PATH']}):
+                rows = processes.inventory()
+        pids = [pid for pid, _ in rows]
+        self.assertIn(os.getpid(), pids)
+        self.assertNotIn(384, pids)
+
 class FakeDarwinLibc:
     """Negative kernel-read data only: an exiting flag can never grant anything."""
 
