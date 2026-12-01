@@ -1878,6 +1878,7 @@ A valid explicit reason bypasses remote placement and its preference file.
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
 Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
 A relaunch, including a harness switch, runs the same placement check against its recorded `mac_reason=` and preserves that field; legacy free text is not grandfathered.
+Automatic placement outcomes are re-evaluated against current hosts rather than treated as explicit Mac-only declarations.
 A placement refusal leaves the existing work and task record intact rather than moving them to another host.
 A spawn on a worker host and a secondmate launch are never placed.
 Mac-only lane preference is not yet built: once Suzy's MacBook is set up and in the worker pool, use it first when it has plenty of capacity, and John's Mac otherwise.

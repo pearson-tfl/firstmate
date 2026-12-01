@@ -494,6 +494,46 @@ for action in relaunch harness-switch; do
 done
 pass 'relaunch and harness switch gate an unplaced worker before launch or record mutation'
 
+for fallback in no-partner full-host tool-gap; do
+  make_case "relaunch-$fallback"
+  ARGS=()
+  if [ "$fallback" = no-partner ]; then
+    rm "$HOME_DIR/data/secondmates.md"
+    expected_reason='no remote partner registered'
+  elif [ "$fallback" = full-host ]; then
+    printf '%s\n' "$LOW" > "$READING"
+    expected_reason='Dell has no room: memory: low memory'
+  else
+    ARGS=(--needs-tool plaud)
+    expected_reason='tool missing on Dell: plaud'
+  fi
+  OUT=$(ship ${ARGS[@]+"${ARGS[@]}"})
+  STATUS=$?
+  launched_with "$expected_reason"
+  endpoint_shell
+  for action in relaunch harness-switch; do
+    ARGS=(--relaunch)
+    [ "$action" != harness-switch ] || ARGS+=(--harness pi)
+    OUT=$(spawn "$ID" "${ARGS[@]}")
+    STATUS=$?
+    launched_with "$expected_reason"
+  done
+  # A previous automatic outcome grants no standing permission when room returns.
+  printf '%s\n' '- dellmate - Dell partner. (host: dell; root: /r; home: /h; scope: all; projects: p; added 2026-11-27)' \
+    > "$HOME_DIR/data/secondmates.md"
+  printf '%s\n' "$ROOM" > "$READING"
+  printf '%s\n' 'dell arch: missing none; gaps none' > "$TOOLS_LINE"
+  cp "$HOME_DIR/state/$ID.meta" "$CASE_DIR/prior.meta"
+  : > "$LAUNCH_LOG"
+  OUT=$(spawn "$ID" --relaunch)
+  STATUS=$?
+  [ "$STATUS" -ne 0 ] || fail 'recorded fallback bypassed the current host capacity'
+  assert_contains "$OUT" 'the Dell has room' 'automatic reason is re-evaluated, not trusted'
+  [ ! -s "$LAUNCH_LOG" ] || fail 'refused fallback replacement received a launch'
+  cmp -s "$CASE_DIR/prior.meta" "$HOME_DIR/state/$ID.meta" || fail 'refused fallback changed its record'
+done
+pass 'replacement paths re-evaluate automatic outcomes rather than validating them as declarations'
+
 make_case relaunch
 OUT=$(ship --mac-reason 'macos-tools: Outlook automation through AppleScript')
 STATUS=$?
