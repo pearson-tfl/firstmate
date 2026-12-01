@@ -43,6 +43,8 @@ python3 "$ROOT/tests/helm-mutex-zombie.py" "$ROOT/bin" \
   || fail 'managed claim-mutex zombie-owner regression failed'
 python3 "$ROOT/tests/helm-freeze-tree.py" "$ROOT/bin" \
   || fail 'quiescent kernel-tree freeze regression failed'
+python3 "$ROOT/tests/helm-fence.py" "$ROOT/bin" \
+  || fail 'bounded common-fence serialization regression failed'
 python3 "$ROOT/tests/helm-tmux-session.py" "$ROOT/bin" \
   || fail 'real tmux kernel-session termination regression failed'
 # The fixture crosses exactly the same executable/receipt seam as Claude,

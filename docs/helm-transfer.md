@@ -31,6 +31,8 @@ The read-only `visibility` action reports the actual effective-UID and OS scope;
 Read-only observers select their resource with `--home` and must not inherit coordinator `FM_HOME`, holder or receipt.
 
 Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
+For a managed original, its recorded identity must match a live birth-bound actor inside that pane, its exact claim, home environment and adopted conversation.
+A descendant inheriting the same executable name is not a second coordinator; names alone never replace those identity checks.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, ends the bound pane session and requires a clear home census before conditional release through `fm-lock.sh`.
 Detached or escaped consumers outside that session block completion; the controller does not chase them.
 Unknown consumers or PID reuse refuse release; no generic `pkill` or global tmux shutdown occurs.
@@ -42,6 +44,9 @@ Bot-tree stops instead repeatedly discover descendants and verify kernel-stopped
 A failed bot freeze resumes only identities observed running beforehand, or names identities it cannot safely verify/resume.
 The original pane is retained for reverse.
 The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the newly created native Chat and grants that bootstrap generation.
+A published owner record is discovery, not completion of the producer's fenced transaction.
+Operator transitions wait up to five seconds for that common fence, then revalidate controller, generation, live kernel identity and exact claim before granting; persistent contention refuses without bypassing the fence.
+Cold launch admission remains nonblocking.
 SessionStart's documented JSON stdin supplies the native `session_id`/`hook_event_name`; the admitted kernel/ancestry and receipt bind that event to its producer.
 The sole `fm-lock.sh` writer publishes that journaled conversation, retaining the receipt, without manufacturing undocumented native identity environment variables.
 A bare acquire, copied same-holder receipt outside the admitted ancestry, and ordinary native acquire before SessionStart cannot take ownership.

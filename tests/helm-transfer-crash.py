@@ -21,6 +21,9 @@ class InterruptedTransfer(unittest.TestCase):
     def test_original_restored_if_killed_after_native_sid_publish_before_hook_ack(self):
         self.exercise('session')
 
+    def test_managed_identity_survives_a_descendant_inheriting_the_process_name(self):
+        self.exercise('inherited-argv')
+
     def test_foreign_home_in_original_session_refuses_before_signalling(self):
         self.exercise('foreign')
 
@@ -63,6 +66,8 @@ class InterruptedTransfer(unittest.TestCase):
                 env['HELM_FIXTURE_START_ESCAPE'] = '1'
             if fault == 'foreign':
                 env['HELM_FIXTURE_FOREIGN_HOME'] = str(saved)
+            if fault == 'inherited-argv':
+                env['HELM_FIXTURE_DUPLICATE_PROCESS'] = '1'
 
             def run(*args, check=True, environment=env):
                 return subprocess.run(args, env=environment, capture_output=True,
@@ -88,7 +93,7 @@ class InterruptedTransfer(unittest.TestCase):
             if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
-            if fault in ('session', 'unknown', 'escape', 'foreign'):
+            if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
             forwarding = None
             stray = None
@@ -105,13 +110,21 @@ class InterruptedTransfer(unittest.TestCase):
                     if (original.get('session') == 'portable-original-crash'
                             and ready.exists() and ready.read_text().strip() == expected
                             and (fault != 'escape' or (home / 'fixture-escape.json').exists())
-                            and (fault != 'foreign' or (home / 'fixture-foreign.json').exists())):
+                            and (fault != 'foreign' or (home / 'fixture-foreign.json').exists())
+                            and (fault != 'inherited-argv' or (home / 'fixture-duplicate-pid').exists())):
                         break
                     time.sleep(.1)
                 else:
                     captured = run('tmux', '-S', socket, 'capture-pane', '-p', '-t', pane, check=False)
                     self.fail('original fixture did not adopt: ' + repr(original) + '\n' + captured.stdout + captured.stderr)
                 output = root / 'forward.out'
+                if fault == 'inherited-argv':
+                    child_pid = int((home / 'fixture-duplicate-pid').read_text())
+                    child = processes.process(child_pid)
+                    actual_owner = processes.process(original['kernel']['pid'])
+                    self.assertEqual(child['argv'][0], actual_owner['argv'][0])
+                    self.assertTrue(processes.ancestor(actual_owner['pid'], child_pid))
+                    self.assertFalse(processes.same(child, actual_owner))
                 if fault in ('escape', 'foreign'):
                     artifact = 'fixture-escape.json' if fault == 'escape' else 'fixture-foreign.json'
                     escaped = json.loads((home / artifact).read_text())
@@ -130,6 +143,13 @@ class InterruptedTransfer(unittest.TestCase):
                         ['bash', entry, 'forward', '--socket', socket, '--pane', pane,
                          '--bot', 'firstmate', '--prompt-file', str(root / 'request.md')],
                         env=operator, stdout=log, stderr=subprocess.STDOUT)
+                if fault == 'inherited-argv':
+                    self.assertEqual(forwarding.wait(timeout=30), 0, output.read_text())
+                    self.assertEqual(status()['transport'], 'bot')
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr)
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
                 if fault == 'foreign':
                     self.assertNotEqual(forwarding.wait(timeout=30), 0)
                     self.assertIn('foreign home', output.read_text())

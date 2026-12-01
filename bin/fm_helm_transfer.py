@@ -20,6 +20,8 @@ import time
 from fm_helm import Refused, ROOT, put, read
 import fm_helm_process as processes
 
+OPERATOR_FENCE_WAIT_SECONDS = 5
+
 
 COORDINATORS = {
     'fm-watch.sh', 'fm-watch-arm.sh', 'fm-supervise-daemon.sh',
@@ -149,12 +151,24 @@ class Transfer:
         pane = self.pane(self.args.pane)
         if pane['dead']:
             raise Refused('original tmux coordinator is not live')
+        recorded = self.h.owner()
+        if recorded:
+            if recorded['transport'] != 'tmux' or not recorded.get('hook_adopted'):
+                raise Refused('original managed coordinator is not an adopted tmux seat')
+            self.h.claim(recorded)
         choices = []
         for identity in processes.tree(pane['pid']):
             item = processes.process(identity['pid'])
-            if item and 'claude' in Path(item['argv'][0]).name.lower():
+            if not item:
+                continue
+            # Descendants may inherit argv[0] before exec. Their name is not a
+            # second coordinator identity, nor can a record alone authorize one:
+            # require the recorded birth-bound actor inside this actual pane,
+            # its exact claim and the home/environment/session checks below.
+            if (processes.same(recorded['kernel'], item) if recorded else
+                    'claude' in Path(item['argv'][0]).name.lower()):
                 choices.append(item)
-        if len(choices) != 1:
+        if len(choices) != 1 or 'claude' not in Path(choices[0]['argv'][0]).name.lower():
             raise Refused('tmux pane must contain exactly one identifiable Claude coordinator')
         item = choices[0]
         env = item['env']
@@ -167,10 +181,12 @@ class Transfer:
         if not session or not session.strip() or '\n' in session.rstrip('\n'):
             raise Refused('original trusted conversation is absent/malformed')
         session = session.rstrip('\n')
+        if recorded and recorded.get('session') != session:
+            raise Refused('managed original trusted conversation changed')
         path = self.h.state / '.lock'
         info = path.lstat()
         raw_receipt = read(self.h.state / '.lock-receipt', optional=True)
-        owner = self.h.owner() or {
+        owner = recorded or {
             'schema': 'fm-helm-owner.v1', 'home': str(self.h.home),
             'transport': 'tmux', 'kernel': {k: item[k] for k in ('pid', 'ppid', 'uid', 'birth')},
             'generation': 'legacy-' + secrets.token_hex(16),
@@ -393,11 +409,17 @@ class Transfer:
         raise Refused('incoming bootstrap not observed; use one-command rollback, never relaunch blindly')
 
     def grant(self, owner, transport):
-        with self.h.fence():
+        # Discovery can observe the real owner's atomic publication before its
+        # producer finishes the fenced launch transaction. Serialize, then
+        # revalidate the actual generation, kernel and claim before granting.
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             current = self.h.owner()
-            if not current or current['generation'] != owner['generation']:
+            if (not current or current['generation'] != owner['generation']
+                    or not processes.same(current['kernel'], owner['kernel'])
+                    or not processes.same(current['kernel'], processes.kernel(current['kernel']['pid']))):
                 raise Refused('incoming bootstrap changed')
+            self.h.claim(current)
             current['permitted'] = True
             self.tx['phase'] = 'admitting-' + transport
             self.save()
@@ -426,7 +448,7 @@ class Transfer:
         original_pin = read(pin)
         prompt = read(Path(self.args.prompt_file))
         before = self.orca('bot', 'chats', '--bot', self.args.bot)['chats']
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             old = self.h.transaction()
             if old and old['phase'] != 'rolled-back':
                 raise Refused('transfer already exists; inspect or roll it back')
@@ -465,7 +487,7 @@ class Transfer:
         accepted = self.orca('orchestration', 'send', '--type', 'handoff', '--to', 'bot:' + self.tx['bot'],
                              '--chat', 'new', '--subject', self.tx['subject'],
                              '--body-file', str(self.h.private / 'request.md'))
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             self.tx['send_receipt'] = accepted
             self.save()
@@ -478,11 +500,11 @@ class Transfer:
         shown = self.orca('agent', 'show', matches[0]['id'])
         if shown.get('kind') != 'chat':
             raise Refused('native Chat required; terminal fallback refused')
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             self.bind_chat(matches[0]['id'])
         self.grant(owner, 'bot')
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             self.tx['phase'] = 'active-bot'
             self.save()
@@ -561,7 +583,7 @@ class Transfer:
         (self.h.private / 'run-pending.json').unlink()
 
     def rollback(self):
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.tx = self.h.transaction()
             if not self.tx:
                 raise Refused('no original conversation recorded; nothing to roll back')
@@ -618,7 +640,7 @@ class Transfer:
         admitted = self.grant(owner, 'tmux')
         if admitted.get('session') != self.tx['original']['session']:
             raise Refused('original trusted conversation was not restored')
-        with self.h.fence():
+        with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             self.tx['phase'] = 'rolled-back'
             self.save()

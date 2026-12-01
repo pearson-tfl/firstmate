@@ -12,6 +12,7 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -118,17 +119,24 @@ class Home:
         return owner
 
     @contextmanager
-    def fence(self, blocking=False):
+    def fence(self, blocking=False, timeout=None):
+        if timeout is not None and (blocking or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError('fence timeout must be positive/finite and not combined with blocking')
         self.state.mkdir(exist_ok=True)
         path = self.state / '.main-launch-guard'
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'r+') as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise Refused('unsafe common admission fence')
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                raise Refused('coordinator admission/transfer busy')
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if deadline is None or time.monotonic() >= deadline:
+                        raise Refused('coordinator admission/transfer busy')
+                    time.sleep(min(.02, max(0, deadline - time.monotonic())))
             yield
 
     def env(self, receipt=None):

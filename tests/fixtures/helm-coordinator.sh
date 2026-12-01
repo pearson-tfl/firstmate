@@ -39,6 +39,11 @@ PY
   fi
 }
 emit_start
+if [ "${HELM_FIXTURE_DUPLICATE_PROCESS:-}" = 1 ] && [ ! -f "$FM_HOME/fixture-duplicate-pid" ]; then
+  # A real shell descendant naturally inherits argv[0]; it is not a new seat.
+  (while :; do sleep 1; done) &
+  printf '%s\n' "$!" > "$FM_HOME/fixture-duplicate-pid"
+fi
 if [ "${HELM_FIXTURE_START_ESCAPE:-}" = 1 ] && [ ! -f "$FM_HOME/fixture-escape.json" ]; then
   python3 - "$FM_HOME/fixture-escape.json" "$HELM_FIXTURE_CODE/bin" <<'PY'
 import json, subprocess, sys
