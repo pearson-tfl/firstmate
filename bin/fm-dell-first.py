@@ -49,8 +49,10 @@ def mac_reason(text):
     file_reading = re.search(
         r"\bfile[- ]reading\b|\b(?:mac[- ]only|local) (?:files?|data)\b|"
         r"\bfiles? (?:in|on|at|under|from)\b|"
-        r"\b(?:read|reads|reading|inspect|consult|review|access|needs?)\b.*"
-        r"(?:\b(?:files?|data|documents?|docs)\b|~?/)", need, re.IGNORECASE)
+        r"\b(?:read|reads|reading|open|opens|opening|load|parse|scan|inspect|"
+        r"consult|review|access|needs?)\b.*"
+        r"(?:\b(?:files?|data|documents?|docs)\b|(?<!\w)(?:~/|/)[^\s/])",
+        need, re.IGNORECASE)
     if (category not in MAC_ONLY_CATEGORIES or not separator or not need.strip()
             or file_reading):
         raise ValueError("--mac-reason requires '<category>: <specific Mac-only need>', "

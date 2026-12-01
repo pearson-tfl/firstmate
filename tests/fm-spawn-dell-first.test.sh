@@ -373,7 +373,7 @@ refused 'sync the required files to a registered remote partner'
 logged 'refused:'
 pass 'a file-reading reason requires syncing inputs instead of Mac placement'
 
-for reason in 'macos-tools: read ~/Documents/x' 'account: access a local credential file' 'mac-config: inspect /Users/johnp/.claude/settings.json' 'route: Mac-only files' 'john: file-reading task'; do
+for reason in 'macos-tools: read ~/Documents/x' 'macos-tools: open ~/Documents/x' 'account: access a local credential file' 'mac-config: inspect /Users/johnp/.claude/settings.json' 'route: Mac-only files' 'john: file-reading task'; do
   make_case categorized-file-reason
   OUT=$(ship --mac-reason "$reason")
   STATUS=$?
@@ -396,6 +396,12 @@ launched_with 'macos-tools: Xcode iOS simulator'
 [ ! -e "$PROBE_LOG" ] || fail 'a valid Mac-only reason needs no remote read'
 logged 'mac: macos-tools: Xcode iOS simulator$'
 pass 'a categorized Mac-only reason lands in meta as one line and is logged'
+
+make_case tool-with-slash
+OUT=$(ship --mac-reason 'macos-tools: need Xcode/iOS simulator')
+STATUS=$?
+launched_with 'macos-tools: need Xcode/iOS simulator'
+pass 'a slash in a Mac-only tool name is not mistaken for an input file path'
 
 for category in account mac-config route john; do
   make_case "reason-$category"
