@@ -38,6 +38,8 @@
 #   (o) fm-pr-check rerun after HEAD moved                      -> no stale pr_head
 #   (p) fm-pr-check when local HEAD lags                        -> record remote PR head
 #   (q) no-mistakes + NO pr= recorded, PR discovered by branch  -> ALLOW  (yolo/no-CI merge)
+#   (r) direct-main + HEAD pushed onto origin's default branch   -> ALLOW  (landed by push)
+#   (s) direct-main + unpushed, content not in default          -> REFUSE (safety)
 #   (q2) no-mistakes + squash-merged, local followed pipeline rebase -> ALLOW
 #   (q3) no-mistakes + squash-merged, same file, different content   -> REFUSE
 #   (q4) no-mistakes + squash-merged rebased local plus extra commit -> REFUSE
@@ -926,6 +928,46 @@ test_no_mistakes_origin_remote_allows() {
   grep -F 'blockers are gone and date is due' "$case_dir/stdout" >/dev/null \
     || fail "nm-origin: teardown manual prompt did not preserve date-gate check"
   pass "no-mistakes worktree with HEAD on origin is torn down (no regression)"
+}
+
+# A direct-main worker lands by pushing onto origin's default branch, so a
+# commit reachable from that remote-tracking branch is landed with no PR, and
+# teardown still closes the backlog item itself.
+test_direct_main_pushed_to_origin_default_allows() {
+  local case_dir rc
+  case_dir=$(make_case dm-landed)
+  write_meta "$case_dir" direct-main ship
+  seed_backlog_in_flight "$case_dir"
+  wt_commit_file "$case_dir" feature.txt hello "landed work"
+  git -C "$case_dir/wt" push -q origin HEAD:main
+  git -C "$case_dir/project" fetch -q origin
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "dm-landed: teardown should succeed when HEAD is on origin's default branch"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "dm-landed: teardown printed a REFUSED line"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] \
+    || fail "dm-landed: teardown left the backlog item open: $(backlog_row_state "$case_dir")"
+  pass "direct-main worktree whose HEAD was pushed onto origin's default branch is torn down as landed"
+}
+
+test_direct_main_unpushed_refuses() {
+  local case_dir rc
+  case_dir=$(make_case dm-unpushed)
+  write_meta "$case_dir" direct-main ship
+  wt_commit_file "$case_dir" feature.txt hello "unpushed work"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "dm-unpushed: teardown should refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "dm-unpushed: no REFUSED line in stderr"
+  pass "direct-main worktree whose work never reached origin is refused"
 }
 
 test_no_mistakes_truly_unpushed_refuses() {
@@ -6043,6 +6085,8 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_no_mistakes_origin_remote_allows
+test_direct_main_pushed_to_origin_default_allows
+test_direct_main_unpushed_refuses
 test_no_mistakes_truly_unpushed_refuses
 test_local_only_force_overrides_unpushed
 test_secondmate_pr_registration_publishes_ready_line

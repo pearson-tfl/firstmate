@@ -14,6 +14,7 @@ Run `bin/fm-pr-check.sh <id> <PR url>` with the URL copied from that ready signa
 That blocked reading is the gate working, not a stuck worker, so steer the worker on the commit the refusal names rather than waiting.
 A `forge=external` task reports `done [at=<epoch>]: review <url> uploaded for review` instead: run `bin/fm-review-check.sh <id> <review url>` rather than `bin/fm-pr-check.sh`, which arms no merge watch, then always escalate the review URL to the captain whatever the yolo setting, because firstmate can neither observe nor perform its approval or merge.
 A direct-PR worker pushes that commit to its PR branch, and a local-only worker commits it on its ship branch.
+A `direct-main` worker reports `done [at=<epoch>]: landed on <default> <full commit hash>` once its own push onto origin's default branch has landed the work, which the same gate accepts only when that head is on origin: there is no PR to register or merge, so give the captain the one-line landed outcome and clean up.
 A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the one publisher; it never pushes from its copy.
 In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata (on a captain's-board home, the card link or plain words `AGENTS.md` section 9 gives instead), a concise outcome summary, and the no-mistakes risk level when applicable.

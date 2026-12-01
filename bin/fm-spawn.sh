@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only|direct-main> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--resume-session <prompt-file>]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--required-skill <name>]... [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
@@ -51,6 +51,8 @@
 #   than becoming intent. That library owns the parsing and intent rules. When
 #   the explicit mode carries less rigor than the project's standing posture, a
 #   loud one-line deviation notice is printed and the spawn continues.
+#   A direct-main ship with --yolo off is refused (bin/fm-dod-lib.sh's
+#   fm_yolo_valid_for_mode owns why).
 #   no-mistakes-prod-only is a registry policy rather than a task mode and is
 #   refused as a flag value.
 #   --branch-prefix is the optional prefix selected at intake for this ship's
@@ -1454,7 +1456,7 @@ else
   # and record no delivery posture; secondmate spawns hardcode theirs.
   if [ "$KIND" = ship ]; then
     [ "$MODE_SET" -eq 1 ] || {
-      echo "error: ship spawns require --mode <no-mistakes|direct-PR|local-only>; resolve it at intake from the captain's instruction and the project's registered posture in data/projects.md" >&2
+      echo "error: ship spawns require --mode <no-mistakes|direct-PR|local-only|direct-main>; resolve it at intake from the captain's instruction and the project's registered posture in data/projects.md" >&2
       exit 1
     }
     [ "$YOLO_SET" -eq 1 ] || {
@@ -1462,13 +1464,13 @@ else
       exit 1
     }
     case "$MODE" in
-    no-mistakes | direct-PR | local-only) ;;
+    no-mistakes | direct-PR | local-only | direct-main) ;;
     no-mistakes-prod-only)
       echo "error: no-mistakes-prod-only is a registry policy, not a task mode; classify this task's surface and resolve it to no-mistakes or direct-PR at intake" >&2
       exit 1
       ;;
     *)
-      echo "error: --mode must be one of no-mistakes, direct-PR, local-only (got '$MODE')" >&2
+      echo "error: --mode must be one of no-mistakes, direct-PR, local-only, direct-main (got '$MODE')" >&2
       exit 1
       ;;
     esac
@@ -1479,6 +1481,7 @@ else
       exit 1
       ;;
     esac
+    fm_yolo_valid_for_mode "$YOLO" "$MODE" fm-spawn.sh || exit 1
     if [ "$UPSTREAM_CONSENT_SET" -eq 1 ]; then
       if [ "$MODE" = local-only ]; then
         echo "error: --upstream-consent is meaningless on local-only, which publishes nothing; drop it" >&2
@@ -4659,11 +4662,12 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   fi
 fi
 
-delivery_rigor_rank() { # <mode> -> 3 (most rigor) .. 1 (least); 0 = not a task mode
+delivery_rigor_rank() { # <mode> -> 4 (most rigor) .. 1 (least); 0 = not a task mode
   case "$1" in
-  no-mistakes) echo 3 ;;
-  direct-PR) echo 2 ;;
-  local-only) echo 1 ;;
+  no-mistakes) echo 4 ;;
+  direct-PR) echo 3 ;;
+  local-only) echo 2 ;;
+  direct-main) echo 1 ;;
   *) echo 0 ;;
   esac
 }

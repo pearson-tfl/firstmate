@@ -495,6 +495,38 @@ mkdir -p "$EXT_CFG"
 # shellcheck disable=SC2016 # Backticks are literal adapter text.
 printf '%s\n' 'Run `review-tool upload --draft` and stop at a draft with checks green.' > "$EXT_CFG/external-review.md"
 
+# A direct-main done claims a commit already landed on origin's default
+# branch: it is gated like every ship done, so a head still only in the copy is
+# refused and one the push put on origin/<default> is accepted. The yolo gate
+# refuses a direct-main ship whose landing would wait for an approval that
+# never comes.
+test_direct_main_done_needs_the_landed_head_on_origin() {
+  local repo wt sha reason rc
+  repo="$TMP_ROOT/dm-repo"
+  wt="$TMP_ROOT/dm-wt"
+  fm_git_worktree "$repo" "$wt" fm/dm
+  git -C "$wt" commit -q --allow-empty -m 'direct-main work'
+  sha=$(git -C "$wt" rev-parse HEAD)
+  reason=$(accept_done ship direct-main "$wt" "$repo" "done: landed on main $sha")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "an unpushed direct-main done: was accepted"
+  case "$reason" in
+    *"named head $sha is unreachable outside the worker copy") ;;
+    *) fail "direct-main refusal did not name the commit: $reason" ;;
+  esac
+  git -C "$wt" update-ref refs/remotes/origin/main "$sha"
+  accept_done ship direct-main "$wt" "$repo" "done: landed on main $sha" \
+    || fail "a direct-main head on origin/main was refused"
+  fm_yolo_valid_for_mode on direct-main test || fail "direct-main with yolo on was refused"
+  fm_yolo_valid_for_mode off direct-PR test || fail "the yolo gate refused a mode it does not govern"
+  reason=$(fm_yolo_valid_for_mode off direct-main test 2>&1) && fail "direct-main with yolo off was accepted"
+  case "$reason" in
+    *"mode=direct-main needs --yolo on"*) ;;
+    *) fail "the direct-main yolo refusal did not explain itself: $reason" ;;
+  esac
+  pass "direct-main done: needs the landed head on origin, and yolo off is refused"
+}
+
 test_external_forge_is_direct_pr_only() {
   local out
   fm_forge_valid_for_mode external direct-PR test 2>/dev/null || fail "forge=external direct-PR was refused"
@@ -591,6 +623,7 @@ test_external_review_done_with_backup_needs_the_copy() {
   pass "external review done with a backup: refused until HEAD is under refs/remotes/backup/backup/, then accepted"
 }
 
+test_direct_main_done_needs_the_landed_head_on_origin
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
 test_external_dod_renders_the_adapter

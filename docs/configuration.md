@@ -1220,7 +1220,7 @@ Teardown of a leased home fails closed if `treehouse return` cannot release the 
 
 ### Project modes and backlog handoff
 
-Secondmate routes cover `no-mistakes` and `direct-PR` projects; `local-only` projects remain main-firstmate work.
+Secondmate routes cover `no-mistakes`, `direct-PR`, and `direct-main` projects; `local-only` projects remain main-firstmate work.
 For `no-mistakes` projects, seeding initializes only projects newly cloned into a secondmate home and refuses to mutate a preexisting clone that is not already initialized.
 
 After creating a secondmate, move existing main-backlog queued items that you have judged in-scope with `fm-backlog-handoff.sh <secondmate-id> <item-key>...`; it refuses In flight, Done, or non-secondmate homes, and its [script header](../bin/fm-backlog-handoff.sh) owns route-specific wake outcomes and retries.
@@ -2370,6 +2370,14 @@ A GitLab project needs no forge token, only `glab` on `PATH`, authenticated via 
 
 A project whose reviews are created by a review tool that uploads its own snapshot of the worker's commits is registered `[direct-PR forge=external]`; it is never detected, ships `direct-PR` only, carries no yolo, and needs the [external review tool](#external-review-tool-configexternal-reviewmd-configexternal-review-url-configexternal-review-backup) configuration below.
 [`docs/external-review-forge.md`](external-review-forge.md) is the design.
+
+## Direct-main delivery (data/projects.md direct-main mode)
+
+A project whose captain ruling is that changes land straight on its default branch, with no PR and no review round, is registered `[direct-main +yolo]`.
+Its ship worker rebases onto origin's default branch, runs the local tests covering its change and gitleaks, then pushes onto that branch; `bin/fm-dod-lib.sh` owns that Definition of done.
+The push is the landing, so a direct-main task needs `--yolo on`, and `bin/fm-spawn.sh` and `bin/fm-promote.sh` refuse it with yolo off.
+It takes no `forge=`, `pr=`, or base branch, and the registry refuses a forge beside it.
+It still publishes, so a task on firstmate's own repository needs this home's [publication authority](#firstmate-role-configfirstmate-role), and teardown treats a commit reachable from origin's default branch as landed.
 
 ## PR text selection (data/projects.md pr= token)
 

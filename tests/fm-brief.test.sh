@@ -199,7 +199,7 @@ test_ship_modes_generate_clean_briefs() {
   home="$TMP_ROOT/ship-home"
   write_registry "$home"
 
-  for id_mode in "brief-nomistakes-a1:no-mistakes" "brief-directpr-a2:direct-PR" "brief-localonly-a3:local-only"; do
+  for id_mode in "brief-nomistakes-a1:no-mistakes" "brief-directpr-a2:direct-PR" "brief-localonly-a3:local-only" "brief-directmain-a3b:direct-main"; do
     id=${id_mode%%:*}
     mode=${id_mode##*:}
     FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1; status=$?
@@ -218,7 +218,52 @@ test_ship_modes_generate_clean_briefs() {
       "$id: brief missing nonterminal working:/setup-complete gate protection"
     assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
   done
-  pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
+  pass "fm-brief.sh: no-mistakes/direct-PR/local-only/direct-main briefs generate cleanly"
+}
+
+# direct-main lands the worker's own push straight on origin's default branch
+# after local tests and gitleaks: no PR, no pipeline, and no review round, and
+# no PR-based instruction may leak in from the other modes.
+test_direct_main_dod_lands_straight_on_default() {
+  local home id brief out rc
+  home="$TMP_ROOT/direct-main-home"
+  mkdir -p "$home/data"
+  id="brief-direct-main-c1"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode direct-main >/dev/null 2>&1 \
+    || fail "direct-main brief should scaffold"
+  brief="$home/data/$id/brief.md"
+  grep -qx "Delivery contract: mode=direct-main" "$brief" \
+    || fail "direct-main brief did not record its delivery contract line"
+  grep -qx "Ship branch: fm/$id" "$brief" || fail "direct-main brief did not record its ship branch"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  assert_grep '`git push origin HEAD:<default>`. Never force-push.' "$brief" \
+    "direct-main brief does not land with a plain push onto the default branch"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  assert_grep 'rebase onto `origin/<default>`' "$brief" "direct-main brief does not rebase before landing"
+  assert_grep 'gitleaks git --log-opts=origin/<default>..HEAD' "$brief" "direct-main brief does not run gitleaks"
+  assert_grep "Run the project's local tests that cover the files you changed" "$brief" \
+    "direct-main brief does not run the local tests"
+  assert_grep 'done [at=<epoch>]: landed on <default> {full commit hash}' "$brief" \
+    "direct-main brief does not report the landed commit"
+  assert_grep "1. Never open a PR and never force-push." "$brief" "direct-main rule 1 is missing"
+  assert_no_grep "Never push to the default branch" "$brief" "direct-main brief forbids its own landing push"
+  assert_no_grep "pr create" "$brief" "direct-main brief opens a PR"
+  assert_no_grep "explicitly invoke the pr skill" "$brief" "direct-main brief asks for PR text it never writes"
+  assert_no_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" "direct-main brief hands off to the pipeline"
+  assert_no_grep "no-mistakes doctor" "$brief" "direct-main brief initializes the pipeline"
+  assert_no_grep "pass \`--intent\` as only this brief's \`## Captain's intent\`" "$brief" \
+    "direct-main brief must not include the no-mistakes --intent contract"
+  assert_no_grep "configured merge authority" "$brief" "direct-main brief waits for a merge that never comes"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-direct-main-c2 some-proj --mode direct-main --forge forgejo 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "direct-main with a forge should be refused"
+  assert_contains "$out" "cannot ship mode=direct-main" "the direct-main forge refusal did not explain itself"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-direct-main-c3 some-proj --mode direct-main --base-branch feature/hub 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "direct-main --base-branch should be refused"
+  assert_contains "$out" "mode=direct-main" "the direct-main base refusal did not explain itself"
+  for id in brief-direct-main-c2 brief-direct-main-c3; do
+    [ ! -e "$home/data/$id/brief.md" ] || fail "a refused direct-main scaffold wrote $id"
+  done
+  pass "fm-brief.sh: direct-main lands by its own push after tests and gitleaks, with no PR, pipeline, forge, or base"
 }
 
 # --forge forgejo is the Forgejo value of the project's registered forge binding
@@ -1699,6 +1744,7 @@ test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
 test_ship_modes_generate_clean_briefs
+test_direct_main_dod_lands_straight_on_default
 test_forge_selection_renders_correct_cli
 test_forge_external_renders_the_review_rail
 test_ship_mode_is_required_and_closed_set

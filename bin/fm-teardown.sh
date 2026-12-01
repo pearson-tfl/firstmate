@@ -77,6 +77,9 @@
 # local-only projects additionally accept work merged into the local default
 # branch (firstmate performs that merge after configured approval) as a fallback
 # for the common case where there is no remote at all.
+# A direct-main ship's worker lands by pushing onto origin's default branch, so
+# its landed commit is reachable from that remote-tracking branch and passes the
+# "on a remote" test above with no PR to look up.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
@@ -1810,7 +1813,8 @@ work_is_landed() {
 
 # The completion links this teardown already holds locally. A scout's
 # deliverable is its report, a local-only ship lands on local main, and every
-# other ship carries the PR recorded on its own record.
+# other ship carries the PR recorded on its own record; a direct-main ship has
+# none, because its landing is a push rather than a PR.
 BACKLOG_DONE_ARGS=()
 backlog_done_args() {
   local data_relative

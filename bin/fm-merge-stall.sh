@@ -17,8 +17,8 @@
 # its current PR from live records and the forge, reaching one verdict per
 # task. A task is a merge-stall candidate when all of these hold:
 #   - its meta records kind=ship, yolo=on (the home merges its green PRs
-#     without asking), mode other than local-only, and a pr= URL or an open
-#     PR on its recorded branch;
+#     without asking), mode other than local-only and direct-main (neither
+#     opens a PR), and a pr= URL or an open PR on its recorded branch;
 #   - no matching merge-notification marker or forge result confirms it ended;
 #     once the recorded PR is merged or closed, it has ended for this scan and
 #     the task's branch is searched again, so a later PR from the same task counts;
@@ -354,7 +354,7 @@ judge_task() {
   local recorded activity activity_rc=0
   [ "$(meta_get "$meta" kind)" = ship ] || return 0
   [ "$(meta_get "$meta" yolo)" = on ] || return 0
-  [ "$(meta_get "$meta" mode)" != local-only ] || return 0
+  case "$(meta_get "$meta" mode)" in local-only|direct-main) return 0 ;; esac
   line=$(waiting_line "$STATE/$id.status") || return 0
   episode=$(printf '%s' "$line" | cksum | awk '{print $1}')
   url=$(meta_get "$meta" pr)

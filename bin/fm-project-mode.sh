@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Resolve a project's REGISTERED delivery posture from the data/projects.md registry.
 # Default usage prints two words to stdout: "<mode> <yolo>" where mode is one of
-# no-mistakes|direct-PR|local-only and yolo is on|off.
+# no-mistakes|direct-PR|local-only|direct-main and yolo is on|off.
 # --branch-prefix instead prints one value: the project's registered ship-branch
 # prefix, "fm/" when the project registers none, is unregistered, or the registry
 # is absent, so every existing installation keeps its current "fm/<task-id>"
@@ -45,6 +45,11 @@
 #   no-mistakes            full pipeline -> PR -> configured merge authority (default)
 #   direct-PR              push + PR via gh-axi, no pipeline
 #   local-only             local branch, no remote/PR, guarded local merge
+#   direct-main            the worker pushes straight onto origin's default
+#                          branch after local tests and gitleaks: no PR, no
+#                          pipeline, and that push is the landing, so a task
+#                          ships it with yolo on only (bin/fm-dod-lib.sh's
+#                          fm_yolo_valid_for_mode owns the refusal)
 #   no-mistakes-prod-only  a conditional policy, not a task mode: firstmate
 #                          classifies each task's surface at intake (the
 #                          project-management skill owns that classification).
@@ -82,7 +87,8 @@
 #   direct-PR and is REFUSED on local-only, which publishes nothing: that mode
 #   lands by fast-forwarding local main, which on a review-server project
 #   advances it with content the server has never seen
-#   (docs/gerrit-forge-integration.md section 3).
+#   (docs/gerrit-forge-integration.md section 3). It is REFUSED on direct-main
+#   too, which bypasses every review path a forge names.
 #
 # pr (orthogonal) = who writes the pull request's title and body. Absent means
 #   `auto`, today's behavior: the no-mistakes pipeline's pr step writes and
@@ -123,7 +129,7 @@
 # on stdout, exit status 3, the token named. Resolving it to "no registered
 # forge" would hand a Gerrit project the pull-request contract the binding
 # exists to prevent.
-# local-only with a forge is refused the same way. --branch-prefix does not make
+# local-only or direct-main with a forge is refused the same way. --branch-prefix does not make
 # that check: it answers only the registered prefix, and a prefix is orthogonal
 # to the forge binding, so it prints even when the forge token is malformed;
 # every path that reads the forge binding (default, --forge, and spawn's
@@ -247,7 +253,7 @@ EOF
 forge=${rest_forge:-none}
 pr=${rest_pr:-auto}
 case "$mode" in
-  no-mistakes|direct-PR|local-only|no-mistakes-prod-only) ;;
+  no-mistakes|direct-PR|local-only|direct-main|no-mistakes-prod-only) ;;
   *) echo "warn: unknown mode \"$mode\" for $NAME; defaulting to no-mistakes off" >&2; mode=no-mistakes; yolo=off; branch=fm/ ;;
 esac
 case "$yolo" in on|off) ;; *) yolo=off ;; esac
@@ -269,6 +275,10 @@ if [ "$forge" != none ] && [ "$mode" = local-only ]; then
   echo "refused: $NAME is registered local-only with forge=$forge in $REG; local-only publishes nothing, so a forge has no meaning there, and its landing would fast-forward local main with content the review server has never seen; register no-mistakes or direct-PR to publish through the forge, or drop the forge token to keep the project local" >&2
   exit 3
 fi
+if [ "$forge" != none ] && [ "$mode" = direct-main ]; then
+  echo "refused: $NAME is registered direct-main with forge=$forge in $REG; direct-main pushes straight onto the default branch and bypasses every review path a forge names; register no-mistakes or direct-PR to publish through the forge, or drop the forge token" >&2
+  exit 3
+fi
 if [ "$WANT_FORGE" -eq 1 ]; then
   echo "$forge"
   exit 0
@@ -287,7 +297,7 @@ if [ "$pr" = manual ]; then
   case "$mode" in
     no-mistakes|no-mistakes-prod-only) ;;
     *)
-      echo "refused: $NAME is registered $mode with pr=manual in $REG; only a no-mistakes ship takes it, because direct-PR already leaves the PR text to the worker and local-only opens no PR; register no-mistakes, or drop the pr token" >&2
+      echo "refused: $NAME is registered $mode with pr=manual in $REG; only a no-mistakes ship takes it, because direct-PR already leaves the PR text to the worker and local-only and direct-main open no PR; register no-mistakes, or drop the pr token" >&2
       exit 3 ;;
   esac
   if [ "$forge" != none ]; then

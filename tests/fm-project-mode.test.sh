@@ -6,6 +6,7 @@
 # external add: forgejo binds in any token order, keeps +yolo (unlike gerrit),
 # and is refused on local-only like every forge; external binds, reports
 # yolo=off with a refusal like gerrit, and is refused on local-only; and the
+# direct-main mode resolves with +yolo and refuses a forge; and the
 # plain (no --forge/--raw) output stays exactly two words, because tests/fm-secondmate-safety.test.sh and
 # tests/fm-secondmate-lifecycle-e2e.test.sh assert that shape with strict
 # string equality.
@@ -40,6 +41,8 @@ cat > "$DATA/projects.md" <<'EOF'
 - hand-forgejo [no-mistakes forge=forgejo pr=manual] - a bound forge (added 2026-01-01)
 - hand-empty [no-mistakes pr=] - an empty value (added 2026-01-01)
 - hand-auto [no-mistakes pr=auto] - auto is the absence of the token, not a value (added 2026-01-01)
+- straight [direct-main +yolo] - the worker lands straight on the default branch (added 2026-01-01)
+- straight-forge [direct-main forge=forgejo +yolo] - a forge on a mode that bypasses review (added 2026-01-01)
 EOF
 
 run_mode() {
@@ -160,5 +163,19 @@ assert_contains "$err" "pr=manual" "the unknown pr value refusal did not name th
 err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --pr hand-direct 2>&1 >/dev/null)
 assert_contains "$err" "only a no-mistakes ship takes it" "the direct-PR refusal did not say why"
 pass "fm-project-mode: pr=manual refuses another mode, a bound forge, an empty value, and an unknown value, but leaves --forge answerable"
+
+[ "$(run_mode straight)" = "direct-main on" ] || fail "direct-main +yolo did not resolve: $(run_mode straight)"
+[ "$(run_forge straight)" = "none" ] || fail "direct-main with no forge token must report forge none: $(run_forge straight)"
+[ "$(run_pr straight)" = "auto" ] || fail "direct-main with no pr token must report pr auto: $(run_pr straight)"
+err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" straight 2>&1 >/dev/null)
+[ -z "$err" ] || fail "a registered direct-main warned: $err"
+for flag in "" --forge; do
+  # shellcheck disable=SC2086 # An empty flag must expand to nothing.
+  out=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" $flag straight-forge 2>/dev/null)
+  status=$?
+  [ "$status" -eq 3 ] || fail "direct-main with forge=forgejo did not refuse${flag:+ under $flag} (status $status, got '$out')"
+  [ -z "$out" ] || fail "a refused direct-main forge still handed the caller a posture: '$out'"
+done
+pass "fm-project-mode: direct-main resolves with +yolo and refuses a forge"
 
 echo "# fm-project-mode.test.sh: all assertions passed"
