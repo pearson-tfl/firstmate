@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -177,6 +178,27 @@ class HiddenEnvironment(unittest.TestCase):
             self.assertEqual(self.census(home, table, envs, roots=[reused]), [10, 11])
             readable = {**envs, 21: {'PATH': '/bin'}}  # readable env stays env-decided
             self.assertEqual(self.census(home, table, readable, roots=[table[20]]), [10, 11, 20])
+
+
+@unittest.skipUnless(sys.platform == 'darwin', "macOS hides Apple binaries' environments")
+class LaunchdAdoptedAppleEscapee(unittest.TestCase):
+    def test_residual_an_apple_escapee_adopted_by_launchd_counts_outside(self):
+        # Accepted residual, pinned on the real kernel: nothing can place it.
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            seat = subprocess.Popen(
+                [sys.executable, '-c', 'import subprocess; print(subprocess.Popen('
+                 '["/bin/sleep", "30"], start_new_session=True).pid, flush=True)'],
+                env=dict(os.environ, FM_HOME=str(home)), stdout=subprocess.PIPE, text=True)
+            escaped = int(seat.stdout.readline())
+            seat.stdout.close()
+            seat.wait()
+            try:
+                self.assertEqual(processes.process(escaped)['env'], {})
+                self.assertEqual(processes.kernel(escaped)['ppid'], 1)
+                self.assertNotIn(escaped, [row['pid'] for row in processes.home_processes(home)])
+            finally:
+                os.kill(escaped, signal.SIGKILL)
 
 
 class FakeDarwinLibc:

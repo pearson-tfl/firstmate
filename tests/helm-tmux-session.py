@@ -40,7 +40,8 @@ def flush(signum,frame):
 signal.signal(signal.SIGTERM,flush)
 child=subprocess.Popen([sys.executable,'-c',sys.argv[2],str(root)],preexec_fn=os.setpgrp)
 if sys.argv[3]=='escape':
-    escaped=subprocess.Popen(['sleep','30'],start_new_session=True)
+    # Non-Apple escapee: macOS 27 hides Apple binaries' environments (census residual).
+    escaped=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],start_new_session=True)
     (root/'escape.pid').write_text(str(escaped.pid))
 (root/'ready').write_text(str(child.pid))
 while True: time.sleep(.02)
