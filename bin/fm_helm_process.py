@@ -77,16 +77,32 @@ def mac_args(pid):
     return [os.fsdecode(v) for v in values[:argc]], pairs(values[argc:])
 
 
-def mac_exiting(pid):
-    """True only when the kernel sets P_WEXIT; any other state stays unreadable."""
+def mac_kinfo(pid):
+    """Kernel process-table record (as ps reads it), readable for any owner.
+
+    None when the sysctl fails, is short or names another PID, so callers keep
+    refusing. Offsets: 64-bit struct kinfo_proc, checked against ps.
+    """
     libc = ctypes.CDLL(None, use_errno=True)
     mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
-    buf = ctypes.create_string_buffer(648)  # sizeof(struct kinfo_proc), 64-bit
+    buf = ctypes.create_string_buffer(648)  # sizeof(struct kinfo_proc)
     size = ctypes.c_size_t(ctypes.sizeof(buf))
     if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) or size.value != ctypes.sizeof(buf):
-        return False
-    return bool(struct.unpack_from('=i', buf.raw, 32)[0] & 0x2000)  # extern_proc.p_flag & P_WEXIT
+        return None
+    seconds, microseconds = struct.unpack_from('=qi', buf.raw, 0)  # p_starttime
+    flag, status, recorded = struct.unpack_from('=iBxxxi', buf.raw, 32)  # p_flag, p_stat, p_pid
+    if recorded != pid:
+        return None
+    ppid, pgid = struct.unpack_from('=ii', buf.raw, 560)  # e_ppid, e_pgid
+    return {'pid': pid, 'ppid': ppid, 'uid': struct.unpack_from('=I', buf.raw, 420)[0],  # cr_uid
+            'birth': [seconds, microseconds], 'stopped': status == 4, 'pgid': pgid,
+            'exiting': bool(flag & 0x2000)}  # P_WEXIT
 
+
+def mac_exiting(pid):
+    """True only when the kernel sets P_WEXIT; any other state stays unreadable."""
+    record = mac_kinfo(pid)
+    return bool(record and record['exiting'])
 
 def kernel(pid):
     """Immutable identity plus observed parent/stop state; None for dead PIDs."""
@@ -123,9 +139,21 @@ def kernel(pid):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return None
-            if mac_exiting(pid):
+            except PermissionError:
+                pass  # extant, owned by another user (login, launchd)
+            record = mac_kinfo(pid)
+            if record is None:
+                raise OSError('unreadable kernel process identity: ' + str(pid))
+            if record['exiting']:
                 return None  # kernel-flagged exiting, like a zombie: it cannot act
-            raise OSError('unreadable kernel process identity: ' + str(pid))
+            try:
+                sid = os.getsid(pid)
+            except ProcessLookupError:
+                return None
+            except PermissionError:
+                sid = None  # session of another user's process is not ours to read
+            return dict({k: v for k, v in record.items() if k != 'exiting'},
+                        birth=[boot(), *record['birth']], sid=sid)
         if info.status == 5:  # SZOMB
             return None
         try:

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -71,8 +72,8 @@ class KernelObservation(unittest.TestCase):
 class FakeDarwinLibc:
     """Negative kernel-read data only: an exiting flag can never grant anything."""
 
-    def __init__(self, flag=0, status=0, size=648):
-        self.flag, self.status, self.size = flag, status, size
+    def __init__(self, flag=0, status=0, size=648, table=None):
+        self.flag, self.status, self.size, self.table = flag, status, size, table
 
     def proc_pidinfo(self, *unused):
         return 0  # the kernel refuses to describe the process
@@ -80,11 +81,19 @@ class FakeDarwinLibc:
     def sysctl(self, mib, count, buf, size, *unused):
         if self.status:
             return self.status
+        pid = mib[3]
+        if self.table is not None and pid not in self.table:
+            size._obj.value = 0
+            return 0
         size._obj.value = self.size
         if self.size:
-            struct.pack_into('=i', buf, 32, self.flag)
+            struct.pack_into('=qi', buf, 0, 1000 + pid, 7)  # p_starttime
+            struct.pack_into('=iBxxxi', buf, 32, self.flag, 2, pid)  # p_flag, p_stat, p_pid
+            if self.table is not None:
+                ppid, uid = self.table[pid]
+                struct.pack_into('=I', buf, 420, uid)  # e_ucred.cr_uid
+                struct.pack_into('=ii', buf, 560, ppid, pid)  # e_ppid, e_pgid
         return 0
-
 
 class ExitingProcess(unittest.TestCase):
     def darwin(self, libc):
@@ -102,13 +111,27 @@ class ExitingProcess(unittest.TestCase):
                 self.assertIs(processes.mac_exiting(os.getpid()), expected)
 
     def test_unreadable_process_is_gone_only_when_flagged_exiting(self):
-        exiting, other = self.darwin(FakeDarwinLibc(flag=0x2000)), self.darwin(FakeDarwinLibc())
+        exiting = self.darwin(FakeDarwinLibc(flag=0x2000))
+        both_refused = self.darwin(FakeDarwinLibc(status=-1))
         with exiting[0], exiting[1], exiting[2]:
             self.assertIsNone(processes.kernel(os.getpid()))
-        with other[0], other[1], other[2]:
+        with both_refused[0], both_refused[1], both_refused[2]:
             with self.assertRaisesRegex(OSError, 'unreadable kernel process identity'):
                 processes.kernel(os.getpid())
 
+    def test_ancestry_walk_reads_a_root_owned_ancestor_from_the_process_table(self):
+        # Real chain: this test <- its parent <- grandparent. proc_pidinfo is
+        # refused for all three; the parent is recorded as root-owned, as macOS
+        # login and launchd are. The walk must still reach the grandparent.
+        me, parent = os.getpid(), os.getppid()
+        grand = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(parent)]).split()[0])
+        table = {me: (parent, os.getuid()), parent: (grand, 0), grand: (1, os.getuid()), 1: (0, 0)}
+        libc = FakeDarwinLibc(table=table)
+        with self.darwin(libc)[0], self.darwin(libc)[1], self.darwin(libc)[2]:
+            middle = processes.kernel(parent)
+            self.assertEqual((middle['pid'], middle['ppid'], middle['uid']), (parent, grand, 0))
+            self.assertTrue(processes.ancestor(grand, me))
+            self.assertFalse(processes.ancestor(me, grand))
 
 class PaneServerGone(unittest.TestCase):
     def test_snapshot_refuses_cleanly_when_the_tmux_server_reads_as_gone(self):
