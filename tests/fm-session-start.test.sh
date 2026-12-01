@@ -876,6 +876,56 @@ read/') ;;
   pass "lazy wrapping, indented/plus bullets and paragraph continuations preserve the whole rule"
 }
 
+test_placement_rule_retains_nested_constraints() {
+  local rec root home fakebin form mode out digest holder
+  rec=$(new_world placement-nested)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  for form in parent-pointer child-pointer; do
+    awk 'BEGIN { for (i=0;i<500;i++) print "Unrelated shared preference padding." }' > "$home/data/captain-shared.md"
+    if [ "$form" = parent-pointer ]; then
+      cat >> "$home/data/captain-shared.md" <<'EOF'
+- **Placement requirement.** Read `captain-shared.d/dell-first.md`.
+  - Use Pool B before Pool A.
+  - Only use a workstation for platform-only steps.
+- An unrelated next preference.
+EOF
+    else
+      cat >> "$home/data/captain-shared.md" <<'EOF'
+- **Placement requirement.** Use Pool B before Pool A.
+  - Read `captain-shared.d/dell-first.md`.
+  - Only use a workstation for platform-only steps.
+- An unrelated next preference.
+EOF
+    fi
+    for mode in startup reemit readonly; do
+      holder=pocock
+      digest=$home/state/.session-start-digest
+      set --
+      [ "$mode" = startup ] || set -- --reemit
+      if [ "$mode" = readonly ]; then
+        holder=intruder
+        digest=$digest.read-only
+      fi
+      out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+        FM_LOCK_HOLDER="$holder" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+        "$SESSION_START" "$@")
+      assert_contains "$(printf '%s\n' "$out" | head -c 30000)" 'Use Pool B before Pool A.' "$form $mode stdout lost the operative requirement"
+      assert_contains "$out" 'Only use a workstation for platform-only steps.' "$form $mode stdout lost a nested constraint"
+      assert_contains "$out" 'captain-shared.d/dell-first.md' "$form $mode stdout lost the full-rule pointer"
+      assert_not_contains "$out" 'An unrelated next preference.' "$form $mode included a sibling rule"
+      assert_contains "$(head -c 4096 "$digest")" 'Use Pool B before Pool A.' "$form $mode digest prefix lost the operative requirement"
+      assert_contains "$(head -c 4096 "$digest")" 'Only use a workstation for platform-only steps.' "$form $mode digest prefix lost a nested constraint"
+      assert_contains "$(head -c 4096 "$digest")" 'captain-shared.d/dell-first.md' "$form $mode digest prefix lost the full-rule pointer"
+      [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "$form $mode nested-rule summary exceeds 2000 bytes"
+    done
+  done
+  pass "parent and nested full-rule pointers retain all placement constraints without sibling preferences"
+}
+
 test_placement_summary_budgets_safety_previews() {
   local rec root home fakebin out rule i
   rec=$(new_world placement-safety-budget)
@@ -919,6 +969,8 @@ EOF
     FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
   [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "oversized placement source broke the preview budget"
   assert_contains "$out" 'too large to quote here' "oversized quote was silently clipped"
+  assert_contains "$out" 'captain-shared.d/dell-first.md' "oversized fallback lost the full-rule pointer"
+  assert_contains "$out" 'read the full digest prefix' "oversized fallback lost its full-rule reading instruction"
   assert_contains "$out" 'Read FIRST (L1)' "oversized quote lost its required reading"
   assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" "$rule" "oversized source rule was clipped in the digest"
   pass "summary compacts optional previews under safety load and explicitly redirects oversized rules without clipping policy"
@@ -3603,6 +3655,7 @@ EOF
 
 test_placement_rule_leads_startup_reading
 test_placement_rule_markdown_forms
+test_placement_rule_retains_nested_constraints
 test_placement_summary_budgets_safety_previews
 test_placement_rule_missing_source_is_disclosed
 test_ordinary_startup_matches_public_output_fixture

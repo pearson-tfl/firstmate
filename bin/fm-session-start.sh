@@ -231,8 +231,8 @@
 #   If the summary exceeds 2,000 bytes, redundant identity/directory prose and
 #   optional section previews compact to their digest pointers, retaining the
 #   lock warning, role, wake count, backlog counts and all section pointers.
-#   A rule still too large to quote is explicitly marked for the required
-#   prefix read, never silently clipped into a different policy. Instruction
+#   A rule still too large to quote retains its full-rule pointer and explicitly
+#   requires the digest prefix read, never clipping policy text. Instruction
 #   refreshes and inline/error dumps retain their existing full-output paths.
 #   Always exits 0: this is a reporting command, not a gate. A lock refusal is
 #   reported as a loud banner, never a silent failure or a non-zero exit that
@@ -357,7 +357,7 @@ print_startup_summary() {
       }
       /^Read FIRST / { rule_line=NR+1; print; next }
       NR == rule_line && omit_rule {
-        print "placement rule: too large to quote here; read the full digest prefix before choosing a host."; next
+        print "placement rule: too large to quote here; read the full digest prefix (full rule: captain-shared.d/dell-first.md) before choosing a host."; next
       }
       /^(lanes|orphan status logs|afk|supervision) \(L[0-9]+\):/ {
         sub(/: .*/, ": read digest"); print; next
@@ -373,7 +373,7 @@ print_startup_summary() {
   done
   # Pathological remaining metadata must not silently overrun the preview.
   # The diagnostic requires the full safety records before any action.
-  printf 'STARTUP SUMMARY TOO LARGE: read the full digest before acting, including its placement prefix, lock, role, wake queue and supervision instructions.\n'
+  printf 'STARTUP SUMMARY TOO LARGE: read the full digest prefix for placement (full rule: captain-shared.d/dell-first.md), then its lock, role, wake queue and supervision instructions before acting.\n'
   grep '^Full digest:' "$file"
 }
 
@@ -991,12 +991,17 @@ placement_rule() {
       function emit() {
         if (bullet ~ /captain-shared[.]d\/dell-first[.]md/) { print bullet; found=1; exit }
       }
-      /^ ? ? ?[-*+][[:space:]]+/ { emit(); bullet=$0; blank=0; next }
-      /^[[:space:]]*$/ { blank=1; next }
-      /^[[:space:]]+[^[:space:]]/ {
-        if (bullet != "") { line=$0; sub(/^[[:space:]]+/, "", line); bullet=bullet " " line; blank=0 }; next
+      function append(line) {
+        sub(/^[[:space:]]+/, "", line); bullet=bullet " " line; blank=0
       }
-      !blank && bullet != "" && $0 !~ /^(#|```|~~~)/ { bullet=bullet " " $0; next }
+      /^ ? ? ?[-*+][[:space:]]+/ {
+        depth=match($0, /[^[:space:]]/)-1
+        if (bullet != "" && depth > bullet_depth) { append($0); next }
+        emit(); bullet=$0; bullet_depth=depth; blank=0; next
+      }
+      /^[[:space:]]*$/ { blank=1; next }
+      /^[[:space:]]+[^[:space:]]/ { if (bullet != "") append($0); next }
+      !blank && bullet != "" && $0 !~ /^(#|```|~~~)/ { append($0); next }
       { emit(); bullet=""; blank=0 }
       END {
         if (!found) emit()
