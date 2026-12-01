@@ -146,6 +146,39 @@ class UnreadableSameOwner(unittest.TestCase):
         self.assertIsNone(run('echo 987', lambda pid: next(reads)))
 
 
+class HiddenEnvironment(unittest.TestCase):
+    """macOS 27 shape: Apple binaries (zsh, bash, sleep) read with an empty environment."""
+    ME = os.geteuid()
+
+    def census(self, home, table, envs, **seat):
+        def process(pid):
+            return dict(table[pid], argv=['x'], env=envs.get(pid, {}))
+        with patch.object(processes, 'inventory', return_value=[(p, 0) for p in table if p > 1]), \
+                patch.object(processes, 'process', side_effect=process), \
+                patch.object(processes, 'kernel', side_effect=table.get):
+            return sorted(row['pid'] for row in processes.census(home, **seat)['consumers'])
+
+    def test_empty_environment_is_placed_by_descent_or_session_else_outside(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            table = {1: identity(1, 0, 0, 1),
+                     10: identity(10, 1, self.ME, 10),        # seat python, FM_HOME readable
+                     11: identity(11, 10, self.ME, 11, 11),   # its setsid Apple sleep
+                     20: identity(20, 1, self.ME, 20),        # recorded root: Apple zsh
+                     21: identity(21, 20, self.ME, 21),       # zsh's Apple child
+                     30: identity(30, 1, self.ME, 30, 77),    # Apple binary in seat session
+                     40: identity(40, 1, self.ME, 40),        # unrelated Terminal zsh
+                     41: identity(41, 40, self.ME, 41)}       # its child
+            envs = {10: {'FM_HOME': str(home)}}
+            self.assertEqual(self.census(home, table, envs), [10, 11])
+            self.assertEqual(self.census(home, table, envs, roots=[table[20]], session=77),
+                             [10, 11, 20, 21, 30])
+            reused = dict(table[20], birth=['boot', 999])  # recorded birth no longer live
+            self.assertEqual(self.census(home, table, envs, roots=[reused]), [10, 11])
+            readable = {**envs, 21: {'PATH': '/bin'}}  # readable env stays env-decided
+            self.assertEqual(self.census(home, table, readable, roots=[table[20]]), [10, 11, 20])
+
+
 class FakeDarwinLibc:
     """Negative kernel-read data only: an exiting flag can never grant anything."""
 

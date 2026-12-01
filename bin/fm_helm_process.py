@@ -488,15 +488,24 @@ def root_created(pid, manager):
                 and same(item, after := kernel(pid)) and after['ppid'] == parent['pid'])
 
 
-def census(home):
+def census(home, roots=(), session=None):
     """Every live effective-owner process, without executable/name filters.
 
     Persistent unreadability is an incomplete census, never evidence that an
     actor is outside this home, unless root_created() proves root code made it.
     process() bounds transient re-observations.
+
+    An empty environment (macOS 27 hides Apple binaries' environments: zsh,
+    bash, sleep) counts inside when its live parent chain reaches a seat
+    anchor - a caller's recorded root still at its recorded birth, or a process
+    the environment places - or it sits in the caller's seat session (sid).
+    One that neither places counts outside. Residual risk: an Apple binary that
+    left the seat's descent and session (setsid, then its seat parent died and
+    launchd adopted it) counts outside.
     """
     owner_uid = home.stat().st_uid
     rows = []
+    hidden = []
     inspected = 0
     manager = False  # looked up once, only when an unreadable process needs it
     for pid, _ in inventory(owner_uid):
@@ -511,17 +520,24 @@ def census(home):
         if not item or item['uid'] != owner_uid:
             continue
         inspected += 1
-        if item['env'].get('FM_HOME') and Path(item['env']['FM_HOME']).resolve() == home:
+        if not item['env']:
+            hidden.append(item)
+        elif item['env'].get('FM_HOME') and Path(item['env']['FM_HOME']).resolve() == home:
             rows.append(item)
+    anchors = [root['pid'] for root in roots if same(root, kernel(root['pid']))]
+    anchors += [row['pid'] for row in rows]
+    rows += [item for item in hidden
+             if (session is not None and item['sid'] == session)
+             or any(ancestor(anchor, item['pid']) for anchor in anchors)]
     return {'owner_uid': owner_uid, 'inspected': inspected, 'consumers': rows}
 
 
-def home_processes(home):
-    return census(home)['consumers']
+def home_processes(home, roots=(), session=None):
+    return census(home, roots, session)['consumers']
 
 
-def visibility(home):
-    observed = census(home)
+def visibility(home, roots=(), session=None):
+    observed = census(home, roots, session)
     return {'effective_uid': observed['owner_uid'], 'inspected': observed['inspected'],
             'home_consumers': len(observed['consumers']), 'complete': True,
             'platform': sys.platform, 'boot': boot(),
