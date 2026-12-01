@@ -31,7 +31,8 @@ The read-only `visibility` action reports the actual effective-UID and OS scope;
 Read-only observers select their resource with `--home` and must not inherit coordinator `FM_HOME`, holder or receipt.
 
 Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
-It fences the home under the existing `.main-launch-guard`, sets helm to none, stops the attributed coordinator tree and detached coordinator actors, and proves their absence before conditional release through `fm-lock.sh`.
+It fences the home under the existing `.main-launch-guard`, sets helm to none, ends the bound pane session and requires a clear home census before conditional release through `fm-lock.sh`.
+Detached or escaped consumers outside that session block completion; the controller does not chase them.
 Unknown consumers or PID reuse refuse release; no generic `pkill` or global tmux shutdown occurs.
 The original pane is bound by kernel PID/birth, SID and PGIDs to the exact receipt and pane id.
 It receives TERM by PGID, a flush grace, then KILL for surviving groups, repeating over that SID until no members remain.
