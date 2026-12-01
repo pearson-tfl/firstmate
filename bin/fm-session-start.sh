@@ -217,12 +217,17 @@
 #   Writes the full ordered digest to state/.session-start-digest (a read-only
 #   session writes state/.session-start-digest.read-only, so it never replaces
 #   the lock holder's) and prints a compact summary to stdout, sized for a
-#   harness's 2,000-character hook preview: identity, lock, role, wake-queue
+#   harness's 2,000-byte hook preview: identity, lock, role, wake-queue
 #   count, in-flight ids, held count, and one line per section naming the
 #   digest line where that section starts. The bounded child appends the
 #   summary to a parent-owned temporary file that the parent prints when the
 #   child ends, so no detached grandchild holds the hook's output pipe; if that
 #   file or the digest file cannot be written, the full digest prints inline.
+#   Before variable-sized content, both surfaces expose the placement bullet
+#   from data/captain-shared.md identified by its existing full-rule pointer
+#   captain-shared.d/dell-first.md (not its changeable label or policy text).
+#   The summary requires reading that digest prefix first; missing/unreadable
+#   sources or a missing bullet are disclosed rather than inventing policy.
 #   Always exits 0: this is a reporting command, not a gate. A lock refusal is
 #   reported as a loud banner, never a silent failure or a non-zero exit that
 #   would make an agent skip the rest of the digest.
@@ -748,12 +753,13 @@ axi_row_ids() {
 }
 axi_row_count() { awk '/^  / { n++ } END { print n + 0 }'; }
 
-# cap_words <max>: at most <max> space-separated words of stdin and at most 200
-# characters, then "+N more", so no summary list can push the summary past the
+# cap_words <max>: at most <max> space-separated words of stdin and at most 80
+# characters, then "+N more", reserving preview space for the placement rule.
+# No summary list can push the summary past the
 # hook preview.
 cap_words() {
   awk -v max="$1" '{ for (i = 1; i <= NF; i++) { n++
-      if (n <= max && length(out) + length($i) < 200) { out = out (out ? " " : "") $i; kept++ } } }
+      if (n <= max && length(out) + length($i) < 80) { out = out (out ? " " : "") $i; kept++ } } }
     END { if (n > kept) out = out " +" (n - kept) " more"; print out }'
 }
 
@@ -927,6 +933,31 @@ EOF
   fi
 }
 
+# Select by the stable full-rule reference, never by a captain's wording or
+# host names. Fold Markdown continuation lines into the same bullet so its
+# operative requirement and pointer travel together on both delivery surfaces.
+placement_rule() {
+  local source=$DATA/captain-shared.md
+  if [ ! -f "$source" ]; then
+    printf 'placement rule: ABSENT source %s; no rule available.\n' "$source"
+  elif [ ! -r "$source" ]; then
+    printf 'placement rule: unreadable source %s; no rule available.\n' "$source"
+  else
+    awk '
+      function emit() {
+        if (bullet ~ /captain-shared[.]d\/dell-first[.]md/) { print bullet; found=1; exit }
+      }
+      /^[-*] / { emit(); bullet=$0; next }
+      /^[[:space:]]+[^[:space:]]/ { if (bullet != "") { line=$0; sub(/^[[:space:]]+/, "", line); bullet=bullet " " line }; next }
+      { emit(); bullet="" }
+      END {
+        if (!found) emit()
+        if (!found) print "placement rule: no bullet referencing captain-shared.d/dell-first.md in " FILENAME
+      }
+    ' "$source"
+  fi
+}
+
 AGENTS_START_HASH=
 if [ "$REEMIT" -eq 0 ] && [ "$SESSION_SOURCE" = startup ]; then
   AGENTS_START_HASH=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
@@ -970,10 +1001,16 @@ else
   summary_line 'SESSION START - %s\n' "$FM_HOME"
 fi
 if [ -n "$DIGEST_FILE" ]; then
-  summary_line 'Full digest: %s (each line below names the digest line, Lnn, where its section starts)\n' "$DIGEST_FILE"
+  summary_line 'Full digest: %s (section pointers: Lnn)\n' "$DIGEST_FILE"
 fi
 # shellcheck disable=SC2016 # Backticks are literal prompt markup.
-summary_line 'This shell'"'"'s working directory persists; never run a top-level `cd`/`pushd`/`popd` here - use absolute paths, `git -C`, or `( cd ... && ... )`.\n'
+summary_line 'Shell directory persists: never run a top-level `cd`/`pushd`/`popd` here; use absolute paths or `( cd ... && ... )`.\n'
+
+PLACEMENT_RULE=$(placement_rule)
+PLACEMENT_AT=L1
+[ -n "$DIGEST_FILE" ] || PLACEMENT_AT=inline
+summary_line 'Read FIRST (%s): placement rule from data/captain-shared.md\n%s\n' "$PLACEMENT_AT" "$PLACEMENT_RULE"
+printf 'PLACEMENT RULE - %s/captain-shared.md\n%s\n' "$DATA" "$PLACEMENT_RULE"
 
 if [ "$REEMIT" -eq 1 ]; then
   section "SESSION START (CONTEXT RE-EMIT) - $FM_HOME"
@@ -1221,7 +1258,7 @@ SUP_NOTE=
 if [ -n "$DIGEST_FILE" ] && grep -q '^\(PI\|OMP\)_WATCH_EXTENSION:' "$DIGEST_FILE" 2>/dev/null; then
   SUP_NOTE='; a primary extension is NOT loaded - its restart line is there'
 fi
-summary_line 'supervision (%s): the operating block for harness %s%s\n' \
+summary_line 'supervision (%s): harness %s%s\n' \
   "$SUP_AT" "$PRIMARY_HARNESS" "$SUP_NOTE"
 
 # --- 5. read-once contract -------------------------------------------------
@@ -1446,7 +1483,7 @@ for f in projects secondmates captain captain-shared learnings; do
     CONTEXT_LIST="$CONTEXT_LIST $f.md"
   fi
 done
-summary_line 'context (%s): %s/{%s}\n' "$CONTEXT_AT" "$DATA" "$(printf '%s' "${CONTEXT_LIST# }" | tr ' ' ',')"
+summary_line 'context (%s): data/{%s}\n' "$CONTEXT_AT" "$(printf '%s' "${CONTEXT_LIST# }" | tr ' ' ',')"
 
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
