@@ -444,17 +444,70 @@ def resume_frozen(actors):
         raise OSError('cannot verify/resume frozen PIDs: ' + ','.join(unreadable))
 
 
+def user_manager(uid):
+    """The systemd user manager PID 1 names for user@UID.service, or None.
+
+    Birth-checked: the same kernel generation is read on both sides of the
+    second query, so the PID it named was this process throughout.
+    """
+    def named():
+        result = subprocess.run(['systemctl', 'show', 'user@%d.service' % uid,
+                                 '-p', 'MainPID', '--value'],
+                                capture_output=True, text=True, timeout=5)
+        value = result.stdout.strip()
+        return int(value) if result.returncode == 0 and value.isdigit() else 0
+    try:
+        pid = named()
+        before = kernel(pid) if pid > 1 else None
+        if not before or before['uid'] != uid or named() != pid:
+            return None
+        return before if same(before, kernel(pid)) else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def root_created(pid, manager):
+    """True only on root-authored proof that root code created this process.
+
+    Linux only. Proof is the user manager PID 1 names (manager, birth-checked),
+    its PAM helper (a manager child still in the manager's session; services get
+    their own), or a live root-owned parent other than PID 1 born before it.
+    Residual risk: a root subreaper other than PID 1 (e.g. a container shim)
+    can adopt a user orphan, and a root launcher (sudo, su) can exec a
+    user-chosen program; the kernel exposes neither, so a non-dumpable process
+    reached that way is skipped too.
+    """
+    item = kernel(pid)
+    if sys.platform != 'linux' or not item:
+        return False
+    if manager and (same(item, manager) or (item['ppid'] == manager['pid']
+                                            and item['sid'] == manager['sid'])):
+        return True
+    parent = kernel(item['ppid']) if item['ppid'] > 1 else None
+    return bool(parent and parent['uid'] == 0 and parent['birth'][-1] <= item['birth'][-1]
+                and same(item, after := kernel(pid)) and after['ppid'] == parent['pid'])
+
+
 def census(home):
     """Every live effective-owner process, without executable/name filters.
 
     Persistent unreadability is an incomplete census, never evidence that an
-    actor is outside this home. process() bounds transient re-observations.
+    actor is outside this home, unless root_created() proves root code made it.
+    process() bounds transient re-observations.
     """
     owner_uid = home.stat().st_uid
     rows = []
     inspected = 0
+    manager = False  # looked up once, only when an unreadable process needs it
     for pid, _ in inventory(owner_uid):
-        item = process(pid)
+        try:
+            item = process(pid)
+        except OSError:
+            if manager is False:
+                manager = user_manager(owner_uid) if sys.platform == 'linux' else None
+            if root_created(pid, manager):
+                continue
+            raise
         if not item or item['uid'] != owner_uid:
             continue
         inspected += 1

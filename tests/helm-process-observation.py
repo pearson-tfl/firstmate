@@ -82,6 +82,70 @@ class KernelObservation(unittest.TestCase):
         self.assertIn(os.getpid(), pids)
         self.assertNotIn(384, pids)
 
+def identity(pid, ppid, uid, born, sid=None):
+    return {'pid': pid, 'ppid': ppid, 'uid': uid, 'birth': ['boot', born],
+            'stopped': False, 'pgid': sid or pid, 'sid': sid or pid}
+
+
+class UnreadableSameOwner(unittest.TestCase):
+    """Dell shape: kernel-refused environ reads of root-created same-owner processes."""
+    ME = os.geteuid()
+    TABLE = {
+        1: identity(1, 0, 0, 1),
+        987: identity(987, 1, ME, 1029),           # user manager PID 1 names
+        1031: identity(1031, 987, ME, 1032, 987),  # its PAM helper, manager session
+        1500: identity(1500, 987, ME, 2000),       # a user service: own session
+        88520: identity(88520, 1, 0, 3000),        # root sshd-session
+        88528: identity(88528, 88520, ME, 3001),   # privilege-dropped child
+        3511039: identity(3511039, 1, ME, 4000),   # op daemon, reparented to PID 1
+        5000: identity(5000, 5001, ME, 6000),
+        5001: identity(5001, 1, 0, 7000),          # root PID born after its "child"
+    }
+
+    def census(self, unreadable, manager=987):
+        def process(pid):
+            if pid in unreadable:
+                raise OSError('process ' + str(pid) + ' remains unreadable: Permission denied')
+            return dict(self.TABLE[pid], argv=['x'], env={})
+        with tempfile.TemporaryDirectory() as home, \
+                patch.object(processes.sys, 'platform', 'linux'), \
+                patch.object(processes, 'inventory', return_value=[(p, 0) for p in unreadable]), \
+                patch.object(processes, 'process', side_effect=process), \
+                patch.object(processes, 'kernel', side_effect=self.TABLE.get), \
+                patch.object(processes, 'user_manager',
+                             return_value=self.TABLE.get(manager)):
+            return processes.census(Path(home).resolve())
+
+    def test_root_created_unreadable_processes_do_not_block_the_census(self):
+        observed = self.census([987, 1031, 88528])
+        self.assertEqual((observed['inspected'], observed['consumers']), (0, []))
+
+    def test_unreadable_processes_that_could_carry_the_seat_still_refuse(self):
+        cases = {'reparented user daemon': 3511039, 'user service of the manager': 1500,
+                 'root parent born after the child': 5000}
+        for name, pid in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(OSError, str(pid)):
+                self.census([pid])
+        with self.assertRaisesRegex(OSError, '987'):
+            self.census([987], manager=None)  # no system-manager attestation
+
+    def test_user_manager_is_the_birth_stable_pid_the_system_manager_names(self):
+        def run(answer, kernel):
+            with tempfile.TemporaryDirectory() as shim:
+                Path(shim, 'systemctl').write_text('#!/bin/sh\n' + answer + '\n')
+                os.chmod(Path(shim, 'systemctl'), 0o755)
+                with patch.dict(os.environ, {'PATH': shim + os.pathsep + os.environ['PATH']}), \
+                        patch.object(processes, 'kernel', side_effect=kernel):
+                    return processes.user_manager(self.ME)
+        manager = self.TABLE[987]
+        self.assertEqual(run('echo 987', lambda pid: manager), manager)
+        self.assertIsNone(run('echo 0', lambda pid: manager))
+        self.assertIsNone(run('exit 1', lambda pid: manager))
+        self.assertIsNone(run('echo 987', lambda pid: dict(manager, uid=0)))
+        reads = iter([manager, dict(manager, birth=['boot', 9999])])
+        self.assertIsNone(run('echo 987', lambda pid: next(reads)))
+
+
 class FakeDarwinLibc:
     """Negative kernel-read data only: an exiting flag can never grant anything."""
 
