@@ -2,13 +2,16 @@
 import os
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv.pop(1))
 import fm_helm_process as processes
+import fm_helm_transfer as transfer
 
 
 class KernelObservation(unittest.TestCase):
@@ -64,6 +67,75 @@ class KernelObservation(unittest.TestCase):
             with patch.dict(os.environ, {'PATH': shim + os.pathsep + os.environ['PATH']}):
                 rows = processes.inventory()
         self.assertIn(os.getpid(), [pid for pid, _ in rows])
+
+class FakeDarwinLibc:
+    """Negative kernel-read data only: an exiting flag can never grant anything."""
+
+    def __init__(self, flag=0, status=0, size=648):
+        self.flag, self.status, self.size = flag, status, size
+
+    def proc_pidinfo(self, *unused):
+        return 0  # the kernel refuses to describe the process
+
+    def sysctl(self, mib, count, buf, size, *unused):
+        if self.status:
+            return self.status
+        size._obj.value = self.size
+        if self.size:
+            struct.pack_into('=i', buf, 32, self.flag)
+        return 0
+
+
+class ExitingProcess(unittest.TestCase):
+    def darwin(self, libc):
+        return (patch.object(processes.ctypes, 'CDLL', lambda *a, **k: libc),
+                patch.object(processes.sys, 'platform', 'darwin'),
+                patch.object(processes, '_BOOT', 'test-boot'))
+
+    def test_only_the_kernel_exiting_flag_counts_as_exiting(self):
+        cases = {'P_WEXIT set': (FakeDarwinLibc(flag=0x6004), True),
+                 'flag clear': (FakeDarwinLibc(flag=0x4004), False),
+                 'short read': (FakeDarwinLibc(flag=0x2000, size=0), False),
+                 'failed read': (FakeDarwinLibc(flag=0x2000, status=-1), False)}
+        for name, (libc, expected) in cases.items():
+            with self.subTest(name), patch.object(processes.ctypes, 'CDLL', lambda *a, **k: libc):
+                self.assertIs(processes.mac_exiting(os.getpid()), expected)
+
+    def test_unreadable_process_is_gone_only_when_flagged_exiting(self):
+        exiting, other = self.darwin(FakeDarwinLibc(flag=0x2000)), self.darwin(FakeDarwinLibc())
+        with exiting[0], exiting[1], exiting[2]:
+            self.assertIsNone(processes.kernel(os.getpid()))
+        with other[0], other[1], other[2]:
+            with self.assertRaisesRegex(OSError, 'unreadable kernel process identity'):
+                processes.kernel(os.getpid())
+
+
+class PaneServerGone(unittest.TestCase):
+    def test_snapshot_refuses_cleanly_when_the_tmux_server_reads_as_gone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary, 'home')
+            state = home / 'state'
+            state.mkdir(parents=True)
+            (state / '.lock').write_text('lock')
+            (state / '.lock-session').write_text('session\n')
+            leader = {'pid': 111, 'ppid': 1, 'uid': os.getuid(), 'birth': ['boot', 1],
+                      'sid': 111, 'pgid': 111, 'stopped': False}
+            item = dict(leader, argv=['/usr/local/bin/claude'],
+                        env={'FM_HOME': str(home), 'FM_LOCK_HOLDER': 'claude'})
+            owner = {'transport': 'tmux', 'hook_adopted': True, 'kernel': dict(leader),
+                     'session': 'session'}
+            subject = object.__new__(transfer.Transfer)
+            subject.h = SimpleNamespace(home=home, state=state, owner=lambda: owner,
+                                        claim=lambda unused: None)
+            subject.args = SimpleNamespace(pane='%0', socket='private')
+            # kernel() returns None for a server that exited or is flagged exiting.
+            subject.pane = lambda unused: {'dead': False, 'pid': 111, 'pane': '%0', 'server': None}
+            with patch.object(transfer.processes, 'tree', return_value=[leader]), \
+                    patch.object(transfer.processes, 'process', return_value=item), \
+                    patch.object(transfer.processes, 'ancestor', return_value=False), \
+                    patch.object(transfer.processes, 'kernel', return_value=leader):
+                with self.assertRaisesRegex(transfer.Refused, 'unprovable or foreign'):
+                    subject.snapshot()
 
 
 unittest.main()

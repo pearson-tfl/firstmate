@@ -200,7 +200,7 @@ class Transfer:
         leader = processes.kernel(pane['pid'])
         if (not leader or leader['uid'] != item['uid'] or leader['sid'] != leader['pid']
                 or leader['pgid'] != leader['sid'] or item['sid'] != leader['sid']
-                or pane['server']['sid'] == leader['sid']):
+                or not pane['server'] or pane['server']['sid'] == leader['sid']):
             raise Refused('original pane kernel session is unprovable or foreign')
         members = processes.session_members(leader['sid'], leader['uid'])
         return {'owner': owner, 'session': session, 'argv': item['argv'],
