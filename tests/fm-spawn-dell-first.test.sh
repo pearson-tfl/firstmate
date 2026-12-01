@@ -252,7 +252,7 @@ refused 'correct or omit --needs-tool'
 pass 'unknown-tool advice on Dell does not suggest an ignored Mac reason'
 
 make_case non-resource-reason
-OUT=$(ship --mac-reason 'no Hetzner partner home')
+OUT=$(ship --mac-reason 'account: no Hetzner partner home')
 STATUS=$?
 refused 'identify a Mac-only resource'
 logged 'refused:'
@@ -270,11 +270,11 @@ for reason in \
   'follow-up of the Mac-run task; remote partner did not pick up the handoff' \
   'Neon via agy runs only on the Mac' \
   'Mac-only work'; do
-  OUT=$(ship --mac-reason "$reason")
+  OUT=$(ship --mac-reason "mac-config: $reason")
   STATUS=$?
   refused 'identify a Mac-only resource'
 done
-pass 'charters, C8, clone gaps, urgency and worker CLI preference are not Mac resources'
+pass 'categorized charters, C8, clone gaps, urgency and worker CLI preference are not Mac resources'
 
 make_case implicit-no-partner
 rm "$HOME_DIR/data/secondmates.md"
@@ -486,13 +486,32 @@ assert_contains "$OUT" "FM_HOME=$PARENT bin/fm-backlog-handoff.sh childdell room
 case "$OUT" in *otherdell*) fail "refusal named another home's partner: $OUT" ;; esac
 pass "a secondmate home is pointed at its Dell partner in the parent's registry"
 
+reason_case=0
+for reason in 'charter rule 4' 'no partner home' 'macos-tools:' 'macos-tools:   ' ': Xcode' 'unknown: example'; do
+  reason_case=$((reason_case + 1))
+  make_case "invalid-reason-$reason_case"
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  refused '--mac-reason requires'
+  logged 'refused:'
+done
+pass 'bare boilerplate, unknown categories and empty explanations refuse'
+
 make_case reason
-OUT=$(ship --mac-reason $'Mac-only files:\n~/Documents/x')
+OUT=$(ship --mac-reason $'macos-tools:\nGUI proof needs /Applications/Xcode.app on this Mac')
 STATUS=$?
-launched_with 'Mac-only files: ~/Documents/x'
+launched_with 'macos-tools: GUI proof needs /Applications/Xcode.app on this Mac'
 [ ! -e "$PROBE_LOG" ] || fail 'a written reason needs no Dell read'
-logged 'mac: Mac-only files: ~/Documents/x$'
-pass 'a written reason starts on the Mac, lands in meta as one line, and is logged'
+logged 'mac: macos-tools: GUI proof needs /Applications/Xcode.app on this Mac$'
+pass 'a categorized reason starts on the Mac, lands in meta as one line, and is logged'
+
+for category in account mac-config route john; do
+  make_case "reason-$category"
+  OUT=$(ship --mac-reason "$category: needs the Outlook mailbox login on this Mac")
+  STATUS=$?
+  launched_with "$category: needs the Outlook mailbox login on this Mac"
+done
+pass 'the category vocabulary matches the overlapping placement change'
 
 resource_case=0
 for reason in \
@@ -506,9 +525,9 @@ for reason in \
   'C8 refuses AHR commits; the proof drives this Mac launchd job'; do
   resource_case=$((resource_case + 1))
   make_case "resource-$resource_case"
-  OUT=$(ship --mac-reason "$reason")
+  OUT=$(ship --mac-reason "mac-config: $reason")
   STATUS=$?
-  launched_with "$reason"
+  launched_with "mac-config: $reason"
   [ ! -e "$PROBE_LOG" ] || fail 'a Mac-only resource needs no remote probe'
 done
 pass 'genuine Mac resources remain usable and the exact stated reason is recorded'
@@ -525,16 +544,35 @@ OUT=$(FM_TEST_SSH_FAILURE=1 ship)
 STATUS=$?
 refused 'Dell not readable: the Dell did not answer'
 assert_contains "$OUT" 'warning' 'an unreadable Dell warns'
-logged 'refused: Dell not readable: the Dell did not answer'
-pass 'an unreadable Dell warns and refuses ordinary Mac work'
+assert_contains "$OUT" 'repair the worker-host connection or AHR placement probe' 'refusal names what to repair'
+logged 'refused: worker placement not readable:'
+pass 'an unreadable Dell warns, refuses a Mac start and names the repair'
 
 make_case no-placement
 rm "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py"
 OUT=$(ship)
 STATUS=$?
-refused 'no AHR placement probe'
-logged 'refused: no AHR placement probe'
-pass 'a missing AHR placement probe refuses instead of authorizing the Mac'
+refused 'worker placement not readable: no AHR placement probe'
+assert_contains "$OUT" 'repair the worker-host connection or AHR placement probe' 'missing probe names repair'
+logged 'refused: worker placement not readable:'
+pass 'a missing AHR placement probe refuses a Mac start'
+
+make_case broken-placement
+printf 'raise RuntimeError("broken settings")\n' > "$AHR_DIR/ops/claude-lane/placement.py"
+OUT=$(ship)
+STATUS=$?
+refused 'AHR placement probe failed to load: broken settings'
+logged 'refused: worker placement not readable:'
+pass 'a broken AHR module refuses instead of falling back'
+
+make_case unreadable-and-full
+two_hosts
+printf '%s\n' "$LOW" > "$READING"
+OUT=$(FM_TEST_HETZ_FAILURE=1 ship)
+STATUS=$?
+refused 'hetzner-ax102 not readable:'
+assert_contains "$OUT" 'Dell has no room:' 'refusal retains the readable capacity result'
+pass 'a full host does not turn an unreadable host into Mac permission'
 
 make_case tool-gap
 OUT=$(ship --needs-tool plaud)
@@ -597,21 +635,65 @@ assert_contains "$OUT" 'Dell 1-minute load 26' 'Dell relaunch rechecks load'
 [ "$(tr '\n' ' ' < "$PROBE_LOG.load")" = '26 ' ] || fail 'relaunch did not read fresh local load'
 pass 'Dell relaunch retains placement but refuses a fresh high load before delivery'
 
+for action in relaunch harness-switch; do
+  make_case "$action-unplaced"
+  OUT=$(FM_TEST_KERNEL=Linux ship)
+  STATUS=$?
+  expect_code 0 "$STATUS" "initial worker-host launch: $OUT"
+  agent_free_endpoint
+  cp "$HOME_DIR/state/$ID.meta" "$CASE_DIR/prior.meta"
+  : > "$LAUNCH_LOG"
+  ARGS=(--relaunch)
+  [ "$action" != harness-switch ] || ARGS+=(--harness pi)
+  OUT=$(spawn "$ID" "${ARGS[@]}")
+  STATUS=$?
+  [ "$STATUS" -ne 0 ] || fail "$action bypassed placement: $OUT"
+  assert_contains "$OUT" 'the Dell has room' 'replacement names the remote route'
+  [ ! -s "$LAUNCH_LOG" ] || fail 'refused replacement received a launch'
+  cmp -s "$CASE_DIR/prior.meta" "$HOME_DIR/state/$ID.meta" || fail 'refused replacement changed its record'
+  logged 'refused: the Dell has room'
+done
+pass 'relaunch and harness switch gate an unplaced worker before launch or record mutation'
+
 make_case relaunch
-OUT=$(ship --mac-reason 'Outlook mailbox session on this Mac')
+OUT=$(ship --mac-reason 'account: Outlook mailbox session on this Mac')
 STATUS=$?
-launched_with 'Outlook mailbox session on this Mac'
+launched_with 'account: Outlook mailbox session on this Mac'
 : > "$LAUNCH_LOG"
 agent_free_endpoint
 OUT=$(spawn "$ID" --relaunch)
 STATUS=$?
-expect_code 0 "$STATUS" "relaunch is never placed: $OUT"
-[ ! -e "$PROBE_LOG" ] || fail 'relaunch read the Dell'
-grep -qxF 'mac_reason=Outlook mailbox session on this Mac' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
+expect_code 0 "$STATUS" "relaunch with a valid recorded reason: $OUT"
+[ ! -e "$PROBE_LOG" ] || fail 'explicit Mac need should not read the Dell'
+grep -qxF 'mac_reason=account: Outlook mailbox session on this Mac' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
+[ "$(grep -c '^mac_reason=' "$HOME_DIR/state/$ID.meta")" = 1 ] || fail 'relaunch duplicated mac_reason'
+[ "$(wc -l < "$HOME_DIR/state/mac-placement.log" | tr -d ' ')" = 2 ] || fail 'relaunch did not log its admission'
+OUT=$(spawn "$ID" --relaunch --harness pi)
+STATUS=$?
+expect_code 0 "$STATUS" "harness switch with a valid recorded reason: $OUT"
+grep -qxF 'harness=pi' "$HOME_DIR/state/$ID.meta" || fail 'harness switch did not switch'
+[ "$(wc -l < "$HOME_DIR/state/mac-placement.log" | tr -d ' ')" = 3 ] || fail 'harness switch did not log its admission'
 OUT=$(spawn "$ID" --relaunch --mac-reason x)
 STATUS=$?
 [ "$STATUS" -ne 0 ] || fail "relaunch must refuse a new placement flag: $OUT"
-pass 'relaunch is untouched by placement and keeps mac_reason'
+pass 'relaunch and harness switch revalidate and log a valid recorded Mac reason'
+
+# Legacy free text is not grandfathered by either replacement path.
+awk '!/^mac_reason=/' "$HOME_DIR/state/$ID.meta" > "$CASE_DIR/legacy.meta"
+printf 'mac_reason=charter rule 4\n' >> "$CASE_DIR/legacy.meta"
+cp "$CASE_DIR/legacy.meta" "$HOME_DIR/state/$ID.meta"
+for action in relaunch harness-switch; do
+  : > "$LAUNCH_LOG"
+  ARGS=(--relaunch)
+  [ "$action" != harness-switch ] || ARGS+=(--harness codex)
+  OUT=$(spawn "$ID" "${ARGS[@]}")
+  STATUS=$?
+  [ "$STATUS" -ne 0 ] || fail "$action admitted a legacy boilerplate reason: $OUT"
+  assert_contains "$OUT" '--mac-reason requires' 'legacy reason must meet current syntax'
+  [ ! -s "$LAUNCH_LOG" ] || fail 'legacy reason replacement received a launch'
+  cmp -s "$CASE_DIR/legacy.meta" "$HOME_DIR/state/$ID.meta" || fail 'refusal changed legacy record'
+done
+pass 'neither replacement path trusts a bare boilerplate recorded reason'
 
 for kind in ship scout; do
   make_case "other-linux-$kind"
@@ -627,7 +709,7 @@ done
 pass 'non-Dell Linux ship and scout remain untouched, even at high load'
 
 make_case batch
-OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='Mac launchd job com.example.demo needs live proof')
+OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='route: Mac launchd job com.example.demo needs live proof')
 STATUS=$?
-launched_with 'Mac launchd job com.example.demo needs live proof'
+launched_with 'route: Mac launchd job com.example.demo needs live proof'
 pass 'batch shares the Mac reason'

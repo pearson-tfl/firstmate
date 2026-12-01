@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only|direct-main> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only|direct-main> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason '<category>: <why>'] [--needs-tool <lane-tool>]...
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--resume-session <prompt-file>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--required-skill <name>]... [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--required-skill <name>]... [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason '<category>: <why>'] [--needs-tool <lane-tool>]...
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   Generated Claude launches of secondmate st-peters-pm explicitly pass
 #   --remote-control; other seats and workers are unchanged.
@@ -14,7 +14,7 @@
 #   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates); every
 #   relaunch of such a task restarts its proof window and leaves a fresh record.
 #   Worker placement on Mac/Dell homes: docs/configuration.md "Dell-first placement".
-#   --mac-reason <words> declares a Mac resource; --needs-tool <lane-tool> filters hosts.
+#   --mac-reason '<category>: <why>' declares a Mac resource; --needs-tool <lane-tool> filters hosts.
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (.agents/firstmate-supervisor.md section 7); data/projects.md holds the captain's
@@ -1404,7 +1404,7 @@ if [ -n "$REQUIRED_SKILLS" ]; then
 fi
 if [ "$MAC_REASON_SET" -eq 1 ] || [ "${#NEEDS_TOOL_ARGS[@]}" -gt 0 ]; then
   [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] || {
-    echo "error: --mac-reason and --needs-tool apply only to a fresh ship or scout spawn; a relaunch keeps the task's recorded placement" >&2
+    echo "error: --mac-reason and --needs-tool apply only to a fresh ship or scout spawn; a relaunch revalidates the task's recorded Mac reason" >&2
     exit 1
   }
 fi
@@ -4762,17 +4762,26 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
+# Worker-host placement (bin/fm-dell-first.py owns the decision). On a Mac it
+# also covers replacements, including harness switches: revalidate their recorded
+# reason before launch wiring or task-record mutation; never move existing work here.
+# A missing brief is refused below without a worker-host read.
 SPAWN_MAC_REASON='' SPAWN_LOCAL_HOST=$(uname -s)
 [ "$SPAWN_LOCAL_HOST" = Darwin ] || SPAWN_LOCAL_HOST=$(hostname -s)
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
-  { [ "$SPAWN_LOCAL_HOST" = Darwin ] || [ "$SPAWN_LOCAL_HOST" = dell-v100 ]; }; then
+if [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
+  { [ "$SPAWN_LOCAL_HOST" = Darwin ] || { [ "$RELAUNCH" -eq 0 ] && [ "$SPAWN_LOCAL_HOST" = dell-v100 ]; }; }; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    MAC_REASON=$(fm_meta_get "$RELAUNCH_META" mac_reason)
+  fi
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
     --log "$STATE/mac-placement.log")
   [ "$SPAWN_LOCAL_HOST" = Darwin ] || placement_args+=(--dell)
   for needs_tool in ${NEEDS_TOOL_ARGS[@]+"${NEEDS_TOOL_ARGS[@]}"}; do
     placement_args+=(--needs-tool "$needs_tool")
   done
-  SPAWN_MAC_REASON=$(python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}") || exit 1
+  placement_reason=$(python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}") || exit 1
+  # preserve_relaunch_meta keeps the original reason exactly once.
+  [ "$RELAUNCH" -eq 1 ] || SPAWN_MAC_REASON=$placement_reason
 fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   git -C "$PROJ_ABS" rev-parse --git-dir >/dev/null 2>&1 &&

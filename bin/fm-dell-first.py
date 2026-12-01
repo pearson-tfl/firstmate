@@ -2,6 +2,10 @@
 """Place fresh Mac/Dell ships and scouts via registered worker hosts.
 --dell permits local fallback below load 12, checked again with --check-dell-load.
 The Mac requires an explicit reason identifying a Mac-only resource.
+--mac-reason takes '<category>: <specific Mac-only need>':
+account (Mac-only credential), mac-config (live Mac configuration), macos-tools
+(macOS-only tool or attached device), route (Mac launchd job), or john
+(explicitly requested Mac session); the need must still name the resource.
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the validated one-line mac_reason and exits 0
 to start on the Mac (empty stdout on Dell); exits 1 with the refusal on stderr.
@@ -27,6 +31,8 @@ sys.dont_write_bytecode = True
 AHR = Path.home() / "Code/Agent-Harness-Reconfig"
 TOOLS_SECONDS = 60
 DEFAULT_HOST_PREFERENCE = ("hetzner-ax102", "dell")
+MAC_ONLY_CATEGORIES = ("account", "mac-config", "macos-tools", "route", "john")
+MAC_REASON_FORM = "'<category>: <specific Mac-only need>'"
 
 
 class Unreadable(Exception):
@@ -213,7 +219,7 @@ def refuse(placement, host, route, local_dell=False):
     how = f"hand it to the {name(placement, host)} partner with {route}"
     message = f"{where} has room, so this worker belongs there: {how}"
     if not local_dell:
-        message += (". To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
+        message += (f". To start it on the Mac, give --mac-reason {MAC_REASON_FORM} "
                     "identifying a Mac-only resource. Use --needs-tool <tool> to "
                     "filter remote hosts by a required lane tool, not to authorize the Mac")
     raise ValueError(message)
@@ -263,6 +269,26 @@ def mac_resource(reason):
         reason, re.I))
 
 
+def mac_reason(text):
+    """A categorized, nonempty Mac-only declaration whose need names its resource."""
+    reason = one_line(text)
+    if not reason:
+        return ""
+    category, separator, need = reason.partition(":")
+    need = need.strip()
+    if category not in MAC_ONLY_CATEGORIES or not separator or not need:
+        raise ValueError(f"--mac-reason requires {MAC_REASON_FORM}, "
+                         f"category one of {', '.join(MAC_ONLY_CATEGORIES)}")
+    if not mac_resource(need):
+        raise ValueError("--mac-reason must identify a Mac-only resource "
+                         "(local private files, a live Mac process/launchd job, "
+                         "GUI, or a named Mac login/MCP session); a missing partner "
+                         "or clone, charter, C8, worker CLI preference, urgency or "
+                         "remote capacity is not enough. Route ordinary work to "
+                         "hetzner-ax102, then Dell; report provisioning blockers")
+    return f"{category}: {need}"
+
+
 def check_dell_load():
     """A fresh local load reading, independent of the remote room probe."""
     try:
@@ -276,15 +302,8 @@ def check_dell_load():
 
 def place(args):
     """Use shared remote placement; only the Dell permits a local fallback."""
-    reason = "" if args.dell else one_line(args.mac_reason)
+    reason = "" if args.dell else mac_reason(args.mac_reason)
     if reason:
-        if not mac_resource(reason):
-            raise ValueError("--mac-reason must identify a Mac-only resource "
-                             "(local private files, a live Mac process/launchd job, "
-                             "GUI, or a named Mac login/MCP session); a missing partner "
-                             "or clone, charter, C8, worker CLI preference, urgency or "
-                             "remote capacity is not enough. Route ordinary work to "
-                             "hetzner-ax102, then Dell; report provisioning blockers")
         return reason
     routes = host_routes(args.home, args.task)
     hosts = [h for h in ordered_hosts(args.home, routes) if not args.dell or h != "dell"]
@@ -296,6 +315,7 @@ def place(args):
     placement, cfg = load_placement() if hosts else (None, None)
     validate_tools(args.needs_tool, args.dell)
     reasons = []
+    unreadable = False
     for host in hosts:
         label = name(placement, host)
         try:
@@ -305,6 +325,7 @@ def place(args):
                 continue
             fault = host_room(placement, cfg, args.project, host)
         except Unreadable as exc:
+            unreadable = True
             reasons.append(f"{label} not readable: " + one_line(exc))
             print(f"warning: {reasons[-1]}", file=sys.stderr)
             continue
@@ -314,6 +335,8 @@ def place(args):
         refuse(placement, host, routes[host], args.dell)
     if args.dell:
         return check_dell_load()
+    if unreadable:
+        raise Unreadable("; ".join(reasons))
     raise ValueError("; ".join(reasons) + "; no remote worker host is usable; "
                      "defer ordinary work or report the blocker, not a Mac fallback. "
                      "Mac-only work requires --mac-reason naming its resource")
@@ -336,15 +359,21 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--home", required=True)
-    parser.add_argument("--mac-reason", default="")
+    parser.add_argument("--mac-reason", default="", metavar="CATEGORY: NEED",
+                        help="explicit Mac-only requirement; see categories above")
     parser.add_argument("--needs-tool", action="append", default=[])
     parser.add_argument("--log", default="")
     args = parser.parse_args()
     try:
         reason = check_dell_load() if args.check_dell_load else place(args)
     except (Unreadable, ValueError) as exc:
-        print(f"error: spawn refused: {exc}", file=sys.stderr)
-        log(args.log, args.task, f"refused: {exc}")
+        detail = str(exc)
+        if isinstance(exc, Unreadable):
+            detail = ("worker placement not readable: " + one_line(exc)
+                      + "; repair the worker-host connection or AHR placement probe and retry"
+                      + ("" if args.dell else f", or give --mac-reason {MAC_REASON_FORM}"))
+        print(f"error: spawn refused: {detail}", file=sys.stderr)
+        log(args.log, args.task, f"refused: {detail}")
         return 1
     if args.check_dell_load:
         return 0
