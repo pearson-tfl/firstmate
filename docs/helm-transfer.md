@@ -41,7 +41,9 @@ It receives TERM by PGID, a flush grace, then KILL for surviving groups, repeati
 The tmux server and other panes are never signalled. STOP is not an outgoing tmux strategy: tmux resumes stopped pane children.
 The subsequent strict home census refuses any outside or `setsid`-escaped consumer without chasing it; release occurs only after that census is clear.
 Bot-tree stops instead repeatedly discover descendants and verify kernel-stopped state until the birth-bound tree is quiescent, then end it.
-A failed bot freeze resumes only identities observed running beforehand, or names identities it cannot safely verify/resume.
+Every handled bot-tree retirement failure retains the claim and resumes only surviving birth-verified identities observed running before freeze; pre-stopped and replacement actors are never resumed.
+This cleanup also covers journal, identity/read and signal refusals after quiescence, not just freeze or census failure.
+If cleanup itself cannot verify/resume an actor, the refusal names it alongside the original failure.
 The original pane is retained for reverse.
 The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the newly created native Chat and grants that bootstrap generation.
 A published owner record is discovery, not completion of the producer's fenced transaction.

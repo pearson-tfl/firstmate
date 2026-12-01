@@ -39,6 +39,12 @@ PY
   fi
 }
 emit_start
+if [ "${HELM_FIXTURE_PRESTOPPED_CHILD:-}" = 1 ]; then
+  sleep 90 &
+  actor=$!
+  kill -STOP "$actor"
+  printf '%s\n' "$actor" > "$FM_HOME/fixture-prestopped-pid"
+fi
 if [ "${HELM_FIXTURE_DUPLICATE_PROCESS:-}" = 1 ] && [ ! -f "$FM_HOME/fixture-duplicate-pid" ]; then
   # A real shell descendant naturally inherits argv[0]; it is not a new seat.
   (while :; do sleep 1; done) &

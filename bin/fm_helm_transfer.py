@@ -351,27 +351,32 @@ class Transfer:
             unknown = [x for x in self.homes() if x['pid'] not in permitted]
             if unknown:
                 raise Refused('unknown home consumer remains: ' + ','.join(str(x['pid']) for x in unknown))
-        except (OSError, Refused):
-            # A visibility loss after freezing must leave the outgoing actors
-            # running, not indefinitely stopped with their claim still held.
-            processes.resume_frozen(expected.values())
+            put(self.h.private / (label + '-stopping.json'), {'owner': owner, 'tree': list(expected.values())})
+            for actor in sorted(expected.values(), key=lambda x: x['pid'] == owner['kernel']['pid']):
+                current = processes.kernel(actor['pid'])
+                if current:
+                    if not processes.same(actor, current):
+                        raise Refused('PID reused before signal')
+                    os.kill(actor['pid'], signal.SIGKILL)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                remaining = [x for x in expected.values() if processes.same(x, processes.kernel(x['pid']))]
+                if not remaining:
+                    break
+                time.sleep(.1)
+            if remaining or self.homes():
+                raise Refused('home consumer stop not proved; claim retained')
+            put(self.h.private / (label + '-stopped.json'), {'tree': list(expected.values()), 'remaining': []})
+        except BaseException as error:
+            # Every incomplete retirement owns the same cleanup obligation,
+            # including journal/read/signal failures after the first census.
+            # Never resume a replacement, an initially-stopped actor or anyone
+            # outside the actual frozen ancestry. The claim remains retained.
+            try:
+                processes.resume_frozen(expected.values())
+            except OSError as cleanup_error:
+                raise Refused(str(error) + '; ' + str(cleanup_error)) from error
             raise
-        put(self.h.private / (label + '-stopping.json'), {'owner': owner, 'tree': list(expected.values())})
-        for actor in sorted(expected.values(), key=lambda x: x['pid'] == owner['kernel']['pid']):
-            current = processes.kernel(actor['pid'])
-            if current:
-                if not processes.same(actor, current):
-                    raise Refused('PID reused before signal')
-                os.kill(actor['pid'], signal.SIGKILL)
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            remaining = [x for x in expected.values() if processes.same(x, processes.kernel(x['pid']))]
-            if not remaining:
-                break
-            time.sleep(.1)
-        if remaining or self.homes():
-            raise Refused('home consumer stop not proved; claim retained')
-        put(self.h.private / (label + '-stopped.json'), {'tree': list(expected.values()), 'remaining': []})
 
     def homes(self):
         return [item for item in processes.home_processes(self.h.home) if not self.excluded(item)]

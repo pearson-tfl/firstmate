@@ -24,6 +24,11 @@ class InterruptedTransfer(unittest.TestCase):
     def test_managed_identity_survives_a_descendant_inheriting_the_process_name(self):
         self.exercise('inherited-argv')
 
+    def test_presignal_refusal_resumes_only_initially_running_admitted_bot_actors(self):
+        for mode in ('read', 'identity', 'journal', 'signal'):
+            with self.subTest(mode=mode):
+                self.exercise('resume-refusal', refusal_mode=mode)
+
     def test_foreign_home_in_original_session_refuses_before_signalling(self):
         self.exercise('foreign')
 
@@ -35,7 +40,7 @@ class InterruptedTransfer(unittest.TestCase):
             with self.subTest(worker_marker=worker_marker):
                 self.exercise('unknown', worker_marker=worker_marker)
 
-    def exercise(self, fault, *, worker_marker=False):
+    def exercise(self, fault, *, worker_marker=False, refusal_mode='read'):
         code = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(code / 'bin'))
         import fm_helm_process as processes
@@ -93,8 +98,10 @@ class InterruptedTransfer(unittest.TestCase):
             if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
-            if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv'):
+            if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv', 'resume-refusal'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
+            if fault == 'resume-refusal':
+                operator['HELM_FIXTURE_PRESTOPPED_CHILD'] = '1'
             forwarding = None
             stray = None
             try:
@@ -143,6 +150,54 @@ class InterruptedTransfer(unittest.TestCase):
                         ['bash', entry, 'forward', '--socket', socket, '--pane', pane,
                          '--bot', 'firstmate', '--prompt-file', str(root / 'request.md')],
                         env=operator, stdout=log, stderr=subprocess.STDOUT)
+                if fault == 'resume-refusal':
+                    self.assertEqual(forwarding.wait(timeout=30), 0, output.read_text())
+                    incoming = status()
+                    self.assertEqual(incoming['transport'], 'bot')
+                    self.assertTrue(incoming['adopted'])
+                    ready = home / 'fixture-prestopped-pid'
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    prestopped = processes.kernel(int(ready.read_text()))
+                    self.assertTrue(prestopped['stopped'])
+                    self.assertTrue(processes.ancestor(incoming['kernel']['pid'], prestopped['pid']))
+                    evidence = root / 'refusal-observation.json'
+                    refusal = run('python3', str(code / 'tests/helm-stop-refusal.py'),
+                                  str(code), str(evidence), refusal_mode,
+                                  'rollback', '--home', str(home), environment=operator, check=False)
+                    self.assertEqual(refusal.returncode, 74, refusal.stderr)
+                    expected_error = {'read': 'injected pre-signal observation loss',
+                                      'identity': 'PID reused before signal',
+                                      'journal': 'injected stopping-journal acknowledgement loss',
+                                      'signal': 'injected pre-signal syscall refusal'}[refusal_mode]
+                    self.assertIn(expected_error, refusal.stderr)
+                    observed = json.loads(evidence.read_text())
+                    self.assertTrue(observed['injected'])
+                    self.assertTrue(observed['actors'])
+                    self.assertEqual(status()['receipt'], incoming['receipt'])
+                    running = []
+                    for row in observed['after']:
+                        # A resumed short-lived sleep may exit before capture;
+                        # only surviving identical actors have a stop contract.
+                        if not processes.same(row['before'], row['after']):
+                            continue
+                        if row['before']['stopped']:
+                            self.assertTrue(row['after']['stopped'], 'pre-stopped actor was resumed')
+                        else:
+                            running.append(row)
+                            self.assertFalse(row['after']['stopped'], 'initially running actor left frozen')
+                    self.assertTrue(running)
+                    current_root = processes.kernel(incoming['kernel']['pid'])
+                    self.assertTrue(processes.same(incoming['kernel'], current_root))
+                    self.assertFalse(current_root['stopped'])
+                    current_prestopped = processes.kernel(prestopped['pid'])
+                    self.assertTrue(processes.same(prestopped, current_prestopped))
+                    self.assertTrue(current_prestopped['stopped'])
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr)
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
                 if fault == 'inherited-argv':
                     self.assertEqual(forwarding.wait(timeout=30), 0, output.read_text())
                     self.assertEqual(status()['transport'], 'bot')
