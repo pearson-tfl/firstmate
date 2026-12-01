@@ -23,7 +23,7 @@ env -u FM_HOME -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT \
 ## Visibility prerequisite
 
 A transition first checks kernel arguments and environment visibility for every live process whose effective UID is the home owner's.
-Zombies cannot act and are skipped; executable names and worker markers never exempt a process.
+Zombies, and on macOS a process the kernel flags as exiting (`P_WEXIT`), cannot act and are skipped; executable names and worker markers never exempt a process.
 Transient unreadable observations are retried for a bounded interval against the same PID and fresh birth identity.
 A persistent unreadable process refuses before bot-slot, journal, helm, pane or claim mutations, naming the PID in its diagnostic.
 A readable home-bound process outside the attributed seat and operator trees refuses rather than being ignored or killed.

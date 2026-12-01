@@ -77,6 +77,17 @@ def mac_args(pid):
     return [os.fsdecode(v) for v in values[:argc]], pairs(values[argc:])
 
 
+def mac_exiting(pid):
+    """True only when the kernel sets P_WEXIT; any other state stays unreadable."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    buf = ctypes.create_string_buffer(648)  # sizeof(struct kinfo_proc), 64-bit
+    size = ctypes.c_size_t(ctypes.sizeof(buf))
+    if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) or size.value != ctypes.sizeof(buf):
+        return False
+    return bool(struct.unpack_from('=i', buf.raw, 32)[0] & 0x2000)  # extern_proc.p_flag & P_WEXIT
+
+
 def kernel(pid):
     """Immutable identity plus observed parent/stop state; None for dead PIDs."""
     pid = int(pid)
@@ -112,6 +123,8 @@ def kernel(pid):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return None
+            if mac_exiting(pid):
+                return None  # kernel-flagged exiting, like a zombie: it cannot act
             raise OSError('unreadable kernel process identity: ' + str(pid))
         if info.status == 5:  # SZOMB
             return None
@@ -179,7 +192,8 @@ def ancestor(root, child):
 def inventory(owner_uid=None):
     if owner_uid is None:
         owner_uid = os.geteuid()
-    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,euid='],
+    # `uid` is the effective UID in both BSD ps and procps; `euid` is procps-only.
+    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,uid='],
                                   text=True, timeout=5)
     rows = []
     for line in out.splitlines():

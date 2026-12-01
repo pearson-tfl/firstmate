@@ -1,7 +1,9 @@
 """OS-read seam from the empty-argv counterexample; never an admission grant."""
 import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -49,6 +51,19 @@ class KernelObservation(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'process ' + str(os.getpid())
                                         + ' remains unreadable'):
                 processes.process(os.getpid())
+
+
+    def test_inventory_uses_a_column_bsd_ps_also_accepts(self):
+        # macOS ps rejects procps-only keywords; mimic that at the real ps seam.
+        real = shutil.which('ps')
+        with tempfile.TemporaryDirectory() as shim:
+            Path(shim, 'ps').write_text(
+                '#!/bin/sh\ncase "$*" in *euid*) echo "ps: euid: keyword not found" >&2; exit 1;; esac\n'
+                'exec ' + real + ' "$@"\n')
+            os.chmod(Path(shim, 'ps'), 0o755)
+            with patch.dict(os.environ, {'PATH': shim + os.pathsep + os.environ['PATH']}):
+                rows = processes.inventory()
+        self.assertIn(os.getpid(), [pid for pid, _ in rows])
 
 
 unittest.main()
