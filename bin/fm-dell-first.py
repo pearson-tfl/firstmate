@@ -2,9 +2,13 @@
 """Placement for a fresh ship or scout spawn on a Mac home: registered
 worker hosts in preference order (Hetzner, Dell by default), then the Mac.
 
-docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
-owns when this runs. Prints the one-line mac_reason and exits 0 to start on
-the Mac; exits 1 with the refusal on stderr. Either outcome appends one
+docs/configuration.md "Dell-first placement" owns the policy; fm-spawn.sh
+owns when this runs. --mac-reason takes '<category>: <specific Mac-only need>':
+account (Mac-only credential), mac-config (live Mac configuration), macos-tools
+(macOS-only tool or attached device), route (Mac launchd job), or john
+(explicitly requested Mac session).
+Prints the one-line mac_reason and exits 0 to start on the Mac; exits 1 with
+the refusal on stderr. Either outcome appends one
 "<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
 line to --log.
 """
@@ -25,6 +29,7 @@ sys.dont_write_bytecode = True
 AHR = Path.home() / "Code/Agent-Harness-Reconfig"
 TOOLS_SECONDS = 60
 DEFAULT_HOST_PREFERENCE = ("hetzner-ax102", "dell")
+MAC_ONLY_CATEGORIES = ("account", "mac-config", "macos-tools", "route", "john")
 
 
 class Unreadable(Exception):
@@ -33,6 +38,18 @@ class Unreadable(Exception):
 
 def one_line(text):
     return " ".join(str(text).split())
+
+
+def mac_reason(text):
+    """Require a categorized, nonempty Mac-only declaration."""
+    reason = one_line(text)
+    if not reason:
+        return ""
+    category, separator, need = reason.partition(":")
+    if category not in MAC_ONLY_CATEGORIES or not separator or not need.strip():
+        raise ValueError("--mac-reason requires '<category>: <specific Mac-only need>', "
+                         f"category one of {', '.join(MAC_ONLY_CATEGORIES)}")
+    return f"{category}: {need.strip()}"
 
 
 def load_placement():
@@ -209,7 +226,7 @@ def refuse(placement, host, route):
     where = "the Dell" if host == placement.DELL else host
     how = f"hand it to the {name(placement, host)} partner with {route}"
     raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
-                     "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
+                     "To start it on the Mac, give --mac-reason '<category>: <specific Mac-only need>' "
                      "(or --needs-tool <tool> for a lane tool the worker hosts lack)")
 
 
@@ -217,7 +234,7 @@ def place(args):
     """The Mac reason, else ValueError naming the first registered host with
     room in preference order. Each skipped host adds its reason; an unreadable
     one also warns."""
-    reason = one_line(args.mac_reason)
+    reason = mac_reason(args.mac_reason)
     if reason:
         return reason
     routes = host_routes(args.home, args.task)
@@ -228,6 +245,7 @@ def place(args):
     placement, cfg = load_placement()
     validate_tools(args.needs_tool)
     reasons = []
+    unreadable = False
     for host in hosts:
         label = name(placement, host)
         try:
@@ -237,6 +255,7 @@ def place(args):
                 continue
             fault = host_room(placement, cfg, args.project, host)
         except Unreadable as exc:
+            unreadable = True
             reasons.append(f"{label} not readable: " + one_line(exc))
             print(f"warning: {reasons[-1]}", file=sys.stderr)
             continue
@@ -244,6 +263,8 @@ def place(args):
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
         refuse(placement, host, routes[host])
+    if unreadable:
+        raise Unreadable("; ".join(reasons))
     return "; ".join(reasons)
 
 
@@ -262,18 +283,21 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--home", required=True)
-    parser.add_argument("--mac-reason", default="")
+    parser.add_argument("--mac-reason", default="", metavar="CATEGORY: NEED",
+                        help="explicit Mac-only requirement; see categories above")
     parser.add_argument("--needs-tool", action="append", default=[])
     parser.add_argument("--log", default="")
     args = parser.parse_args()
     try:
         reason = place(args)
-    except Unreadable as exc:
-        reason = "worker placement not readable: " + one_line(exc)
-        print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
-    except ValueError as exc:
-        print(f"error: spawn refused: {exc}", file=sys.stderr)
-        log(args.log, args.task, f"refused: {exc}")
+    except (Unreadable, ValueError) as exc:
+        detail = str(exc)
+        if isinstance(exc, Unreadable):
+            detail = ("worker placement not readable: " + one_line(exc)
+                      + "; repair the worker-host connection or AHR placement probe and retry, "
+                      "or give --mac-reason '<category>: <specific Mac-only need>'")
+        print(f"error: spawn refused: {detail}", file=sys.stderr)
+        log(args.log, args.task, f"refused: {detail}")
         return 1
     print(f"fm-spawn: Mac start, mac_reason={reason}", file=sys.stderr)
     log(args.log, args.task, f"mac: {reason}")
