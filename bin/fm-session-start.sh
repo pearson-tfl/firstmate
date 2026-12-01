@@ -228,6 +228,12 @@
 #   captain-shared.d/dell-first.md (not its changeable label or policy text).
 #   The summary requires reading that digest prefix first; missing/unreadable
 #   sources or a missing bullet are disclosed rather than inventing policy.
+#   If the summary exceeds 2,000 bytes, redundant identity/directory prose and
+#   optional section previews compact to their digest pointers, retaining the
+#   lock warning, role, wake count, backlog counts and all section pointers.
+#   A rule still too large to quote is explicitly marked for the required
+#   prefix read, never silently clipped into a different policy. Instruction
+#   refreshes and inline/error dumps retain their existing full-output paths.
 #   Always exits 0: this is a reporting command, not a gate. A lock refusal is
 #   reported as a loud banner, never a silent failure or a non-zero exit that
 #   would make an agent skip the rest of the digest.
@@ -333,6 +339,44 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
+# Compact previews, not safety records or the rule itself. The complete digest
+# remains the read surface; a too-large quote is an explicit delivery diagnostic.
+print_startup_summary() {
+  local file=$1 compact omit_rule=0
+  if [ "$(wc -c < "$file")" -le 2000 ] \
+    || grep -q '^CURRENT AGENTS.md - INSTRUCTION REFRESH$' "$file"; then
+    cat "$file"
+    return
+  fi
+  while :; do
+    # shellcheck disable=SC2016 # Backticks are literal prompt markup.
+    compact=$(LC_ALL=C awk -v omit_rule="$omit_rule" '
+      /^SESSION START/ { sub(/ - .*/, ""); print; next }
+      /^Shell directory persists:/ {
+        print "No top-level `cd`/`pushd`/`popd`; use absolute paths or a subshell."; next
+      }
+      /^Read FIRST / { rule_line=NR+1; print; next }
+      NR == rule_line && omit_rule {
+        print "placement rule: too large to quote here; read the full digest prefix before choosing a host."; next
+      }
+      /^(lanes|orphan status logs|afk|supervision) \(L[0-9]+\):/ {
+        sub(/: .*/, ": read digest"); print; next
+      }
+      { print }
+    ' "$file")
+    if [ "$(printf '%s\n' "$compact" | wc -c)" -le 2000 ]; then
+      printf '%s\n' "$compact"
+      return
+    fi
+    [ "$omit_rule" -eq 0 ] || break
+    omit_rule=1
+  done
+  # Pathological remaining metadata must not silently overrun the preview.
+  # The diagnostic requires the full safety records before any action.
+  printf 'STARTUP SUMMARY TOO LARGE: read the full digest before acting, including its placement prefix, lock, role, wake queue and supervision instructions.\n'
+  grep '^Full digest:' "$file"
+}
+
 if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
   SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
   # A non-positive or non-numeric budget is not a budget (`timeout 0` disables
@@ -373,7 +417,7 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
       "$SCRIPT_DIR/fm-session-start.sh"
   fi
   SESSION_START_RC=$?
-  [ -z "$SESSION_START_SUMMARY_FILE" ] || cat "$SESSION_START_SUMMARY_FILE" 2>/dev/null
+  [ -z "$SESSION_START_SUMMARY_FILE" ] || print_startup_summary "$SESSION_START_SUMMARY_FILE" 2>/dev/null
   # ANY nonzero child exit is a truncation: the banner contract promises that
   # a stage that cannot print is named. Exit 124 is the bound firing; any
   # other status means the child died or was killed mid-stage, which truncates
@@ -947,9 +991,13 @@ placement_rule() {
       function emit() {
         if (bullet ~ /captain-shared[.]d\/dell-first[.]md/) { print bullet; found=1; exit }
       }
-      /^[-*] / { emit(); bullet=$0; next }
-      /^[[:space:]]+[^[:space:]]/ { if (bullet != "") { line=$0; sub(/^[[:space:]]+/, "", line); bullet=bullet " " line }; next }
-      { emit(); bullet="" }
+      /^ ? ? ?[-*+][[:space:]]+/ { emit(); bullet=$0; blank=0; next }
+      /^[[:space:]]*$/ { blank=1; next }
+      /^[[:space:]]+[^[:space:]]/ {
+        if (bullet != "") { line=$0; sub(/^[[:space:]]+/, "", line); bullet=bullet " " line; blank=0 }; next
+      }
+      !blank && bullet != "" && $0 !~ /^(#|```|~~~)/ { bullet=bullet " " $0; next }
+      { emit(); bullet=""; blank=0 }
       END {
         if (!found) emit()
         if (!found) print "placement rule: no bullet referencing captain-shared.d/dell-first.md in " FILENAME

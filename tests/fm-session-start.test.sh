@@ -846,6 +846,84 @@ EOF
   pass "placement requirement and full-rule pointer lead startup, re-emit and read-only reading within the preview budget"
 }
 
+test_placement_rule_markdown_forms() {
+  local rec root home fakebin form out rule source
+  rec=$(new_world placement-markdown)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'holder:other-main\n' > "$home/state/.lock"
+  # shellcheck disable=SC2016 # Literal Markdown pointer.
+  rule='- **Compute pool first.** Run heavy work there; read `captain-shared.d/dell-first.md`.'
+  for form in lazy indented plus paragraphs; do
+    case "$form" in
+      lazy) source=$(printf '%s\n' "$rule" | sed 's/; read/;\
+read/') ;;
+      indented) source="  $rule" ;;
+      plus) source="+${rule#-}" ;;
+      paragraphs) source=$(printf '%s\n' "$rule" | sed 's/; read/;\
+\
+  read/') ;;
+    esac
+    printf '%s\n\n- An unrelated next rule.\n' "$source" > "$home/data/captain-shared.md"
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+      FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+    assert_contains "$out" "${rule#- }" "$form Markdown lost the operative requirement"
+    assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" "${rule#- }" "$form Markdown was absent from the required prefix"
+  done
+  pass "lazy wrapping, indented/plus bullets and paragraph continuations preserve the whole rule"
+}
+
+test_placement_summary_budgets_safety_previews() {
+  local rec root home fakebin out rule i
+  rec=$(new_world placement-safety-budget)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'holder:other-main\n' > "$home/state/.lock"
+  printf '%s\n' manual > "$home/config/backlog-backend"
+  : > "$home/state/.afk-contract"
+  : > "$home/state/.afk"
+  # shellcheck disable=SC2016 # Literal Markdown pointer.
+  rule='- **Pool B before Pool A.** Each home launches new workers on Pool B, then Pool A, while one has room and runs heavy work (tests, builds, browsing, scraping) there unless a step needs a workstation, naming each reason; every worker runs a long test suite on the compute host as a scratch clone over ssh in parallel batches, reading the result back, workstation for edits and platform-only steps; before choosing the machine for a worker or heavy step, read `captain-shared.d/dell-first.md`.'
+  printf '%s\n' "$rule" > "$home/data/captain-shared.md"
+  {
+    printf '# Backlog\n\n## In flight\n'
+    for i in $(seq 1 80); do
+      printf -- '- task-%s-with-a-long-identifier - A title\n' "$i"
+      printf 'kind=ship\nwindow=\n' > "$home/state/task-$i-with-a-long-identifier.meta"
+      printf 'working: orphan event\n' > "$home/state/orphan-$i-with-a-long-identifier.status"
+    done
+  } > "$home/data/backlog.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "away/read-only/large-fleet summary exceeds 2000 bytes"
+  assert_contains "$out" "$rule" "compaction lost the operative rule"
+  assert_contains "$out" 'READ-ONLY SESSION' "compaction lost the mutation-authority warning"
+  assert_contains "$out" 'fm-role:' "compaction lost the role"
+  assert_contains "$out" 'wake queue' "compaction lost wake visibility"
+  assert_contains "$out" 'in flight:' "compaction lost backlog identity"
+  assert_contains "$out" 'afk (L' "compaction lost away-mode reading"
+  assert_contains "$out" 'context (L' "compaction lost context reading"
+  assert_contains "$out" 'next step (L' "compaction lost the closing pointer"
+
+  # A source too large to quote is not silently clipped into a different rule.
+  # It remains complete in the mandatory digest prefix, with an explicit summary diagnostic.
+  rule=$(awk 'BEGIN { printf "- **Long placement rule.** "; for (i=0;i<1900;i++) printf "x"; printf " read `captain-shared.d/dell-first.md`." }')
+  printf '%s\n' "$rule" > "$home/data/captain-shared.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "oversized placement source broke the preview budget"
+  assert_contains "$out" 'too large to quote here' "oversized quote was silently clipped"
+  assert_contains "$out" 'Read FIRST (L1)' "oversized quote lost its required reading"
+  assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" "$rule" "oversized source rule was clipped in the digest"
+  pass "summary compacts optional previews under safety load and explicitly redirects oversized rules without clipping policy"
+}
+
 test_placement_rule_missing_source_is_disclosed() {
   local rec root home fakebin out kind
   rec=$(new_world placement-missing)
@@ -3524,6 +3602,8 @@ EOF
 }
 
 test_placement_rule_leads_startup_reading
+test_placement_rule_markdown_forms
+test_placement_summary_budgets_safety_previews
 test_placement_rule_missing_source_is_disclosed
 test_ordinary_startup_matches_public_output_fixture
 test_captain_board_leaves_out_only_proven_items
