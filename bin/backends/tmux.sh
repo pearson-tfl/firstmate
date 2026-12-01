@@ -153,6 +153,23 @@ fm_backend_tmux_current_path() {  # <target>
   tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null
 }
 
+# fm_backend_tmux_revive_dead_pane: give a dead pane (kept after its process
+# exited, which fm_backend_tmux_agent_state reads as `dead`) a fresh login
+# default-shell in <dir>, so a relaunch can type its launch into it; a dead pane
+# swallows keystrokes and reports no working directory. A live pane is left
+# untouched, and respawn-pane without -k refuses one that came back to life in
+# between, so revival can never replace a running process. The pane's own
+# remain-on-exit is cleared so a seat launched in a shell drops the setting
+# that kept it dead.
+fm_backend_tmux_revive_dead_pane() {  # <target> <dir>
+  local shell
+  [ "$(tmux display-message -p -t "$1" '#{pane_dead}' 2>/dev/null)" = 1 ] || return 0
+  shell=$(tmux show-options -gv default-shell 2>/dev/null) || return 1
+  [ -n "$shell" ] || return 1
+  tmux respawn-pane -t "$1" -c "$2" "$shell" -l || return 1
+  tmux set-option -p -u -t "$1" remain-on-exit 2>/dev/null || true
+}
+
 # fm_backend_tmux_send_text_line: send one line of TEXT then Enter, with no
 # composer verification - used for the fixed spawn-time commands
 # (`treehouse get`, the GOTMPDIR export) that already ran this exact sequence
@@ -459,6 +476,13 @@ fm_backend_tmux_agent_state() {  # <target>
   fi
   if ! printf '%s\n' "$windows" | grep -Fqx "$window"; then
     printf 'missing'
+    return 0
+  fi
+  # A pane kept after its process exited (remain-on-exit, as an update-restart
+  # leaves one) runs nothing, but its title still names the last command, so
+  # tmux's own exit record settles it before any name source is read.
+  if [ "$(tmux display-message -p -t "$target" '#{pane_dead}' 2>/dev/null)" = 1 ]; then
+    printf 'dead'
     return 0
   fi
 

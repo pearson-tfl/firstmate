@@ -816,7 +816,7 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 secondmate_liveness_one() {  # <meta> <id>
   local meta=$1 id=$2
   if ! fm_secondmate_liveness_lock "$id"; then
-    echo "SECONDMATE_LIVENESS: secondmate $id: skipped: another liveness check is already in progress"
+    echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_LOCK_REASON"
     return 0
   fi
   fm_secondmate_liveness_probe "$meta" "$id" full

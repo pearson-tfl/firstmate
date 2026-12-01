@@ -75,14 +75,29 @@ fm_sm_live_require_locks() {
   . "$FM_SM_LIVE_LIB_DIR/fm-wake-lib.sh"
 }
 
+#
+# The episode also holds the mate's control lock (taken first, the order
+# fm-teardown takes the pair). bin/fm-control.sh holds it across a whole
+# lifecycle action - an update-restart's exit and relaunch - whose endpoint
+# reads dead mid-transaction, so liveness neither judges nor acts on a mate
+# while a control action owns it. On refusal FM_SM_LIVE_LOCK_REASON names
+# which lock was busy.
 fm_secondmate_liveness_lock() {  # <id>
+  FM_SM_LIVE_LOCK_REASON='another liveness check is already in progress'
   fm_sm_live_require_locks || return 1
-  fm_lock_try_acquire "$STATE/.secondmate-liveness-$1.lock"
+  if ! fm_lock_try_acquire "$STATE/.control-$1.lock"; then
+    FM_SM_LIVE_LOCK_REASON='a lifecycle action holds its control lock'
+    return 1
+  fi
+  fm_lock_try_acquire "$STATE/.secondmate-liveness-$1.lock" && return 0
+  fm_lock_release "$STATE/.control-$1.lock" 2>/dev/null || true
+  return 1
 }
 
 fm_secondmate_liveness_unlock() {  # <id>
   fm_sm_live_require_locks || return 0
   fm_lock_release "$STATE/.secondmate-liveness-$1.lock" 2>/dev/null || true
+  fm_lock_release "$STATE/.control-$1.lock" 2>/dev/null || true
 }
 
 fm_sm_live_first_line() {

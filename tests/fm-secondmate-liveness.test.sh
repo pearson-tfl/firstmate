@@ -504,6 +504,42 @@ test_sweep_skips_mate_whose_liveness_lock_is_held() {
   pass "sweep: a mate mid-episode under the shared liveness lock is skipped entirely"
 }
 
+# An update-restart is fm-control relaunching the mate under its control lock,
+# and between the exit and the launch its endpoint reads dead. Liveness must not
+# judge that mid-transaction endpoint, let alone kill and respawn it.
+test_sweep_skips_mate_whose_control_lock_is_held() {
+  local w fb tmuxfb log out holder i=0
+  w=$(new_world sweep-control-lock-held)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  ( STATE="$w/home/state" bash -c \
+      '. "$1" && fm_lock_acquire_wait "$2" && sleep 30' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$w/home/state/.control-sm1.lock" ) &
+  holder=$!
+  while [ ! -d "$w/home/state/.control-sm1.lock" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -d "$w/home/state/.control-sm1.lock" ] || fail "the fixture never acquired the control lock"
+
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped: a lifecycle action holds its control lock" \
+    "a mate under an active control lock should be skipped, not probed"
+  [ ! -s "$log" ] || fail "a mate mid-lifecycle-action must never be killed or respawned: $(cat "$log")"
+  [ ! -e "$w/home/state/.secondmate-liveness-sm1.lock" ] \
+    || fail "a skipped mate must not leave its liveness lock behind"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  assert_contains "$(cat "$log")" "new-window" "once the control lock is released the dead mate is recovered as before"
+  [ ! -e "$w/home/state/.control-sm1.lock" ] || fail "liveness must release the control lock it took"
+  pass "sweep: a mate under a lifecycle action's control lock is neither judged nor touched"
+}
+
 test_relaunch_waits_for_other_mates_relaunch_lock() {
   local w fb tmuxfb log out holder i=0 lock
   w=$(new_world sweep-relaunch-lock-held)
@@ -903,6 +939,7 @@ test_sweep_converges_no_retouch_once_alive
 test_sweep_skipped_under_detect_only
 test_sweep_noop_with_no_secondmate_meta
 test_sweep_skips_mate_whose_liveness_lock_is_held
+test_sweep_skips_mate_whose_control_lock_is_held
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
 test_remote_poll_probe_maps_states

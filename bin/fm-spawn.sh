@@ -5280,6 +5280,12 @@ if [ "$RELAUNCH" -eq 1 ]; then
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
     SES=${T%%:*}
+    # A `dead` tmux endpoint can be a pane kept after its own process exited,
+    # which takes no keystrokes; revive it as a shell in the worktree first.
+    if [ "$BACKEND" = tmux ] && ! fm_backend_tmux_revive_dead_pane "$T" "$WT"; then
+      echo "error: task $ID's endpoint $T is a dead pane that could not be revived for the relaunch" >&2
+      exit 1
+    fi
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the

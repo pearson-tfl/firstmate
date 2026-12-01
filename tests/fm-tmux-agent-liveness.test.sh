@@ -360,6 +360,80 @@ fm_backend_tmux_foreground_comms "$SESSION:no-such-window" >/dev/null \
   || fail "an absent window in a readable session must classify missing, not whatever the fallback pane runs"
 pass "tmux liveness: an absent window classifies missing rather than inheriting tmux's active-window fallback"
 
+# --- a pane left dead by an update-restart ----------------------------------
+# With remain-on-exit on, tmux keeps a pane after its process exits. The pane
+# has no process at all, yet its title still names the last command and its tty
+# path still answers, so neither name source can say dead: a harness-named last
+# command read alive and any other read ambiguous. #{pane_dead} is tmux's own
+# record of the exit, and it alone must settle the verdict.
+
+dead_pane() {  # <window> <cmd...>: run cmd, keep the pane, kill its process
+  local window=$1 pid i=0
+  shift
+  new_window "$window" "$@"
+  "$REAL_TMUX" -L "$SOCKET" set-option -w -t "$SESSION:$window" remain-on-exit on \
+    || fail "could not keep pane $window after its exit"
+  pid=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION:$window" '#{pane_pid}')
+  kill "$pid" 2>/dev/null || fail "could not end the process in pane $window"
+  while [ "$i" -lt 100 ]; do
+    [ "$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION:$window" '#{pane_dead}')" = 1 ] && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  fail "pane $window never read dead, so this case proves nothing"
+}
+
+dead_pane dead-harness "$LAB/bin/claude-link" 900
+[ "$(fm_agent_process_classify_name "$(fm_backend_tmux_current_command "$SESSION:dead-harness")")" != shell ] \
+  || fail "the dead pane's title reads as a shell, so the name sources alone would already say dead and this case proves nothing"
+[ "$(fm_backend_agent_state tmux "$SESSION:dead-harness")" = dead ] \
+  || fail "a dead pane whose last process was harness-named must classify dead, got $(fm_backend_agent_state tmux "$SESSION:dead-harness")"
+pass "tmux liveness: a dead pane whose last process was harness-named classifies dead"
+
+# The hand-made account-swap shape: the pane was started through `env`, which
+# is neither a shell nor an agent, so its dead title read ambiguous.
+dead_pane dead-env env FOO=1 /bin/sh -c 'sleep 600'
+[ "$(fm_agent_process_classify_name "$(fm_backend_tmux_current_command "$SESSION:dead-env")")" != shell ] \
+  || fail "the env-started dead pane's title reads as a shell, so this case proves nothing"
+[ "$(fm_backend_agent_state tmux "$SESSION:dead-env")" = dead ] \
+  || fail "a dead pane started through env must classify dead, not ambiguous"
+pass "tmux liveness: a dead pane started through env classifies dead"
+
+# The dead-pane check must not widen into live panes: a running non-agent
+# program started the same way stays ambiguous.
+new_window live-env env FOO=1 "$LAB/bin/notaharness" 900
+wait_for_state "$SESSION:live-env" ambiguous \
+  || fail "a live non-agent program started through env must stay ambiguous"
+pass "tmux liveness: a live non-agent program started through env stays ambiguous"
+
+# --- reviving a dead pane for a relaunch -------------------------------------
+# A relaunch types its launch into the adopted pane, which a dead pane cannot
+# receive. Revival gives it a fresh shell in the worktree; a live pane is never
+# touched.
+
+mkdir -p "$LAB/revive-wt"
+"$REAL_TMUX" -L "$SOCKET" set-option -g default-shell /bin/sh \
+  || fail "could not pin the private server's default shell"
+fm_backend_tmux_revive_dead_pane "$SESSION:dead-harness" "$LAB/revive-wt" \
+  || fail "reviving a dead pane must succeed"
+[ "$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION:dead-harness" '#{pane_dead}')" = 0 ] \
+  || fail "a revived pane must no longer be dead"
+wait_for_state "$SESSION:dead-harness" dead \
+  || fail "a revived pane holds only a shell and must classify dead"
+[ "$(fm_backend_tmux_current_path "$SESSION:dead-harness")" = "$(cd "$LAB/revive-wt" && pwd -P)" ] \
+  || fail "a revived pane must start in the directory it was given"
+[ -z "$("$REAL_TMUX" -L "$SOCKET" show-options -p -v -t "$SESSION:dead-harness" remain-on-exit)" ] \
+  || fail "a revived pane must drop its own remain-on-exit"
+pass "tmux liveness: a dead pane is revived as a shell in the given directory"
+
+live_pid=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION:agent" '#{pane_pid}')
+fm_backend_tmux_revive_dead_pane "$SESSION:agent" "$LAB/revive-wt" \
+  || fail "reviving a live pane must be a quiet no-op"
+[ "$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION:agent" '#{pane_pid}')" = "$live_pid" ] \
+  || fail "reviving a live pane must leave its process running"
+wait_for_state "$SESSION:agent" alive || fail "a live agent pane must stay alive after a revive attempt"
+pass "tmux liveness: reviving a live pane leaves it untouched"
+
 # --- Cursor's composer: the terminal cursor is NOT a composer locator --------
 # Cursor Agent CLI parks its terminal cursor below its footer with cursor_flag 0,
 # so tmux's #{cursor_y} answers `unknown` for every Cursor pane state and the

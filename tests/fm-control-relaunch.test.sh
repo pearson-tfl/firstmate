@@ -84,7 +84,14 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
-          printf 'zsh' > "$D/command"
+          # FM_FAKE_EXIT_KILLS_PANE=<title>: the agent was the pane's own
+          # process under remain-on-exit, so the exit leaves a dead pane whose
+          # title is <title>, the first word of its start command.
+          if [ -n "${FM_FAKE_EXIT_KILLS_PANE:-}" ]; then
+            : > "$D/pane-dead"; printf '%s' "$FM_FAKE_EXIT_KILLS_PANE" > "$D/command"
+          else
+            printf 'zsh' > "$D/command"
+          fi
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'fm-skill-opener.sh'*'encode'* | *'Firstmate operational input waiting: read'* | *'--resume '*)
@@ -122,9 +129,11 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *pane_id*) printf '%%901\n'; exit 0 ;;
+        *pane_dead*) if [ -f "$D/pane-dead" ]; then echo 1; else echo 0; fi; exit 0 ;;
         *cursor_y*) printf '1\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*)
+          [ ! -f "$D/pane-dead" ] || { printf '\n'; exit 0; }
           if [ -n "${FM_FAKE_CWD_RACE_READY:-}" ]; then
             : > "$FM_FAKE_CWD_RACE_READY"
             /bin/sleep 1
@@ -162,6 +171,17 @@ case "${1:-}" in
       exit 1
     fi
     [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
+  show-options) printf '/bin/zsh\n'; exit 0 ;;
+  set-option) printf '%s\n' "$*" >> "$D/set-options"; exit 0 ;;
+  respawn-pane)
+    [ -f "$D/pane-dead" ] || exit 1
+    # FM_FAKE_RESPAWN_REFUSES: the agent came back between the dead read and
+    # the revive, so tmux refuses respawn-pane without -k.
+    [ -z "${FM_FAKE_RESPAWN_REFUSES:-}" ] || { echo "respawn pane failed: pane still active" >&2; exit 1; }
+    printf '%s\n' "$*" >> "$D/respawned"
+    rm -f "$D/pane-dead"
+    printf 'zsh' > "$D/command"
+    exit 0 ;;
   new-session)
     # Nothing in the relaunch path may ever create a session; recording the
     # call is how a refusal test proves that.
@@ -461,6 +481,44 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
   pass "fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree"
+}
+
+# An update-restart can leave the pane itself dead once the agent exits: the
+# agent was the pane's own process under remain-on-exit, so tmux keeps the pane,
+# titled with the start command's first word and reporting no working folder.
+# The exit must read that as stopped, and the relaunch must revive the pane as a
+# login shell in the recorded worktree before its working-folder check. The
+# agent-named title read alive before the fix; the `sh` title (the account-swap
+# helper's /bin/sh -c shape) read dead but then failed the folder check.
+test_relaunch_revives_a_pane_the_exit_left_dead() {
+  local dir out rc title
+  for title in claude sh; do
+    dir=$(new_case dead-pane-$title rl9)
+    add_ship_task "$dir" rl9 claude
+    out=$(FM_FAKE_EXIT_KILLS_PANE=$title run_control "$dir" rl9 relaunch --note "update restart"); rc=$?
+    expect_code 0 "$rc" "a relaunch whose exit left a dead pane titled $title should succeed"$'\n'"$out"
+    assert_grep "-c $dir/wt /bin/zsh -l" "$dir/fake/respawned" "the dead pane must be revived as a login shell in the recorded worktree"
+    assert_grep "set-option -p -u -t fmses:fm-rl9 remain-on-exit" "$dir/fake/set-options" "the revive must clear the pane's remain-on-exit"
+    [ ! -e "$dir/fake/pane-dead" ] || fail "the pane must be live again before the launch"
+    assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
+    [ "$(meta_field "$dir" rl9 window)" = "fmses:fm-rl9" ] || fail "the endpoint must be reused, not recreated"
+    [ "$(journal_field "$dir" rl9 phase)" = complete ] || fail "the transaction journal should end complete"
+  done
+  pass "fm-control relaunch: a pane the exit left dead is revived in its worktree and reused"
+}
+
+# Revival never replaces a process: when the agent is back by the time the
+# revive runs, respawn-pane without -k refuses and nothing is launched over it.
+test_relaunch_refuses_when_the_dead_pane_came_back() {
+  local dir out rc
+  dir=$(new_case dead-pane-back rl8)
+  add_ship_task "$dir" rl8 claude
+  out=$(FM_FAKE_EXIT_KILLS_PANE=claude FM_FAKE_RESPAWN_REFUSES=1 run_control "$dir" rl8 relaunch --note "update restart"); rc=$?
+  [ "$rc" -ne 0 ] || fail "a relaunch whose revive was refused must fail"$'\n'"$out"
+  assert_contains "$out" "dead pane that could not be revived" "the refusal must name the failed revive"
+  [ ! -e "$dir/fake/respawned" ] || fail "a refused revive must not have replaced the pane"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "nothing may be launched into a pane that was not revived"
+  pass "fm-control relaunch: a refused revive launches nothing over the pane"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
@@ -3298,6 +3356,8 @@ test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_relaunch_revives_a_pane_the_exit_left_dead
+test_relaunch_refuses_when_the_dead_pane_came_back
 test_relaunch_under_account_rules_reports_the_switch
 test_secondmate_relaunch_pre_check_and_launch_match_the_same_project_rule
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
