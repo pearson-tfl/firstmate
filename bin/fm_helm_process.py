@@ -480,9 +480,10 @@ def root_created(pid, manager):
     item = kernel(pid)
     if sys.platform != 'linux' or not item:
         return False
-    if manager and (same(item, manager) or (item['ppid'] == manager['pid']
-                                            and item['sid'] == manager['sid'])):
-        return True
+    if manager and same(manager, kernel(manager['pid'])) and (
+            same(item, manager) or (item['ppid'] == manager['pid']
+                                    and item['sid'] == manager['sid'])):
+        return True  # manager re-read live: a reused PID/SID grants nothing
     parent = kernel(item['ppid']) if item['ppid'] > 1 else None
     return bool(parent and parent['uid'] == 0 and parent['birth'][-1] <= item['birth'][-1]
                 and same(item, after := kernel(pid)) and after['ppid'] == parent['pid'])

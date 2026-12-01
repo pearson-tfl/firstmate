@@ -113,8 +113,8 @@ class UnreadableSameOwner(unittest.TestCase):
                 patch.object(processes, 'inventory', return_value=[(p, 0) for p in unreadable]), \
                 patch.object(processes, 'process', side_effect=process), \
                 patch.object(processes, 'kernel', side_effect=self.TABLE.get), \
-                patch.object(processes, 'user_manager',
-                             return_value=self.TABLE.get(manager)):
+                patch.object(processes, 'user_manager', return_value=(
+                    manager if isinstance(manager, dict) else self.TABLE.get(manager))):
             return processes.census(Path(home).resolve())
 
     def test_root_created_unreadable_processes_do_not_block_the_census(self):
@@ -129,6 +129,9 @@ class UnreadableSameOwner(unittest.TestCase):
                 self.census([pid])
         with self.assertRaisesRegex(OSError, '987'):
             self.census([987], manager=None)  # no system-manager attestation
+        stale = dict(self.TABLE[987], birth=['boot', 1])  # attested manager since replaced
+        with self.assertRaisesRegex(OSError, '1031'):
+            self.census([1031], manager=stale)
 
     def test_user_manager_is_the_birth_stable_pid_the_system_manager_names(self):
         def run(answer, kernel):

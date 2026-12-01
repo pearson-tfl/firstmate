@@ -26,6 +26,8 @@ A transition first checks kernel arguments and environment visibility for every 
 Zombies, and on macOS a process the kernel flags as exiting (`P_WEXIT`), cannot act and are skipped; executable names and worker markers never exempt a process.
 Transient unreadable observations are retried for a bounded interval against the same PID and fresh birth identity.
 A persistent unreadable process refuses before bot-slot, journal, helm, pane or claim mutations, naming the PID in its diagnostic.
+On Linux, a persistent unreadable process that root code provably created - the user manager PID 1 names for `user@UID.service`, its PAM helper, or a child of a live root-owned parent other than PID 1 - is skipped instead; `bin/fm_helm_process.py` owns that proof and its residual risks.
+On macOS the kernel hides Apple binaries' environments, so such a process counts as a home consumer only when its live parent chain reaches a recorded seat root or a home-bound process, or it sits in the recorded seat session; otherwise it counts outside.
 A readable home-bound process outside the attributed seat and operator trees refuses rather than being ignored or killed.
 The read-only `visibility` action reports the actual effective-UID and OS scope; it does not grant admission.
 Read-only observers select their resource with `--home` and must not inherit coordinator `FM_HOME`, holder or receipt.
@@ -40,6 +42,7 @@ The original pane is bound by kernel PID/birth, SID and PGIDs to the exact recei
 It receives TERM by PGID, a flush grace, then KILL for surviving groups, repeating over that SID until no members remain.
 The tmux server and other panes are never signalled. STOP is not an outgoing tmux strategy: tmux resumes stopped pane children.
 The subsequent strict home census refuses any outside or `setsid`-escaped consumer without chasing it; release occurs only after that census is clear.
+The exception is an escaped Apple binary whose seat parent has died: macOS hides its environment and nothing places it, so it counts outside.
 Bot-tree stops instead repeatedly discover descendants and verify kernel-stopped state until the birth-bound tree is quiescent, then end it.
 Every handled bot-tree retirement failure retains the claim and resumes only surviving birth-verified identities observed running before freeze; pre-stopped and replacement actors are never resumed.
 This cleanup also covers journal, identity/read and signal refusals after quiescence, not just freeze or census failure.
