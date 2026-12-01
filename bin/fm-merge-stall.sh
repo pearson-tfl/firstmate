@@ -71,11 +71,13 @@
 # Approve ticked over 12h ago (dated by the card's last edit when first seen
 # approved), whose first GitHub PR link still reads OPEN, print one line
 # telling the home to post one Captain's Calls card listing them, once the
-# day's check has read every such card. A failed read is a diagnostic, and the
-# check stops starting reads after 2 x FM_MERGE_STALL_READ_TIMEOUT, within the
-# extra allowance bin/fm-watch.sh merge_stall_scan gives a captain's-board
-# home; an unfinished check continues an hour later from its unread cards,
-# with cards whose last read failed tried after the rest.
+# day's check has read every such card. A board lacking the Kind, Approve or
+# State property has no approval workflow, and its check completes quietly.
+# Any other failed read is a diagnostic, and the check stops starting reads
+# after 2 x FM_MERGE_STALL_READ_TIMEOUT, within the extra allowance
+# bin/fm-watch.sh merge_stall_scan gives a captain's-board home; an unfinished
+# check continues an hour later from its unread cards, with cards whose last
+# read failed tried after the rest.
 # state/.approved-unmerged holds its record (format at its code).
 #
 # Nothing here merges, comments, or changes a PR. A task whose evidence is
@@ -524,7 +526,7 @@ approved_read() {  # <command...>
 # check (least recently read first), setting approved_cards to the updated
 # card rows and approved to "<pr> (card <url>)" for each open PR, joined by
 # ", ". Returns 1 while any card is left unread or its last read failed, so the
-# check continues later.
+# check continues later; 3 when the board lacks a property the query filters on.
 approved_unmerged() {
   local ds ntn rows cards='' cursor='' page url since pr read_at state rc=0 r=0
   approved='' approved_cards=''
@@ -533,7 +535,13 @@ approved_unmerged() {
   [ -n "$ds" ] || { approved_note "$BOARD names no notion-cards data source"; return 1; }
   while :; do
     approved_read "${ntn:-ntn}" api "v1/data_sources/$ds/query" -X POST \
-      -d "$APPROVED_QUERY${cursor:+,\"start_cursor\":\"$cursor\"}}" || { approved_note "card query failed: $approved_out"; return 1; }
+      -d "$APPROVED_QUERY${cursor:+,\"start_cursor\":\"$cursor\"}}" || {
+      # Notion's 400 naming a property the query filters on: no approval workflow.
+      case "$?:$approved_out" in
+        1:*'Could not find property with name or id: Kind'* | 1:*'Could not find property with name or id: Approve'* | \
+        1:*'Could not find property with name or id: State'*) return 3 ;;
+      esac
+      approved_note "card query failed: $approved_out"; return 1; }
     rows=$(printf '%s' "$approved_out" | jq -r '(.results[] | ["card", .id, .url,
       (.last_edited_time | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)] | @tsv), "next\t\(.next_cursor // "")"' 2>&1) ||
       { approved_note "card query unreadable: $rows"; return 1; }
@@ -600,7 +608,8 @@ if [ -f "$BOARD" ]; then
   case "$approved_cycle" in ''|0|*[!0-9]*) approved_cycle=$NOW ;; esac
   if [ $((NOW - checked)) -ge 86400 ] && [ $((NOW - attempted)) -ge 3600 ]; then
     approved_start=$SECONDS
-    if approved_unmerged; then
+    # 3: a board with no approval workflow, a completed check with no cards.
+    if approved_unmerged || [ "$?" = 3 ]; then
       approved_ledger="checked"$'\t'"$NOW"$'\n'"$approved_cards"
       [ -z "$approved" ] ||
         out="${out:+$out; }approved but unmerged over 12h: $approved; post one Captain's Calls card listing them for the captain"

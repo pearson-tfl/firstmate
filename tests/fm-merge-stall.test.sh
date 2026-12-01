@@ -1171,6 +1171,32 @@ SH
   pass "a card stopped between its body and PR reads goes to the back of the next try"
 }
 
+test_approved_unmerged_board_without_approve() {
+  local out
+  # A board with no Approve property has no approval workflow: Notion's 400
+  # naming the missing property completes the day's check quietly.
+  make_world approved-noprop
+  cat > "$WORLD/fakebin/ntn" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >> "${0%/fakebin/ntn}/ntn.log"
+printf '%s\n' 'error: HTTP 400' '{"object":"error","status":400,"code":"validation_error","message":"'"${FM_TEST_NTN_MESSAGE:-Could not find property with name or id: Approve}"'"}' >&2
+exit 1
+SH
+  chmod +x "$WORLD/fakebin/ntn"
+  printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
+  out=$(scan "$MAIN" "$T0") || fail "approved scan failed"
+  [ -z "$out" ] || fail "a board without Approve reported the approved check: $out"
+  [ "$(wc -l < "$WORLD/ntn.log")" -eq 1 ] || fail "the board was not queried once: $(cat "$WORLD/ntn.log")"
+  out=$(scan "$MAIN" $((T0 + 3600))) || fail "approved scan failed"
+  [ -z "$out" ] || fail "a board without Approve reported on the retry: $out"
+  [ "$(wc -l < "$WORLD/ntn.log")" -eq 1 ] || fail "a board without Approve was retried within the day"
+  out=$(scan "$MAIN" $((T0 + 86400))) || fail "approved scan failed"
+  [ "$(wc -l < "$WORLD/ntn.log")" -eq 2 ] || fail "a board without Approve was not checked again the next day"
+  out=$(FM_TEST_NTN_MESSAGE='body failed validation' scan "$MAIN" $((T0 + 2 * 86400))) || fail "approved scan failed"
+  assert_contains "$out" 'evidence unavailable: approved-unmerged check: card query failed' "another rejected query is still reported"
+  pass "a board without an Approve property completes the approved check quietly"
+}
+
 test_gone_worker_is_skipped_quietly() {
   local state out route channel key before after unknown_line idx=0
   # 1. Parked yolo ship lane whose worktree and window are gone (real crew-state):
@@ -1459,3 +1485,4 @@ test_review_round_count
 test_approved_unmerged_check
 test_approved_unmerged_slow_cards
 test_approved_unmerged_allowance_between_reads
+test_approved_unmerged_board_without_approve
