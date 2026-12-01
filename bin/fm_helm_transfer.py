@@ -181,9 +181,16 @@ class Transfer:
         if not processes.same(owner['kernel'], item):
             raise Refused('recorded coordinator differs from the original tmux process')
         self.h.claim(owner)
+        leader = processes.kernel(pane['pid'])
+        if (not leader or leader['uid'] != item['uid'] or leader['sid'] != leader['pid']
+                or leader['pgid'] != leader['sid'] or item['sid'] != leader['sid']
+                or pane['server']['sid'] == leader['sid']):
+            raise Refused('original pane kernel session is unprovable or foreign')
+        members = processes.session_members(leader['sid'], leader['uid'])
         return {'owner': owner, 'session': session, 'argv': item['argv'],
                 'env': env, 'cwd': processes.cwd(item['pid']),
-                'stop_root': processes.kernel(pane['pid']),
+                'stop_root': leader, 'session_members': members,
+                'pgids': sorted({member['pgid'] for member in members}),
                 'socket': self.args.socket, 'pane': pane['pane'], 'server': pane['server'],
                 'pane_option': self.tm('show-options', '-p', '-v', '-t', pane['pane'], 'remain-on-exit')}
 
@@ -224,7 +231,85 @@ class Transfer:
         # Preserve outside workers by refusing, never by killing or hiding them.
         return False
 
+    def stop_tmux(self, owner, label):
+        """End only the exact receipt-bound pane session; never freeze tmux."""
+        self.check()
+        published = os.path.lexists(self.h.state / '.lock')
+        bound_owner = owner
+        if published:
+            if 'claim' not in bound_owner:
+                bound_owner = self.h.materialize(owner)
+            self.h.claim(bound_owner)
+            allowed = {owner.get('session') + '\n' if owner.get('session') else None}
+            if owner.get('adopting'):
+                allowed.add(owner['adopting']['session'] + '\n')
+            if read(self.h.state / '.lock-session', optional=True) not in allowed:
+                raise Refused('trusted conversation changed before terminal stop')
+        else:
+            pending = self.h.pending()
+            if (not pending or pending['generation'] != owner['generation']
+                    or pending['receipt'] != owner['receipt']
+                    or not processes.same(pending['kernel'], owner['kernel'])):
+                raise Refused('terminal bootstrap has no exact pending admission')
+        original = self.tx['original']
+        pane = self.pane(original['pane'])
+        if not processes.same(original['server'], pane['server']):
+            raise Refused('original tmux server generation changed')
+        scopes = self.tx.setdefault('tmux_stop_scopes', {})
+        scope = scopes.get(owner['generation'])
+        if scope:
+            if (scope['pane'] != pane['pane'] or scope['receipt'] != owner.get('receipt')
+                    or not processes.same(scope['owner'], owner['kernel'])):
+                raise Refused('terminal stop binding differs from exact admission')
+        else:
+            if owner['generation'] == original['owner']['generation']:
+                leader = original['stop_root']
+                witnesses = original.get('session_members', [])
+            else:
+                leader = processes.kernel(pane['pid']) or owner['kernel']
+                if pane['pid'] != owner['kernel']['pid']:
+                    raise Refused('reverse bootstrap differs from original pane endpoint')
+                witnesses = processes.session_members(leader['sid'], leader['uid'])
+            if (leader.get('sid') != leader['pid'] or leader.get('pgid') != leader['sid']
+                    or leader['uid'] != os.geteuid() or pane['server']['sid'] == leader['sid']):
+                raise Refused('terminal kernel session binding unavailable')
+            scope = {'pane': pane['pane'], 'owner': owner['kernel'],
+                     'receipt': owner.get('receipt'), 'claim': bound_owner.get('claim'),
+                     'leader': leader, 'members': witnesses,
+                     'pgids': sorted({member['pgid'] for member in witnesses})}
+            scopes[owner['generation']] = scope
+            self.save()  # Exact endpoint/claim and kernel scope before any signal.
+        if pane['pid'] != scope['leader']['pid']:
+            raise Refused('original pane leader changed before session stop')
+        report_path = self.h.private / (label + '-session-stopping.json')
+
+        def record(report):
+            # Session membership is kernel provenance, not permission to stop
+            # an explicitly foreign home or an unreadable in-scope actor.
+            for member in report['remaining']:
+                actor = processes.process(member['pid'])
+                if not actor:
+                    continue
+                if not processes.same(member, actor):
+                    raise Refused('session member changed during stop validation')
+                if actor['env'].get('FM_HOME') not in (None, '', str(self.h.home)):
+                    raise Refused('foreign home inside original terminal session: ' + str(actor['pid']))
+            scope['members'] = report['members']
+            self.save()
+            put(report_path, {'scope': scope, 'observation': report})
+
+        report = processes.end_session(scope['leader'], witnesses=scope['members'], record=record)
+        # Includes anything outside the session or escaped by setsid. No chase,
+        # name filter, worker exemption, or release while a consumer remains.
+        remaining = self.homes()
+        if remaining:
+            raise Refused('unknown home consumer remains after terminal stop: '
+                          + ','.join(str(item['pid']) for item in remaining))
+        put(self.h.private / (label + '-session-stopped.json'), {'scope': scope, 'observation': report})
+
     def stop(self, owner, label, extra_root=None):
+        if owner.get('transport') == 'tmux':
+            return self.stop_tmux(owner, label)
         roots = [owner['kernel']]
         if extra_root and not processes.same(extra_root, owner['kernel']):
             roots.append(extra_root)
@@ -242,23 +327,9 @@ class Transfer:
                             or (not owner.get('receipt') and env.get('CLAUDE_PID') == str(owner['kernel']['pid']))):
                         raise Refused('unattributed detached claim writer')
                 roots.append(item)
-        expected = {}
-        for root in roots:
-            current = processes.kernel(root['pid'])
-            if current and not processes.same(root, current):
-                raise Refused('PID reused; refusing every signal to replacement process')
-            if not current:
-                continue
-            if root['uid'] != os.getuid() or processes.ancestor(root['pid'], os.getpid()):
-                raise Refused('stop target is not a distinct owned process')
-            os.kill(root['pid'], signal.SIGSTOP)
-            for actor in processes.tree(root['pid']):
-                expected[actor['pid']] = actor
-        # Freeze captured descendants before the final census. Any unexpected
-        # detached actor refuses release; no generic pkill or home-wide kill.
-        for actor in expected.values():
-            if processes.same(actor, processes.kernel(actor['pid'])):
-                os.kill(actor['pid'], signal.SIGSTOP)
+        expected = processes.freeze_trees(roots)
+        # Only the quiescent verified ancestry enters this set. Unexpected
+        # detached actors still refuse release; no name/home-wide kill.
         permitted = set(expected)
         try:
             unknown = [x for x in self.homes() if x['pid'] not in permitted]
@@ -267,9 +338,7 @@ class Transfer:
         except (OSError, Refused):
             # A visibility loss after freezing must leave the outgoing actors
             # running, not indefinitely stopped with their claim still held.
-            for actor in expected.values():
-                if processes.same(actor, processes.kernel(actor['pid'])):
-                    os.kill(actor['pid'], signal.SIGCONT)
+            processes.resume_frozen(expected.values())
             raise
         put(self.h.private / (label + '-stopping.json'), {'owner': owner, 'tree': list(expected.values())})
         for actor in sorted(expected.values(), key=lambda x: x['pid'] == owner['kernel']['pid']):

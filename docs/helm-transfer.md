@@ -33,6 +33,12 @@ Read-only observers select their resource with `--home` and must not inherit coo
 Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, stops the attributed coordinator tree and detached coordinator actors, and proves their absence before conditional release through `fm-lock.sh`.
 Unknown consumers or PID reuse refuse release; no generic `pkill` or global tmux shutdown occurs.
+The original pane is bound by kernel PID/birth, SID and PGIDs to the exact receipt and pane id.
+It receives TERM by PGID, a flush grace, then KILL for surviving groups, repeating over that SID until no members remain.
+The tmux server and other panes are never signalled. STOP is not an outgoing tmux strategy: tmux resumes stopped pane children.
+The subsequent strict home census refuses any outside or `setsid`-escaped consumer without chasing it; release occurs only after that census is clear.
+Bot-tree stops instead repeatedly discover descendants and verify kernel-stopped state until the birth-bound tree is quiescent, then end it.
+A failed bot freeze resumes only identities observed running beforehand, or names identities it cannot safely verify/resume.
 The original pane is retained for reverse.
 The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the newly created native Chat and grants that bootstrap generation.
 SessionStart's documented JSON stdin supplies the native `session_id`/`hook_event_name`; the admitted kernel/ancestry and receipt bind that event to its producer.
@@ -50,6 +56,8 @@ The home owns a private, mode-0700 `state/.helm` journal.
 It retains the original environment and must not be attached to an issue or committed as public evidence.
 Only the existing `fm-lock.sh` writes operational lock/session/receipt sidecars.
 The planned receipt is durable before reservation and is minted under that writer's existing mutex.
+For a managed home's claim mutex only, a kernel-proven zombie publisher is dead even while `kill -0` succeeds; stopped or unreadable holders remain conservative.
+The existing mutex API performs retirement; the transfer controller never deletes a claim mutex or fabricates a writer identity.
 A native SID-adoption intent is durable before sidecar publication, so reverse distinguishes an interrupted native publication from an unrelated claim.
 
 Use the same one-command reverse after an incoming bootstrap dies before exec, during native adoption, or after a send reply is lost.
@@ -89,6 +97,8 @@ bin/fm-test-run.sh tests/fm-helm-transfer.test.sh
 
 The portable suite uses real disposable processes and a private tmux server, with a synthetic Claude protocol executable and an Orca adapter at the external CLI seam.
 Its declared CLI version and emitted hook JSON are fixture data, not vendor evidence or fabricated production grants.
+The real private-tmux checks exercise an actively forking child, an untouched other pane/server, a synthetic TERM-flushed session file, and a `setsid` escapee retained for strict-census refusal.
+Synthetic flush evidence is not proof of the installed Claude build's conversation-file behavior; that remains a post-deployment native check.
 Positive receipt state is created by the product's public commands, not by writing permission/owner fixtures.
 It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies and kill windows around receipt/SID publication.
 These are portable protocol results only.

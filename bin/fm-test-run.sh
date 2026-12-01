@@ -1743,7 +1743,7 @@ families_for_changed_path() {
       printf '%s\n' real-herdr-gated
       printf '%s\n' pure-contract-unit
       ;;
-    bin/fm-helm-transfer.sh|bin/fm_helm*.py)
+    bin/fm-helm-transfer.sh|bin/fm_helm*.py|tests/helm-*.py|tests/fixtures/helm-*)
       printf '%s\n' __script__:fm-helm-transfer.test.sh
       ;;
     bin/fm-watch*|bin/fm-classify-lib.sh)

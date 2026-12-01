@@ -7,6 +7,7 @@ The arguments/environment are OS data, not text parsed out of a ps command line.
 import ctypes
 import os
 from pathlib import Path
+import signal
 import struct
 import subprocess
 import sys
@@ -77,7 +78,7 @@ def mac_args(pid):
 
 
 def kernel(pid):
-    """Small immutable identity + parent, or None for an exited/zombie PID."""
+    """Immutable identity plus observed parent/stop state; None for dead PIDs."""
     pid = int(pid)
     if pid < 1:
         return None
@@ -96,7 +97,8 @@ def kernel(pid):
             if len(credentials) != 1 or len(credentials[0]) != 4:
                 raise OSError('kernel effective UID unavailable: ' + str(pid))
             return {'pid': pid, 'ppid': int(fields[1]), 'uid': int(credentials[0][1]),
-                    'birth': [boot(), int(fields[19])]}
+                    'birth': [boot(), int(fields[19])], 'stopped': fields[0] in (b'T', b't'),
+                    'pgid': int(fields[2]), 'sid': int(fields[3])}
         except (FileNotFoundError, ProcessLookupError):
             return None
     if sys.platform == 'darwin':
@@ -113,8 +115,13 @@ def kernel(pid):
             raise OSError('unreadable kernel process identity: ' + str(pid))
         if info.status == 5:  # SZOMB
             return None
+        try:
+            sid = os.getsid(pid)
+        except ProcessLookupError:
+            return None
         return {'pid': pid, 'ppid': info.ppid, 'uid': info.uid,
-                'birth': [boot(), info.seconds, info.microseconds]}
+                'birth': [boot(), info.seconds, info.microseconds], 'stopped': info.status == 4,
+                'pgid': info.pgid, 'sid': sid}
     raise OSError('coordinator admission supports Linux and macOS only')
 
 
@@ -196,6 +203,201 @@ def tree(root):
             break
         found |= more
     return [item for pid in sorted(found) if (item := kernel(pid))]
+
+
+def session_members(sid, owner_uid):
+    """Observe the whole kernel session, refusing foreign effective owners.
+
+    Unlike the home census, this must examine all effective UIDs: an owned
+    terminal session containing a setuid child is not a signalable grant.
+    Environment and executable names play no part in session membership.
+    """
+    out = subprocess.check_output(['ps', '-axo', 'pid='], text=True, timeout=5)
+    members = []
+    for raw in out.split():
+        if not raw.isdigit():
+            raise OSError('session process inventory unreadable')
+        pid = int(raw)
+        try:
+            if os.getsid(pid) != sid:
+                continue
+            item = kernel(pid)
+        except ProcessLookupError:
+            continue
+        except OSError as error:
+            raise OSError('cannot verify kernel session for PID ' + str(pid)) from error
+        if not item or item['sid'] != sid:
+            continue
+        if item['uid'] != owner_uid:
+            raise OSError('foreign effective owner in terminal session: ' + str(pid))
+        if item['pgid'] <= 1:
+            raise OSError('unsafe terminal process group: ' + str(item['pgid']))
+        members.append(item)
+    return members
+
+
+def end_session(leader, *, witnesses=(), grace=2, timeout=12, record=None):
+    """End a receipt/pane-bound caller's exact kernel session, never chase it.
+
+    Caller owns endpoint/receipt authorization. This primitive accepts only
+    an observed session leader generation outside the operator's session.
+    Birth witnesses allow recovery after TERM has already reaped the leader.
+    A setsid escapee is outside this scope and remains for the strict census.
+    """
+    sid = leader['sid']
+    if (sid <= 1 or sid != leader['pid'] or leader['pgid'] != sid
+            or leader['uid'] != os.geteuid() or os.getsid(0) == sid):
+        raise OSError('terminal session is not a distinct owned pane generation')
+    report = {'leader': leader, 'sid': sid, 'members': list(witnesses),
+              'signals': [], 'remaining': []}
+    deadline = time.monotonic() + timeout
+
+    def observe():
+        current = kernel(leader['pid'])
+        if current and not same(leader, current):
+            raise OSError('pane leader PID reused; refusing session signals')
+        if current and (current['sid'] != sid or current['pgid'] != sid):
+            raise OSError('pane leader session/group changed')
+        rows = session_members(sid, leader['uid'])
+        if rows and not current and not any(same(old, now)
+                                              for old in report['members'] for now in rows):
+            raise OSError('terminal session epoch has no surviving birth witness')
+        for item in rows:
+            if not any(same(item, old) for old in report['members']):
+                report['members'].append(item)
+        report['remaining'] = rows
+        if record:
+            record(report)
+        return rows
+
+    def signal_group(pgid, signum):
+        # Re-observe immediately before each syscall: PGID integers alone
+        # never authorize a signal after the original group has disappeared.
+        rows = [item for item in observe() if item['pgid'] == pgid]
+        if not rows:
+            return
+        witness = None
+        for item in rows:
+            try:
+                if (same(item, kernel(item['pid'])) and os.getsid(item['pid']) == sid
+                        and os.getpgid(item['pid']) == pgid):
+                    witness = item
+                    break
+            except ProcessLookupError:
+                continue
+        if not witness:
+            if not any(item['pgid'] == pgid for item in observe()):
+                return
+            raise OSError('process group lost its kernel witness before signal')
+        intent = {'pgid': pgid, 'signal': signum, 'witness': witness, 'sent': False}
+        report['signals'].append(intent)
+        if record:
+            record(report)
+        try:
+            os.killpg(pgid, signum)
+            intent['sent'] = True
+        except ProcessLookupError:
+            pass
+        if record:
+            record(report)
+
+    while time.monotonic() < deadline:
+        rows = observe()
+        if not rows:
+            return report
+        groups = sorted({item['pgid'] for item in rows})
+        for pgid in groups:
+            signal_group(pgid, signal.SIGTERM)
+        until = min(time.monotonic() + grace, deadline)
+        while time.monotonic() < until:
+            if not observe():
+                return report
+            time.sleep(.05)
+        for pgid in groups:
+            signal_group(pgid, signal.SIGKILL)
+        # New groups born during the grace get their own TERM/grace pass.
+        time.sleep(.02)
+    if not observe():
+        return report
+    raise OSError('terminal session did not end; exact claim retained')
+
+
+def freeze_trees(roots, timeout=3):
+    """Reach a stopped, birth-verified ancestry closure or resume and refuse.
+
+    Home/receipt policy belongs to the caller. No executable or environment
+    label can add an outside process to this set. Preserve first-observed
+    stop state so failure does not resume an already-stopped actor.
+    """
+    expected = {}
+    deadline = time.monotonic() + timeout
+
+    def remember(item):
+        previous = expected.get(item['pid'])
+        if previous and not same(previous, item):
+            raise OSError('PID reused while freezing coordinator tree')
+        if item['uid'] != os.getuid() or ancestor(item['pid'], os.getpid()):
+            raise OSError('stop target is not a distinct owned process')
+        expected.setdefault(item['pid'], item)
+
+    try:
+        while time.monotonic() < deadline:
+            for root in roots:
+                current = kernel(root['pid'])
+                if current and not same(root, current):
+                    raise OSError('PID reused; refusing signal to replacement process')
+                if current:
+                    remember(current)
+            # Freeze roots first, then repeatedly discover/freeze descendants.
+            # A single inventory can miss a child forked before SIGSTOP takes.
+            for actor in list(expected.values()):
+                current = kernel(actor['pid'])
+                if current and not same(actor, current):
+                    raise OSError('PID reused before coordinator freeze')
+                if current and not current['stopped']:
+                    try:
+                        os.kill(actor['pid'], signal.SIGSTOP)
+                    except ProcessLookupError:
+                        pass
+            stopped = True
+            for actor in expected.values():
+                current = kernel(actor['pid'])
+                if current and not same(actor, current):
+                    raise OSError('PID reused during coordinator freeze')
+                if current and not current['stopped']:
+                    stopped = False
+            before = len(expected)
+            for root in roots:
+                current = kernel(root['pid'])
+                if current and not same(root, current):
+                    raise OSError('PID reused during coordinator discovery')
+                if current:
+                    for actor in tree(root['pid']):
+                        remember(actor)
+            if stopped and len(expected) == before:
+                return expected
+            time.sleep(.02)
+        raise OSError('coordinator tree did not become quiescent; claim retained')
+    except BaseException:
+        resume_frozen(expected.values())
+        raise
+
+
+def resume_frozen(actors):
+    """Resume only first-observed running identities, trying every known actor."""
+    unreadable = []
+    for actor in actors:
+        if actor['stopped']:
+            continue
+        try:
+            if same(actor, kernel(actor['pid'])):
+                os.kill(actor['pid'], signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            unreadable.append(str(actor['pid']))
+    if unreadable:
+        raise OSError('cannot verify/resume frozen PIDs: ' + ','.join(unreadable))
 
 
 def census(home):

@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,6 +21,12 @@ class InterruptedTransfer(unittest.TestCase):
     def test_original_restored_if_killed_after_native_sid_publish_before_hook_ack(self):
         self.exercise('session')
 
+    def test_foreign_home_in_original_session_refuses_before_signalling(self):
+        self.exercise('foreign')
+
+    def test_setsid_escapee_refuses_without_chasing_it_or_releasing_claim(self):
+        self.exercise('escape')
+
     def test_unknown_home_consumer_refuses_without_killing_it_or_releasing_claim(self):
         for worker_marker in (False, True):
             with self.subTest(worker_marker=worker_marker):
@@ -26,6 +34,9 @@ class InterruptedTransfer(unittest.TestCase):
 
     def exercise(self, fault, *, worker_marker=False):
         code = Path(__file__).resolve().parent.parent
+        sys.path.insert(0, str(code / 'bin'))
+        import fm_helm_process as processes
+        escaped = None
         with tempfile.TemporaryDirectory(prefix='fm-helm-crash.') as temporary:
             root = Path(temporary)
             home = root / 'home'
@@ -48,6 +59,10 @@ class InterruptedTransfer(unittest.TestCase):
                         'FM_LOCK_RECEIPT', 'FM_TASK_ID', 'FM_TASK_INBOX',
                         'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID'):
                 env.pop(key, None)
+            if fault == 'escape':
+                env['HELM_FIXTURE_START_ESCAPE'] = '1'
+            if fault == 'foreign':
+                env['HELM_FIXTURE_FOREIGN_HOME'] = str(saved)
 
             def run(*args, check=True, environment=env):
                 return subprocess.run(args, env=environment, capture_output=True,
@@ -73,7 +88,7 @@ class InterruptedTransfer(unittest.TestCase):
             if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
-            if fault in ('session', 'unknown'):
+            if fault in ('session', 'unknown', 'escape', 'foreign'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
             forwarding = None
             stray = None
@@ -88,13 +103,19 @@ class InterruptedTransfer(unittest.TestCase):
                     # Wait for that actual producer to finish, not merely SID
                     # publication while its short-lived fork is still starting.
                     if (original.get('session') == 'portable-original-crash'
-                            and ready.exists() and ready.read_text().strip() == expected):
+                            and ready.exists() and ready.read_text().strip() == expected
+                            and (fault != 'escape' or (home / 'fixture-escape.json').exists())
+                            and (fault != 'foreign' or (home / 'fixture-foreign.json').exists())):
                         break
                     time.sleep(.1)
                 else:
                     captured = run('tmux', '-S', socket, 'capture-pane', '-p', '-t', pane, check=False)
                     self.fail('original fixture did not adopt: ' + repr(original) + '\n' + captured.stdout + captured.stderr)
                 output = root / 'forward.out'
+                if fault in ('escape', 'foreign'):
+                    artifact = 'fixture-escape.json' if fault == 'escape' else 'fixture-foreign.json'
+                    escaped = json.loads((home / artifact).read_text())
+                    self.assertTrue(processes.same(escaped, processes.kernel(escaped['pid'])))
                 if fault == 'unknown':
                     stray_env = dict(os.environ, FM_HOME=str(home))
                     for key in ('FM_LOCK_HOLDER', 'FM_LOCK_RECEIPT', 'FM_TASK_ID'):
@@ -109,6 +130,29 @@ class InterruptedTransfer(unittest.TestCase):
                         ['bash', entry, 'forward', '--socket', socket, '--pane', pane,
                          '--bot', 'firstmate', '--prompt-file', str(root / 'request.md')],
                         env=operator, stdout=log, stderr=subprocess.STDOUT)
+                if fault == 'foreign':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0)
+                    self.assertIn('foreign home', output.read_text())
+                    self.assertTrue(status()['alive'], 'foreign scope must refuse before TERM')
+                    self.assertEqual(status()['receipt'], original['receipt'])
+                    self.assertTrue(processes.same(escaped, processes.kernel(escaped['pid'])),
+                                    'foreign-home actor was signalled')
+                    return
+                if fault == 'escape':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0)
+                    self.assertIn('unknown home consumer', output.read_text())
+                    self.assertEqual(status()['receipt'], original['receipt'])
+                    self.assertFalse(status()['alive'], 'outgoing session must end, not freeze')
+                    self.assertTrue(processes.same(escaped, processes.kernel(escaped['pid'])),
+                                    'product chased an escaped setsid actor')
+                    os.kill(escaped['pid'], signal.SIGKILL)  # Owned fixture cleanup, not product policy.
+                    deadline = time.monotonic() + 5
+                    while processes.kernel(escaped['pid']) and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr)
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
                 if fault == 'unknown':
                     self.assertNotEqual(forwarding.wait(timeout=30), 0)
                     self.assertIn('unknown home consumer', output.read_text())
@@ -157,6 +201,8 @@ class InterruptedTransfer(unittest.TestCase):
                 self.assertNotEqual(restored['receipt'], incoming_receipt)
                 self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
             finally:
+                if escaped and processes.same(escaped, processes.kernel(escaped['pid'])):
+                    os.kill(escaped['pid'], signal.SIGKILL)
                 if stray and stray.poll() is None:
                     stray.terminate()
                     stray.wait(timeout=5)

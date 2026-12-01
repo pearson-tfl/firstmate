@@ -39,6 +39,26 @@ PY
   fi
 }
 emit_start
+if [ "${HELM_FIXTURE_START_ESCAPE:-}" = 1 ] && [ ! -f "$FM_HOME/fixture-escape.json" ]; then
+  python3 - "$FM_HOME/fixture-escape.json" "$HELM_FIXTURE_CODE/bin" <<'PY'
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[2])
+import fm_helm_process as processes
+child = subprocess.Popen(['sleep', '90'], start_new_session=True)
+with open(sys.argv[1], 'w') as handle:
+    json.dump(processes.kernel(child.pid), handle)
+PY
+fi
+if [ -n "${HELM_FIXTURE_FOREIGN_HOME:-}" ] && [ ! -f "$FM_HOME/fixture-foreign.json" ]; then
+  python3 - "$FM_HOME/fixture-foreign.json" "$HELM_FIXTURE_CODE/bin" <<'PY'
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[2])
+import fm_helm_process as processes
+child = subprocess.Popen(['sleep', '90'], env=dict(os.environ, FM_HOME=os.environ['HELM_FIXTURE_FOREIGN_HOME']))
+with open(sys.argv[1], 'w') as handle:
+    json.dump(processes.kernel(child.pid), handle)
+PY
+fi
 while :; do
   if [ -f "$FM_HOME/new-context" ]; then
     wanted=$(cat "$FM_HOME/new-context")

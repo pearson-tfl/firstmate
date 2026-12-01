@@ -39,6 +39,12 @@ python3 "$ROOT/tests/helm-process-observation.py" "$ROOT/bin" \
   || fail 'bounded kernel observation regression failed'
 python3 "$ROOT/tests/helm-native-settings.py" "$ROOT/bin" \
   || fail 'native admission-hook policy regression failed'
+python3 "$ROOT/tests/helm-mutex-zombie.py" "$ROOT/bin" \
+  || fail 'managed claim-mutex zombie-owner regression failed'
+python3 "$ROOT/tests/helm-freeze-tree.py" "$ROOT/bin" \
+  || fail 'quiescent kernel-tree freeze regression failed'
+python3 "$ROOT/tests/helm-tmux-session.py" "$ROOT/bin" \
+  || fail 'real tmux kernel-session termination regression failed'
 # The fixture crosses exactly the same executable/receipt seam as Claude,
 # without manufacturing a CLAUDE_PID or trusting a fake vendor session id.
 # shellcheck disable=SC2016 # Variables belong to the admitted child, not this caller.

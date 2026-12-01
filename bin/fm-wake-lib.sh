@@ -632,6 +632,14 @@ fm_lock_holder_alive() {
   local lockdir=$1 pid=$2
   fm_pid_alive "$pid" || return 1
   _fm_lock_record_matches "$lockdir" "$pid" pid-start fm_pid_start_time || return 1
+  if [ "$lockdir" = "$STATE/.lock.acquire" ] && [ -d "$STATE/.helm" ]; then
+    # A killed managed publisher can remain unreaped by its parent. Its
+    # matching birth and kill-zero result do not make a zombie able to act.
+    # Unknown kernel status stays conservative; stopped owners stay alive.
+    local kernel_state
+    kernel_state=$(ps -o stat= -p "$pid" 2>/dev/null) || kernel_state=
+    case "$kernel_state" in *Z*) return 1 ;; esac
+  fi
   [ "$lockdir" = "$STATE/.watch.lock" ] || return 0
   _fm_lock_record_matches "$lockdir" "$pid" pid-identity fm_pid_identity
 }
