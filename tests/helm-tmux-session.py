@@ -50,8 +50,9 @@ while True: time.sleep(.02)
 def await_file(path):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if path.exists():
-            return int(path.read_text())
+        # The seat writes 'ready' non-atomically; an empty read is not yet published.
+        if path.exists() and (text := path.read_text()):
+            return int(text)
         time.sleep(.01)
     raise AssertionError('actual private actor did not publish ' + str(path))
 
@@ -59,7 +60,7 @@ def await_file(path):
 class TmuxSession(unittest.TestCase):
     def exercise(self, escape):
         with tempfile.TemporaryDirectory(prefix='helm-session.') as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()  # product compares resolved homes (/private/var on macOS)
             home = root / 'home'
             home.mkdir()
             socket = str(root / 'tmux.sock')
