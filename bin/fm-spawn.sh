@@ -445,7 +445,8 @@
 #   marker FM_TASK_ID that ship and scout panes receive above, plus the
 #   compact-adviser kill switch COMPACT_ADVISER_DISABLE, which the floor also
 #   pins to 1 with a literal assignment so it survives the cleared environment
-#   even on a host that never had it set.
+#   even on a host that never had it set (except for a secondmate opted in
+#   through config/compact-adviser below, whose floor drops the name).
 #   An enabled task trace also retains TRACEPARENT. Explicit Firstmate launch
 #   assignments still apply inside the filtered environment, including the
 #   FM_TASK_INBOX export every launch carries (the absolute state/<id>.inbox
@@ -468,6 +469,22 @@
 #   T3 owns the provider environment. Only the worker's environment changes:
 #   this script's own tmux calls keep the invoking PATH. docs/configuration.md
 #   owns the operator contract.
+# Compact-adviser secondmate opt-in (config/compact-adviser):
+#   Every launch exports COMPACT_ADVISER_DISABLE=1 unless this optional local
+#   file exists and the launch is a secondmate. The file holds one absolute path
+#   to a TypeSafe key file: a nonempty regular file (not a symlink) owned by the
+#   invoking user, mode 600, outside any git work tree. A secondmate launch on
+#   every route (fresh, relaunch, remote, raw command, pane shell, allowlist
+#   floor) then unsets COMPACT_ADVISER_DISABLE and TYPESAFE_BASE, exports
+#   CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1, and exports TYPESAFE_API_KEY read from
+#   that file inside the launched shell, so the value never enters launch text,
+#   the pane, a log or process arguments; an unreadable or empty file at launch
+#   refuses the agent. The file is inherited local material, so a remote host
+#   resolves the path on itself. A present file that is malformed or names an
+#   invalid key file refuses a secondmate launch before any mutation, and
+#   backend=t3code refuses it for a secondmate because T3 can neither read the
+#   key in a shell nor clear an inherited value. Ship and scout launches ignore
+#   the file. docs/configuration.md owns the operator contract.
 # Worker tmux isolation (always on for ship and scout launches, fresh and
 #   relaunch, on every pane backend): the launch begins with
 #   `unset TMUX TMUX_PANE SSH_CONNECTION SSH_CLIENT SSH_TTY` and exports
@@ -3755,10 +3772,43 @@ WORKER_ACCOUNT_DECLARED=${WORKER_ACCOUNT%%$'\t'*}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT#*$'\t'}
 WORKER_ACCOUNT_PROVIDER=${WORKER_ACCOUNT_ROOT#*$'\t'}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT_ROOT%%$'\t'*}
+# config/compact-adviser (header): a secondmate-only opt-in naming the key file.
+# Only the path is read here; the value is read by the launched shell.
+COMPACT_ADVISER_KEY_FILE=
+if [ "$KIND" = secondmate ]; then
+  COMPACT_ADVISER_PRESENT=$(fm_config_source_present "$CONFIG/compact-adviser") || exit 1
+  if [ "$COMPACT_ADVISER_PRESENT" = 1 ]; then
+    if [ ! -f "$CONFIG/compact-adviser" ] || [ ! -r "$CONFIG/compact-adviser" ]; then
+      echo "error: config/compact-adviser must be a readable regular file holding one absolute key-file path" >&2
+      exit 1
+    fi
+    COMPACT_ADVISER_KEY_FILE=$(cat "$CONFIG/compact-adviser") || exit 1
+    case "$COMPACT_ADVISER_KEY_FILE" in
+      ''|[!/]*|*[[:cntrl:]]*)
+        echo "error: config/compact-adviser must contain one absolute key-file path" >&2
+        exit 1
+        ;;
+    esac
+    if [ -L "$COMPACT_ADVISER_KEY_FILE" ] || [ ! -f "$COMPACT_ADVISER_KEY_FILE" ] ||
+      [ ! -O "$COMPACT_ADVISER_KEY_FILE" ] || [ ! -s "$COMPACT_ADVISER_KEY_FILE" ] ||
+      [ "$(fm_inherit_file_mode "$COMPACT_ADVISER_KEY_FILE")" != 600 ]; then
+      echo "error: config/compact-adviser names $COMPACT_ADVISER_KEY_FILE, which must be a nonempty regular file owned by this user with mode 600; refusing to launch secondmate $ID" >&2
+      exit 1
+    fi
+    if git -C "$(dirname -- "$COMPACT_ADVISER_KEY_FILE")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "error: config/compact-adviser names $COMPACT_ADVISER_KEY_FILE, which is inside a git work tree; keep the key file outside any repository" >&2
+      exit 1
+    fi
+  fi
+fi
 # T3 starts the agent itself, at full access, with its provider instance's own
 # account and environment, so a launch setting only a Firstmate-built command
 # line can apply refuses here instead of being silently widened or dropped.
 if [ "$BACKEND" = t3code ]; then
+  if [ -n "$COMPACT_ADVISER_KEY_FILE" ]; then
+    echo "error: backend=t3code cannot apply config/compact-adviser to secondmate $ID because T3 starts the agent with its provider instance's environment, which can neither read the key inside a launched shell nor clear an inherited kill switch; remove that file or choose another backend" >&2
+    exit 1
+  fi
   if [ "$RAW_LAUNCH" = 1 ]; then
     echo "error: backend=t3code cannot run a raw launch command because T3 starts the agent itself; pass a harness name or choose another backend" >&2
     exit 1
@@ -8163,12 +8213,14 @@ if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
   LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh") env-file $(shell_quote "$GIT_HOOKS_DIR") $GIT_CONFIG_ENV_FILE && . $GIT_CONFIG_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
 # Every agent this fleet launches - crewmate, scout, and secondmate, on a fresh
-# spawn and on a relaunch alike - runs with the compact-adviser kill switch on.
+# spawn and on a relaunch alike - runs with the compact-adviser kill switch on,
+# except a secondmate opted in through config/compact-adviser (header), whose
+# launch instead clears it at the same insertion point.
 # This is an export statement rather than a forwarded ambient name or a
 # command-prefix assignment, so it carries the value across an entire compound
 # raw launch expression. A pane that never had it, and a remote host whose
 # transport never carried it, both still start the agent with it set. It is
-# unconditional, with no config file or flag gating it, and is inserted outside
+# otherwise unconditional, with no flag gating it, and is inserted outside
 # every generated launch prefix; relaunch trace cleanup may execute first but
 # cannot change this value. The cleared-environment floor in the
 # LAUNCH_ENV_PREFIX construction below sets it again at the `env -i` boundary,
@@ -8190,7 +8242,12 @@ fi
 # kill switch below it is an export statement, so it survives a compound raw
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
-LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+if [ -n "$COMPACT_ADVISER_KEY_FILE" ]; then
+  # The value is read here, in the launched shell, never by this script.
+  LAUNCH="TYPESAFE_API_KEY=\$(command cat -- $(shell_quote "$COMPACT_ADVISER_KEY_FILE")) && [ -n \"\$TYPESAFE_API_KEY\" ] || { echo 'error: cannot read the compact-adviser key file; refusing the secondmate launch' >&2; return 1 2>/dev/null || exit 1; }; export TYPESAFE_API_KEY; unset COMPACT_ADVISER_DISABLE TYPESAFE_BASE; export CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1; $LAUNCH"
+else
+  LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+fi
 # Worker tmux stand-in (config/worker-tmux-dir, header): an export statement
 # inside the launch text, so it survives a compound raw launch and the
 # launch-env-allowlist `env -i` wrapper, and reaches only the worker, never
@@ -8299,8 +8356,14 @@ else
 spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
 # Export the compact-adviser kill switch into the pane shell through the same
 # pre-launch channel, so later commands in that shell inherit it too. The launch
-# command independently establishes the value for the agent process itself.
-spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
+# command independently establishes the value for the agent process itself. An
+# opted-in secondmate's pane clears it instead; its key stays in the launch only.
+if [ -n "$COMPACT_ADVISER_KEY_FILE" ]; then
+  spawn_send_text_line "$T" "unset COMPACT_ADVISER_DISABLE TYPESAFE_BASE"
+  spawn_send_text_line "$T" "export CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1"
+else
+  spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
+fi
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   spawn_send_text_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
 fi
@@ -8338,7 +8401,9 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || LAUNCH_ENV_FORWARD_NAMES=
   # COMPACT_ADVISER_DISABLE is the intentional declarative floor-membership
   # entry; the explicit COMPACT_ADVISER_DISABLE=1 assignment below is the
-  # authoritative setter.
+  # authoritative setter. An opted-in secondmate's floor drops both.
+  COMPACT_ADVISER_FLOOR_NAME=COMPACT_ADVISER_DISABLE
+  [ -z "$COMPACT_ADVISER_KEY_FILE" ] || COMPACT_ADVISER_FLOOR_NAME=
   for env_name in HOME PATH USER LOGNAME SHELL TERM COLORTERM LANG LC_ALL LC_CTYPE \
     TMPDIR TMP TEMP GOTMPDIR TMUX TMUX_PANE HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH \
     HERDR_PANE_ID CMUX_WORKSPACE_ID CMUX_SURFACE_ID CMUX_TAB_ID CMUX_PANEL_ID \
@@ -8347,7 +8412,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     ORCA_TERMINAL_HANDLE ORCA_WORKTREE_ID \
     TERN_IDENTITY TERN_PANE TERN_PANE_SOCKET TERN_WINDOW_KEY TERN_WINDOW_SOCKET \
     HC_SESSION HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE \
-    FM_TASK_ID COMPACT_ADVISER_DISABLE LAVISH_AXI_HOST \
+    FM_TASK_ID $COMPACT_ADVISER_FLOOR_NAME LAVISH_AXI_HOST \
     $LAUNCH_ENV_FORWARD_NAMES; do
     if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
       case $'\n'"$LAUNCH_ENV_NAMES"$'\n' in
@@ -8368,11 +8433,11 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   # launches on. The literal assignment comes last deliberately: `env` applies
   # assignments left to right, so this one wins over a forwarded pane value, and
   # it still delivers the switch on a pane whose export never landed. Unlike the
-  # trace carrier below it carries no gate, so it is appended unconditionally.
+  # trace carrier below it is gated only by the secondmate opt-in (header).
   # Setting it here rather than relying on the assignment already carried by
   # $LAUNCH is what gives the wrapping `/bin/sh` itself the switch, not only the
   # agent command it runs.
-  LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX COMPACT_ADVISER_DISABLE=1"
+  [ -n "$COMPACT_ADVISER_KEY_FILE" ] || LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX COMPACT_ADVISER_DISABLE=1"
   if [ -n "$SPAWN_TRACEPARENT" ]; then
     # shellcheck disable=SC2016
     LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX "'${TRACEPARENT+"TRACEPARENT=$TRACEPARENT"}'

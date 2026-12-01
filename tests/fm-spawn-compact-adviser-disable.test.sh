@@ -414,6 +414,244 @@ $brief"
   pass "launch preserves literal ampersands, quotes and spaces in home and brief paths"
 }
 
+# --- secondmate opt-in (config/compact-adviser) ---------------------------
+#
+# With the home-local opt-in, a secondmate launch drops the kill switch, turns on
+# function hooks, clears TYPESAFE_BASE, and reads TYPESAFE_API_KEY from the file
+# the config names inside the launched shell. Ship and scout launches ignore it.
+# The key is random per run and never written to any tracked file; the probe
+# reports only whether the variable equals the file's contents.
+KEY_DIR="$TMP_ROOT/keystore"
+KEY_FILE="$KEY_DIR/typesafe.key"
+(umask 077 && mkdir -p "$KEY_DIR" && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$KEY_FILE") \
+  || fail "could not create the synthetic key file"
+chmod 600 "$KEY_FILE" || fail "could not set the synthetic key file mode"
+KEY_VALUE=$(cat "$KEY_FILE")
+[ -n "$KEY_VALUE" ] || fail "the synthetic key file is empty"
+
+opt_in() { printf '%s\n' "$KEY_FILE" > "$1/config/compact-adviser"; }
+
+install_adviser_probe() {  # <fakebin> <harness>
+  cat > "$1/$2" <<SH
+#!/bin/sh
+key=unset
+if [ -n "\${TYPESAFE_API_KEY+x}" ]; then
+  if [ "\$TYPESAFE_API_KEY" = "\$(cat '$KEY_FILE')" ]; then key=file; else key=other; fi
+fi
+printf 'CAD=%s FH=%s TB=%s KEY=%s\n' "\${COMPACT_ADVISER_DISABLE-unset}" \
+  "\${CLAUDE_CODE_ENABLE_FUNCTION_HOOKS-unset}" "\${TYPESAFE_BASE-unset}" "\$key"
+SH
+  chmod +x "$1/$2"
+}
+
+make_secondmate_home() {  # <dir> <id>
+  mkdir -p "$1/bin" "$1/data"
+  printf '# Firstmate\n' > "$1/AGENTS.md"
+  printf '%s\n' "$2" > "$1/.fm-secondmate-home"
+  printf 'charter for %s\n' "$2" > "$1/data/charter.md"
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$1/.gitignore"
+  git -C "$1" init -q -b main
+}
+
+# Replay a launch under a pane that already carries the kill switch and a
+# TYPESAFE_BASE, the values an opted-in secondmate must clear.
+#   adviser_launch_env <fakebin> <preamble> <launch>
+adviser_launch_env() {
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$1:$PATH" TERM=xterm TMUX=synthetic-pane \
+    COMPACT_ADVISER_DISABLE=1 TYPESAFE_BASE=https://contrary.invalid \
+    /bin/sh -c "$2
+$3"
+}
+
+# No file under the case directory - launch text, pane log, staged launch files,
+# records - and no spawn output may hold the key value.
+assert_no_key_leak() {  # <label> <dir> [text]
+  if grep -rqF -- "$KEY_VALUE" "$2" 2>/dev/null; then
+    fail "$1: the key value leaked into $(grep -rlF -- "$KEY_VALUE" "$2" | head -1)"
+  fi
+  case "${3:-}" in *"$KEY_VALUE"*) fail "$1: the key value leaked into spawn output" ;; esac
+}
+
+expect_adviser_env() {  # <label> <kind> <optin> <seen>
+  local want
+  if [ "$2" = secondmate ] && [ "$3" = present ]; then
+    want='CAD=unset FH=1 TB=unset KEY=file'
+  else
+    want='CAD=1 FH=unset'
+  fi
+  case "$4" in
+    "$want"*) ;;
+    *) fail "$1: expected '$want', got '$4'" ;;
+  esac
+  case "$4" in *KEY=file*) [ "$2" = secondmate ] && [ "$3" = present ] || fail "$1: only an opted-in secondmate may receive the key" ;; esac
+}
+
+# spawn_adviser_cell <kind> <optin> <route>; route is fresh, allowlist, or raw.
+spawn_adviser_cell() {
+  local kind=$1 optin=$2 route=$3 name id rec out status seen preamble launch sm harness=codex
+  name="adv-$kind-$optin-$route"
+  id="$name-a1"
+  rec=$(make_case "$name" "$harness" "$id")
+  read_case "$rec"
+  [ "$optin" = absent ] || opt_in "$HOME_DIR"
+  [ "$route" != allowlist ] || : > "$HOME_DIR/config/launch-env-allowlist"
+  install_adviser_probe "$FAKEBIN_DIR" "$harness"
+  case "$kind" in
+    secondmate)
+      sm="$CASE_DIR/secondmate-home"
+      make_secondmate_home "$sm" "$id"
+      if [ "$route" = raw ]; then
+        out=$(run_case_spawn "$id" "$sm" "cd $FAKEBIN_DIR && ./$harness" --secondmate)
+      else
+        out=$(run_case_spawn "$id" "$sm" --secondmate)
+      fi
+      ;;
+    *)
+      set -- "$id" "$PROJ_DIR" --mode no-mistakes --yolo off
+      [ "$kind" != scout ] || set -- "$id" "$PROJ_DIR" --scout
+      [ "$route" != raw ] || set -- "$@" "cd $FAKEBIN_DIR && ./$harness"
+      out=$(run_case_spawn "$@")
+      ;;
+  esac
+  status=$?
+  expect_code 0 "$status" "$name: spawn should succeed: $out"
+  launch=$(cat "$LAUNCH_LOG")
+  [ -n "$launch" ] || fail "$name: no launch command was sent"
+  preamble=$(grep '^export \|^unset ' "$PANE_LOG")
+  seen=$(adviser_launch_env "$FAKEBIN_DIR" "$preamble" "$launch") || fail "$name: the emitted launch failed to run"
+  expect_adviser_env "$name, pane exports then launch" "$kind" "$optin" "$seen"
+  seen=$(adviser_launch_env "$FAKEBIN_DIR" '' "$launch") || fail "$name: the launch alone failed to run"
+  expect_adviser_env "$name, launch alone" "$kind" "$optin" "$seen"
+  # The pane shell itself: after the pre-launch lines, later commands in that
+  # shell see the same switch posture.
+  seen=$(adviser_launch_env "$FAKEBIN_DIR" "$preamble" "$harness") || fail "$name: the pane shell replay failed to run"
+  case "$kind/$optin" in
+    secondmate/present) case "$seen" in 'CAD=unset FH=1 TB=unset'*) ;; *) fail "$name: the pane shell should drop the switch and TYPESAFE_BASE and set function hooks, got '$seen'" ;; esac ;;
+    *) case "$seen" in 'CAD=1 '*) ;; *) fail "$name: the pane shell should keep the switch on, got '$seen'" ;; esac ;;
+  esac
+  assert_no_key_leak "$name" "$CASE_DIR" "$out"
+}
+
+# Relaunch through the operator verb rebuilds the opted-in posture: a fresh
+# spawn writes the genuine record, then bin/fm-control.sh relaunch replaces the
+# agent through the relaunch stub, and the replacement launch is replayed.
+relaunch_adviser_cell() {  # <kind> <optin> <allowlist>
+  local kind=$1 optin=$2 allowlist=$3 name id rec out status target launch preamble seen
+  name="advre-$kind-$optin-$allowlist"
+  id="$name-a1"
+  rec=$(make_case "$name" codex "$id")
+  read_case "$rec"
+  [ "$optin" = absent ] || opt_in "$HOME_DIR"
+  [ "$allowlist" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
+  if [ "$kind" = secondmate ]; then
+    target="$CASE_DIR/secondmate-home"
+    make_secondmate_home "$target" "$id"
+    out=$(run_case_spawn "$id" "$target" --secondmate)
+  else
+    target=$WT_DIR
+    out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  fi
+  status=$?
+  expect_code 0 "$status" "$name: fresh spawn should succeed: $out"
+  make_relaunch_stub "$CASE_DIR"
+  # The real no-mistakes would start a background update check under the
+  # throwaway HOME that can outlive the case and race fixture cleanup.
+  printf '#!/bin/sh\nexit 0\n' > "$CASE_DIR/fakebin/no-mistakes"
+  chmod +x "$CASE_DIR/fakebin/no-mistakes"
+  mkdir -p "$CASE_DIR/fake"
+  : > "$CASE_DIR/fake/literal"
+  : > "$CASE_DIR/fake/keys"
+  printf 'codex' > "$CASE_DIR/fake/command"
+  printf '%s\n' "fm-$id" > "$CASE_DIR/fake/windows"
+  printf '%s' "$(cd "$target" && pwd -P)" > "$CASE_DIR/fake/cwd"
+  out=$(env PATH="$CASE_DIR/fakebin:$PATH" FM_HOME="$HOME_DIR" FM_FAKE_DIR="$CASE_DIR/fake" \
+    HOME="$HOME_DIR/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    "$CONTROL" "$id" relaunch --note 'replacement continues the same task' 2>&1)
+  status=$?
+  expect_code 0 "$status" "$name: relaunch should succeed: $out"
+  launch=$(grep 'fm-skill-opener.sh' "$CASE_DIR/fake/literal" | tail -1)
+  [ -n "$launch" ] || fail "$name: relaunch sent no replacement launch command"
+  install_adviser_probe "$CASE_DIR/fakebin" codex
+  preamble=$(grep '^export \|^unset ' "$CASE_DIR/fake/keys")
+  seen=$(adviser_launch_env "$CASE_DIR/fakebin" "$preamble" "$launch") || fail "$name: the replacement launch failed to run"
+  expect_adviser_env "$name, relaunch" "$kind" "$optin" "$seen"
+  seen=$(adviser_launch_env "$CASE_DIR/fakebin" '' "$launch") || fail "$name: the replacement launch alone failed to run"
+  expect_adviser_env "$name, relaunch launch alone" "$kind" "$optin" "$seen"
+  assert_no_key_leak "$name" "$CASE_DIR" "$out"
+}
+
+# A present opt-in that names an unsafe key file refuses a secondmate launch
+# before anything reaches the pane; a ship ignores the file. A key file that
+# vanishes after the spawn makes the launched shell refuse the agent.
+test_compact_adviser_optin_refusals() {
+  local bad rec id out status sm keyrepo seen
+  keyrepo="$TMP_ROOT/key-in-repo"
+  git init -q "$keyrepo"
+  (umask 077 && printf 'placeholder\n' > "$keyrepo/k") && chmod 600 "$keyrepo/k"
+  (umask 077 && printf 'placeholder\n' > "$KEY_DIR/loose") && chmod 644 "$KEY_DIR/loose"
+  ln -sf "$KEY_FILE" "$KEY_DIR/link"
+  for bad in relative missing loose link repo; do
+    id="advbad-$bad-a1"
+    rec=$(make_case "advbad-$bad" codex "$id")
+    read_case "$rec"
+    case "$bad" in
+      relative) printf 'keystore/typesafe.key\n' ;;
+      missing) printf '%s\n' "$KEY_DIR/absent" ;;
+      loose) printf '%s\n' "$KEY_DIR/loose" ;;
+      link) printf '%s\n' "$KEY_DIR/link" ;;
+      repo) printf '%s\n' "$keyrepo/k" ;;
+    esac > "$HOME_DIR/config/compact-adviser"
+    sm="$CASE_DIR/secondmate-home"
+    make_secondmate_home "$sm" "$id"
+    out=$(run_case_spawn "$id" "$sm" --secondmate)
+    status=$?
+    [ "$status" -ne 0 ] || fail "advbad-$bad: a secondmate spawn must refuse an unsafe opt-in: $out"
+    assert_contains "$out" "config/compact-adviser" "advbad-$bad: the refusal must name config/compact-adviser"
+    [ ! -s "$LAUNCH_LOG" ] || fail "advbad-$bad: nothing may reach the pane before the refusal"
+  done
+  rec=$(make_case advship-bad codex advship-bad-a1)
+  read_case "$rec"
+  printf 'not-absolute\n' > "$HOME_DIR/config/compact-adviser"
+  out=$(run_case_spawn advship-bad-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  expect_code 0 $? "a ship spawn ignores config/compact-adviser: $out"
+
+  # The key file disappears between spawn and launch.
+  id=advgone-a1
+  rec=$(make_case advgone codex "$id")
+  read_case "$rec"
+  (umask 077 && printf 'placeholder\n' > "$KEY_DIR/gone") && chmod 600 "$KEY_DIR/gone"
+  printf '%s\n' "$KEY_DIR/gone" > "$HOME_DIR/config/compact-adviser"
+  sm="$CASE_DIR/secondmate-home"
+  make_secondmate_home "$sm" "$id"
+  out=$(run_case_spawn "$id" "$sm" --secondmate)
+  expect_code 0 $? "advgone: spawn should succeed while the key file exists: $out"
+  rm -f "$KEY_DIR/gone"
+  install_adviser_probe "$FAKEBIN_DIR" codex
+  seen=$(adviser_launch_env "$FAKEBIN_DIR" '' "$(cat "$LAUNCH_LOG")" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "advgone: a launch whose key file is gone must not start the agent, got '$seen'"
+  case "$seen" in *CAD=*) fail "advgone: the agent started without its key: $seen" ;; esac
+  assert_contains "$seen" "cannot read the compact-adviser key file" "advgone: the refusal must say why"
+  pass "an unsafe or vanished compact-adviser key file refuses the secondmate launch; a ship ignores the opt-in"
+}
+
+test_compact_adviser_optin_matrix() {
+  local kind optin route
+  for kind in secondmate ship scout; do
+    for optin in present absent; do
+      for route in fresh allowlist raw; do
+        spawn_adviser_cell "$kind" "$optin" "$route"
+      done
+      relaunch_adviser_cell "$kind" "$optin" absent
+      relaunch_adviser_cell "$kind" "$optin" enabled
+    done
+  done
+  pass "the compact-adviser opt-in reaches only secondmates, on fresh, relaunch, allowlist-filtered and raw launches"
+}
+
 test_launch_preserves_literal_home_and_brief_paths
 test_ship_allowlist_absent
 test_ship_allowlist_enabled
@@ -422,3 +660,5 @@ test_secondmate_launch
 test_launch_exports_task_inbox
 test_relaunch_rebuilds_the_switch
 test_raw_compound_launch_command_carries_the_switch
+test_compact_adviser_optin_matrix
+test_compact_adviser_optin_refusals

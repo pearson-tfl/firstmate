@@ -1740,7 +1740,7 @@ SSH_AUTH_SOCK
 
 ### Variables retained and where values come from
 
-Firstmate retains basic home, executable search, terminal, locale, temporary-directory, and backend routing variables, plus its explicit launch assignments, its ship and scout task marker, the compact-adviser kill switch described below, and enabled task trace.
+Firstmate retains basic home, executable search, terminal, locale, temporary-directory, and backend routing variables, plus its explicit launch assignments, its ship and scout task marker, the compact-adviser kill switch described below (dropped for an opted-in secondmate), and enabled task trace.
 The allowlist floor also retains Tern block markers `TERN_IDENTITY`, `TERN_PANE`, `TERN_PANE_SOCKET`, `TERN_WINDOW_KEY`, and `TERN_WINDOW_SOCKET` so a worker's own Tern/TSP integration survives `env -i`.
 It retains `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` the same way, so a worker in an hc terminal still reports its status to herdr-core.
 [`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the exact retained names and parsing mechanics.
@@ -1804,13 +1804,23 @@ Regression coverage executes emitted launch commands with synthetic nonsecret va
 
 ### Compact adviser setting
 
-Every crewmate, scout, and secondmate Firstmate launches starts with `COMPACT_ADVISER_DISABLE=1` in its environment, on a fresh spawn and on a relaunch alike, so an unattended session never activates the compact adviser.
+Every crewmate and scout Firstmate launches starts with `COMPACT_ADVISER_DISABLE=1` in its environment, on a fresh spawn and on a relaunch alike, so an unattended session never activates the compact adviser.
+A secondmate does too, unless the home opts it in with `config/compact-adviser`.
 This guarantee also covers raw launch commands, remote secondmates, and launches filtered by `config/launch-env-allowlist`; it does not depend on the destination environment already containing the variable.
 
-Firstmate provides no configuration or flag to change this value.
+`config/compact-adviser` is an optional local, gitignored file holding one absolute path to a TypeSafe key file.
+The key file must be a nonempty regular file, not a symlink, owned by the launching user, with mode 600, outside any git work tree; the config names the path, never the key.
+With it, a secondmate launch on every route (fresh spawn, relaunch, remote, raw launch command, pane shell, and the allowlist floor) unsets `COMPACT_ADVISER_DISABLE` and `TYPESAFE_BASE`, including values the pane already carried, exports `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`, and exports `TYPESAFE_API_KEY` read from the key file inside the launched shell.
+The key value never appears in launch text, the pane, a log, or process arguments, and a key file that cannot be read at launch time stops the agent from starting.
+A present file that is malformed or names a key file failing those checks refuses the secondmate launch before anything is sent.
+The file is inherited by secondmate homes, including remote ones, so a remote host resolves the path on itself and needs its own key file there.
+`backend=t3code` refuses an opted-in secondmate because T3 starts the agent with its provider instance's environment, which can neither read the key inside a shell nor clear an inherited kill switch.
+Crewmates and scouts ignore the file and keep the kill switch on every route.
+Without the file, launches are unchanged.
+
 This applies only to agents Firstmate launches; the captain's own primary Firstmate session is never given the variable.
 
-[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-compact-adviser-disable.test.sh`](../tests/fm-spawn-compact-adviser-disable.test.sh) and [`tests/fm-spawn-compact-adviser-disable-remote.test.sh`](../tests/fm-spawn-compact-adviser-disable-remote.test.sh).
+[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-compact-adviser-disable.test.sh`](../tests/fm-spawn-compact-adviser-disable.test.sh), [`tests/fm-spawn-compact-adviser-disable-remote.test.sh`](../tests/fm-spawn-compact-adviser-disable-remote.test.sh), and the T3 Code cases in [`tests/fm-backend-t3code.test.sh`](../tests/fm-backend-t3code.test.sh).
 
 ### Commit attribution
 

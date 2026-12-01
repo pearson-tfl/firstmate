@@ -1862,6 +1862,37 @@ test_spawn_refuses_launch_settings_t3_cannot_honor() {  # <config-file> <content
   pass "fm-spawn.sh --backend t3code $harness: refuses config/$file=$content it cannot honor before any mutation"
 }
 
+# config/compact-adviser on T3: a secondmate opt-in refuses before any T3
+# mutation, because a provider environment can neither read the key inside a
+# shell nor clear an inherited kill switch; a scout keeps the switch.
+test_compact_adviser_optin_on_t3code() {
+  local key id home out rc settings
+  key="$TMP_ROOT/t3-compact-adviser-key"
+  (umask 077 && printf 'placeholder-not-a-key\n' > "$key" && chmod 600 "$key") || fail "could not create the key file"
+  id=$(t3_uid t3advsm)
+  t3_case spawn-compact-adviser-secondmate
+  printf '%s\n' "$key" > "$CONFIG/compact-adviser"
+  home="$CASE_DIR/sm-home"
+  make_t3_secondmate_home "$home" "$id"
+  out=$(spawn_t3_secondmate "$id" "$home" claude claude-sonnet-5); rc=$?
+  expect_code 1 "$rc" "an opted-in t3code secondmate must refuse"$'\n'"$out"
+  assert_contains "$out" "backend=t3code cannot apply config/compact-adviser" "the refusal must name config/compact-adviser"
+  [ -z "$(t3_dispatch_types)" ] || fail "the refusal must come before any T3 mutation, got '$(t3_dispatch_types)'"
+  assert_absent "$home/.claude/settings.local.json" "a refused secondmate gets no environment file"
+
+  id=$(t3_uid t3advsc)
+  t3_case spawn-compact-adviser-scout
+  printf '%s\n' "$key" > "$CONFIG/compact-adviser"
+  t3_worker_setup "$id"
+  out=$(t3_worker_spawn "$id" claude --model claude-sonnet-5); rc=$?
+  expect_code 0 "$rc" "a t3code scout ignores config/compact-adviser"$'\n'"$out"
+  settings="$WORKER_WT/.claude/settings.local.json"
+  [ "$(t3_json_field "$settings" 'd.env.COMPACT_ADVISER_DISABLE')" = 1 ] || fail "a t3code scout keeps the kill switch with the opt-in present"
+  [ "$(t3_json_field "$settings" 'd.env.TYPESAFE_API_KEY')" = undefined ] || fail "a t3code scout must not receive the key"
+  [ "$(t3_json_field "$settings" 'd.env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS')" = undefined ] || fail "a t3code scout must not receive function hooks"
+  pass "fm-spawn.sh --backend t3code: an opted-in secondmate refuses before any mutation; a scout keeps the kill switch"
+}
+
 # The default posture is T3's own full-access mode, so an explicit bypass file
 # changes nothing and the codex worker still launches.
 test_spawn_codex_accepts_bypass_approval_mode() {
@@ -2844,6 +2875,7 @@ test_spawn_refuses_launch_settings_t3_cannot_honor claude-permission-mode auto "
 test_spawn_refuses_launch_settings_t3_cannot_honor codex-approval-mode approve-for-me "config/codex-approval-mode=approve-for-me" codex
 test_spawn_refuses_launch_settings_t3_cannot_honor codex-permission-mode restricted "config/codex-permission-mode=restricted" codex
 test_spawn_codex_accepts_bypass_approval_mode
+test_compact_adviser_optin_on_t3code
 test_spawn_refuses_launch_settings_t3_cannot_honor launch-env-allowlist HOME "config/launch-env-allowlist"
 test_spawn_refuses_raw_launch_command
 test_spawn_abort_returns_lease_only_after_archive ok

@@ -189,4 +189,52 @@ assert_equals 1 "$SEEN" \
   "a remote second mate launched under the cleared allowlisted environment must still start with the compact adviser disabled"
 pass "the remote route keeps the compact-adviser switch through the cleared allowlisted environment"
 
+# --- an opted-in second mate drops the switch on the remote route -----------
+# config/compact-adviser is inherited local material, so the parent's opt-in
+# reaches the remote home and the remote host resolves the key-file path on
+# itself. The key is random per run, and only a match against the file is read
+# back, never the value.
+KEY_DIR="$TMP_ROOT/keystore"
+KEY_FILE="$KEY_DIR/typesafe.key"
+(umask 077 && mkdir -p "$KEY_DIR" && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$KEY_FILE") \
+  || fail "could not create the synthetic key file"
+chmod 600 "$KEY_FILE" || fail "could not set the synthetic key file mode"
+KEY_VALUE=$(cat "$KEY_FILE")
+cat > "$PROBEBIN/codex" <<SH
+#!/bin/sh
+key=unset
+if [ -n "\${TYPESAFE_API_KEY+x}" ]; then
+  if [ "\$TYPESAFE_API_KEY" = "\$(cat '$KEY_FILE')" ]; then key=file; else key=other; fi
+fi
+printf 'CAD=%s FH=%s TB=%s KEY=%s\n' "\${COMPACT_ADVISER_DISABLE-unset}" \
+  "\${CLAUDE_CODE_ENABLE_FUNCTION_HOOKS-unset}" "\${TYPESAFE_BASE-unset}" "\$key"
+SH
+chmod +x "$PROBEBIN/codex"
+printf '%s\n' "$KEY_FILE" > "$PARENT/config/compact-adviser"
+replay_optin() {  # <preamble|bare>
+  local preamble='' launch
+  launch=$(remote_launch_command)
+  [ -n "$launch" ] || fail "the remote pane received no launch command"
+  [ "$1" = bare ] || preamble=$(remote_pane_payload run | grep '^export \|^unset ')
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$PROBEBIN:$PATH" TERM=xterm \
+    COMPACT_ADVISER_DISABLE=1 TYPESAFE_BASE=https://contrary.invalid \
+    /bin/sh -c "$preamble
+$launch"
+}
+for allowlist in enabled absent; do
+  [ "$allowlist" = enabled ] || rm -f "$PARENT/config/launch-env-allowlist"
+  run_remote_launch "opt-in, allowlist $allowlist"
+  assert_present "$REMOTE_HOME/config/compact-adviser" \
+    "the remote launch did not inherit the compact-adviser opt-in"
+  for shape in preamble bare; do
+    SEEN=$(replay_optin "$shape") || fail "opt-in, allowlist $allowlist, $shape: the remote launch failed to run"
+    assert_equals 'CAD=unset FH=1 TB=unset KEY=file' "$SEEN" \
+      "an opted-in remote second mate (allowlist $allowlist, $shape) must drop the switch and read the key from the file"
+  done
+  if grep -rqF -- "$KEY_VALUE" "$HERDR_LOG" "$REMOTE_HOME" "$PARENT" 2>/dev/null; then
+    fail "opt-in, allowlist $allowlist: the key value leaked into the pane log or a home"
+  fi
+done
+pass "an opted-in remote second mate starts with the compact adviser on and its key read from the file"
+
 echo "ALL TESTS PASSED"
