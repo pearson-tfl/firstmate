@@ -373,6 +373,14 @@ refused 'sync the required files to a registered remote partner'
 logged 'refused:'
 pass 'a file-reading reason requires syncing inputs instead of Mac placement'
 
+for reason in 'macos-tools: read ~/Documents/x' 'account: access a local credential file' 'mac-config: inspect /Users/johnp/.claude/settings.json' 'route: Mac-only files' 'john: file-reading task'; do
+  make_case categorized-file-reason
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  refused 'sync the required files to a registered remote partner'
+done
+pass 'an accepted category cannot turn a file-reading excuse into a Mac-only reason'
+
 for reason in 'mac-data: read ~/Documents/x' 'remote hosts are full' 'macos-tools:' 'macos-tools:   ' 'unknown: example'; do
   make_case invalid-reason
   OUT=$(ship --mac-reason "$reason")

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Placement for a fresh ship or scout spawn on a Mac home: registered
-worker hosts in preference order (Hetzner, Dell by default); no Mac fallback.
+worker hosts in preference order (Hetzner, Dell by default).
 
-fm-spawn.sh owns when this runs. Only --mac-reason '<category>: <specific
-Mac-only need>' permits a Mac start: account (Mac-only credential), mac-config
-(live Mac configuration), macos-tools (macOS-only tool or attached device),
-route (Mac launchd job), or john (explicitly requested Mac session).
-File-reading/data availability is not a Mac-only need: sync required inputs
-to the remote partner before handing off; this probe never copies files or
-credentials. Missing partners, unavailable hosts and tool gaps refuse.
+docs/configuration.md "Dell-first placement" owns the policy; fm-spawn.sh
+owns when this runs. --mac-reason takes '<category>: <specific Mac-only need>':
+account (Mac-only credential), mac-config (live Mac configuration), macos-tools
+(macOS-only tool or attached device), route (Mac launchd job), or john
+(explicitly requested Mac session).
 Prints the one-line mac_reason and exits 0 to start on the Mac; exits 1 with
 the refusal on stderr. Either outcome appends one
 "<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
@@ -48,7 +46,13 @@ def mac_reason(text):
     if not reason:
         return ""
     category, separator, need = reason.partition(":")
-    if category not in MAC_ONLY_CATEGORIES or not separator or not need.strip():
+    file_reading = re.search(
+        r"\bfile[- ]reading\b|\b(?:mac[- ]only|local) (?:files?|data)\b|"
+        r"\bfiles? (?:in|on|at|under|from)\b|"
+        r"\b(?:read|reads|reading|inspect|consult|review|access|needs?)\b.*"
+        r"(?:\b(?:files?|data|documents?|docs)\b|~?/)", need, re.IGNORECASE)
+    if (category not in MAC_ONLY_CATEGORIES or not separator or not need.strip()
+            or file_reading):
         raise ValueError("--mac-reason requires '<category>: <specific Mac-only need>', "
                          f"category one of {', '.join(MAC_ONLY_CATEGORIES)}; "
                          "file-reading is not a Mac-only need: sync the required files "
