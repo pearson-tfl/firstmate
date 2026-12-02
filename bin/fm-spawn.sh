@@ -8094,10 +8094,17 @@ esac
 # pinned root (or unsets the variable for the ordinary Claude account) and
 # sheds the environment credentials Claude ranks above the root's login.
 if [ "$HARNESS" = claude ] && [ "$BACKEND" != t3code ]; then
-  claude_command=claude
+  login_guard=${FM_CLAUDE_LOGIN_GUARD:-$HOME/Code/Agent-Harness-Reconfig/ops/account-swap/best-login.py}
+  claude_command="python3 $(shell_quote "$login_guard")"
   case "$WORKER_ACCOUNT_DECLARED" in
-    cswap:*) claude_command="env -u CLAUDE_CONFIG_DIR cswap run ${WORKER_ACCOUNT_DECLARED#cswap:} --share-history --" ;;
+    cswap:*) claude_command="$claude_command --account ${WORKER_ACCOUNT_DECLARED#cswap:}" ;;
+    '') ;;
+    *) claude_command="$claude_command --profile $(shell_quote "${WORKER_ACCOUNT_ROOT:-$HOME/.claude}")" ;;
   esac
+  if [ -e "$CONFIG/account-rules" ] || [ -L "$CONFIG/account-rules" ]; then
+    claude_command="$claude_command --rules $(shell_quote "$CONFIG/account-rules") --project $(shell_quote "$WORKER_ACCOUNT_PROJECT")"
+  fi
+  claude_command="$claude_command --exec -- claude"
   LAUNCH=${LAUNCH//__CLAUDEBIN__/$claude_command}
   # Claude's editor parser splits on spaces without shell unquoting. Give it
   # one absolute executable; the private wrapper handles quoted paths itself.
