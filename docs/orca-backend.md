@@ -99,7 +99,10 @@ Orca returns `orca_worktree_id=` as that composite of the Orca repo id and the w
 
 ## Current lifecycle and safety
 
-Spawn registers the repository, creates an independent worktree, reuses only the verified `result.terminal.handle` returned by Orca or creates a terminal explicitly, passes the [shell-ownership check](#shell-ownership), installs harness hooks, records metadata, and launches the selected harness.
+Spawn registers the repository, creates an independent worktree with `--setup skip`, reuses only the verified `result.terminal.handle` returned by Orca or creates a terminal explicitly, and passes the [shell-ownership check](#shell-ownership).
+Orca's `worktree create` always opens a first untitled terminal and does not return its handle, even with `--setup skip` (real Orca).
+After the worker terminal is confirmed live, spawn lists terminals in that new worktree and closes every other live terminal whose worktree id matches; it never closes a terminal listed under another worktree (fake Orca).
+It then installs harness hooks, records metadata, and launches the selected harness.
 The [whole-task proof](verification/runtime-backends.md#orca-whole-task-proof) records full spawn with real agents (real Orca).
 Exact command flags and response parsing are owned by `bin/backends/orca.sh` and script help.
 

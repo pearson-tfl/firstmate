@@ -2677,6 +2677,36 @@ Stand-in shell programs played the agent; no agent was signed in, and Pi 1.2.0 a
 
 In the same evaluation, with `tasks-axi` 0.2.6 on the PATH, `tests/fm-backend-orca.test.sh` passed 52 of 52 at that commit.
 
+### Orca default first terminal
+
+Verified on 2026-12-02 on macOS against the desktop app's Orca 1.4.284, in a throwaway git repository under `/private/tmp` whose Orca worktree was created and then removed.
+`orca worktree create --no-parent --setup skip --json` returned `result.worktree.id` and `result.worktree.path` and no `result.terminal`.
+`orca terminal list --worktree id:<that id> --json` then listed one live terminal.
+After `fm_backend_orca_terminal_create` and `fm_backend_orca_close_foreign_terminals` for that worktree, the same list returned one terminal: the worker handle.
+
+```sh
+orca --version
+# sourced bin/backends/orca.sh from Firstmate
+fm_backend_orca_worktree_create <tmp-repo> <name>
+orca terminal list --worktree id:<wt> --json
+fm_backend_orca_terminal_create <wt> <name>
+fm_backend_orca_fresh_shell <worker> <wt>
+fm_backend_orca_close_foreign_terminals <wt> <worker>
+orca terminal list --worktree id:<wt> --json
+```
+
+Observed:
+
+```text
+1.4.284
+list_after_create 1
+created_worker=term_b0c9ca9d-b30d-4596-ae8d-5b84291d4d31
+list_after_close 1
+handle term_b0c9ca9d-b30d-4596-ae8d-5b84291d4d31
+```
+
+Refresh: `bash tests/fm-backend-orca.test.sh` (fake Orca) and the live throwaway sequence above.
+
 ### Linux paired server
 
 CLI lookup and readiness were verified on 2026-11-23 on Linux x86_64 against an Orca 1.4.271 paired server, whose install left `orca` and `orca-ide` wrappers in `~/.orca/cli/bin` with neither name on PATH.

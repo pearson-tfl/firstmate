@@ -5790,6 +5790,10 @@ EOF
       # Check the new terminal against the Orca pre-key guard;
       # a refusal closes it and releases the worktree through the abort cleanup.
       fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
+      # Orca worktree create always opens a first untitled terminal and does
+      # not return its handle. Close extras in this new worktree only, after
+      # the worker terminal is confirmed live.
+      fm_backend_orca_close_foreign_terminals "$ORCA_WORKTREE_ID" "$T" || exit 1
     fi
     ;;
   t3code)

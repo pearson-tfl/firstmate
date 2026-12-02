@@ -139,6 +139,13 @@ case "$cmd" in
       printf '{"ok":true,"result":{"agents":[]}}\n'
     fi
     ;;
+  "terminal list")
+    if [ -f "$S/term-worktree" ]; then
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term_fake","worktreeId":"%s"}]}}\n' "$(cat "$S/term-worktree")"
+    else
+      printf '{"ok":true,"result":{"terminals":[]}}\n'
+    fi
+    ;;
   "terminal read")
     if [ -f "$S/closed" ]; then rm -f "$S/screen"; screen_json exited; else screen_json running; fi
     ;;

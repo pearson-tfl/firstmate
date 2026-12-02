@@ -140,6 +140,11 @@ assert_equals "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-di
   fail "Orca $VERSION: terminal create failed"
 # Production spawn's pre-key check must accept a real fresh Orca shell.
 fm_backend_orca_fresh_shell "$TERM_ID" "$WT_ID" || fail "Orca $VERSION: spawn's fresh-shell check refused this guard's own new terminal"
+fm_backend_orca_close_foreign_terminals "$WT_ID" "$TERM_ID" ||
+  fail "Orca $VERSION: closing extra terminals in the new worktree failed"
+listed=$(orca terminal list --worktree "id:$WT_ID" --json) || fail "Orca $VERSION: terminal list after extra close failed"
+assert_equals 1 "$(printf '%s' "$listed" | fm_backend_orca_agent_json live-terminals)" \
+  "Orca $VERSION: the new worktree must hold only the worker terminal after extra close"
 
 last_row() {
   fm_backend_orca_capture "$TERM_ID" 20 2>/dev/null | awk 'NF { row = $0 } END { print row }'

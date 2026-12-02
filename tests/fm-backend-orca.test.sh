@@ -726,6 +726,47 @@ test_worktree_create_removes_worktree_when_path_missing() {
   pass "fm_backend_orca_worktree_create: removes created worktree when path is missing"
 }
 
+# Orca's worktree create opens a first untitled terminal and does not return
+# its handle. Spawn then creates the worker terminal. The helper must close
+# only extras listed in that new worktree, never the worker, never a terminal
+# whose worktreeId is some other worktree.
+test_close_foreign_terminals_closes_only_extras_in_that_worktree() {
+  local out
+  orca_case close-foreign-same-wt
+  printf '%s\n' '{"ok":true,"result":{"terminals":[
+    {"handle":"term-companion","worktreeId":"wt-new::/orca/wt-new"},
+    {"handle":"term-worker","worktreeId":"wt-new::/orca/wt-new"},
+    {"handle":"term-other","worktreeId":"wt-other::/orca/wt-other"}
+  ]}}' > "$RESP/1.out"
+  printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/3.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker' "$ROOT" 2>&1 )
+  expect_code 0 $? "close_foreign_terminals should succeed when the extra terminal exits"$'\n'"$out"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-new::/orca/wt-new'$'\x1f''--json' \
+    "close_foreign_terminals must list only the new worktree"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion'$'\x1f''--json' \
+    "close_foreign_terminals must close the extra terminal in the new worktree"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-worker' \
+    "close_foreign_terminals must not close the worker terminal"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-other' \
+    "close_foreign_terminals must not close a terminal in another worktree"
+  pass "fm_backend_orca_close_foreign_terminals: closes only extras in the listed worktree"
+}
+
+test_close_foreign_terminals_refuses_unreadable_list_without_closing() {
+  local out status
+  orca_case close-foreign-bad-list
+  printf '{"ok":true,"result":{"terminals":"nope"}}\n' > "$RESP/1.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker' "$ROOT" 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "close_foreign_terminals should refuse an unreadable terminal list, got '$out'"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
+    "an unreadable list must not close any terminal"
+  pass "fm_backend_orca_close_foreign_terminals: refuses an unreadable list without closing"
+}
+
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails() {
   local proj data state config id out status
   id="orcapathlessz6"
@@ -783,6 +824,7 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/4.out" > "$RESP/5.out"
   printf '{"ok":true,"result":{"terminal":{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/6.out"
   printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/7.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn"}]}}\n' > "$RESP/8.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -797,6 +839,10 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   assert_grep "worktree=$wt" "$state/$id.meta" "meta missing Orca worktree path"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create' \
     "spawn should reuse the implicit terminal returned by Orca worktree creation"
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-spawn::/orca/wt-spawn'$'\x1f''--json' \
+    "spawn must list the new worktree after the worker terminal is live"
+  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-spawn' \
+    "spawn must not close the worker terminal when the list has no extras"
   assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export GOTMPDIR=/tmp/fm-orcaspawnz1/gotmp'$'\x1f''--enter'$'\x1f''--json' \
     "spawn did not export GOTMPDIR through the Orca terminal"
   staged=$(tr '\037' '\n' < "$log" | sed -n "s/^\. '\([^']*\)'$/\1/p" | tail -1)
@@ -808,6 +854,60 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
     "the staged launch sent through Orca did not select the Claude harness"
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
+}
+
+# Real Orca worktree create opens a first untitled terminal and omits its
+# handle from the JSON. Spawn then creates the titled worker. After that
+# worker is a proven fresh shell, extras in the new worktree close; a
+# terminal listed under another worktree does not.
+test_spawn_closes_companion_shell_in_the_new_worktree() {
+  local proj wt data state config id out log
+  id="orcastrayz2"
+  proj="$TMP_ROOT/stray-project"
+  wt="$TMP_ROOT/stray-wt"
+  data="$TMP_ROOT/stray-data"
+  state="$TMP_ROOT/stray-state"
+  config="$TMP_ROOT/stray-config"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  orca_case spawn-stray
+  log="$LOG"
+  printf '1\n' > "$RESP/1.exit"
+  printf '{"ok":true,"result":{"repo":{"id":"repo-stray"}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-stray::/orca/wt-stray","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker"}}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/5.out" > "$RESP/6.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker","worktreeId":"wt-stray::/orca/wt-stray","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/7.out"
+  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/8.out"
+  printf '%s\n' '{"ok":true,"result":{"terminals":[
+    {"handle":"term-companion","worktreeId":"wt-stray::/orca/wt-stray"},
+    {"handle":"term-worker","worktreeId":"wt-stray::/orca/wt-stray"},
+    {"handle":"term-other","worktreeId":"wt-other::/orca/wt-other"}
+  ]}}' > "$RESP/9.out"
+  printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/10.out"
+  printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/11.out"
+  out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
+  expect_code 0 $? "fm-spawn.sh --backend orca should succeed after closing the companion"$'\n'"$out"
+  assert_contains "$(cat "$log")" $'orca\x1f''worktree'$'\x1f''create'$'\x1f''--repo'$'\x1f''id:repo-stray'$'\x1f''--name'$'\x1f'"fm-$id"$'\x1f''--no-parent'$'\x1f''--setup'$'\x1f''skip'$'\x1f''--json' \
+    "spawn must still create the worktree with --setup skip"
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create'$'\x1f''--worktree'$'\x1f''id:wt-stray::/orca/wt-stray'$'\x1f''--title'$'\x1f'"fm-$id"$'\x1f''--json' \
+    "spawn must create the worker terminal when worktree create returns no handle"
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-stray::/orca/wt-stray'$'\x1f''--json' \
+    "spawn must list only the new worktree after the worker is live"
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion'$'\x1f''--json' \
+    "spawn must close the companion shell in the new worktree"
+  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-worker' \
+    "spawn must not close the worker terminal"
+  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-other' \
+    "spawn must not close a terminal in another worktree"
+  assert_grep "terminal=term-worker" "$state/$id.meta" "meta must record the worker terminal, not the companion"
+  rm -rf "/tmp/fm-$id"
+  pass "fm-spawn.sh --backend orca: closes the companion shell in the new worktree after the worker is live"
 }
 
 test_spawn_orca_secondmate_opens_terminal_in_home() {
@@ -857,6 +957,8 @@ SH
     "the seat terminal should open in the home's project root entry"
   assert_not_contains "$(cat "$log")" $'orca\x1f''worktree'$'\x1f''create' \
     "a secondmate spawn must not create an Orca worktree"
+  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list' \
+    "a secondmate spawn must not close extra terminals in the home"
   assert_grep "kind=secondmate" "$state/$id.meta" "meta missing kind=secondmate"
   assert_grep "backend=orca" "$state/$id.meta" "meta missing backend=orca"
   assert_grep "terminal=term-seat" "$state/$id.meta" "meta missing the seat terminal"
@@ -1052,6 +1154,7 @@ test_spawn_releases_orca_resources_when_metadata_write_fails() {
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/5.out" > "$RESP/6.out"
   printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/7.out"
   printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/8.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail"}]}}\n' > "$RESP/9.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1996,8 +2099,11 @@ test_dispatcher_sources_orca_and_routes_primitives
 test_json_get_ignores_undocumented_terminal_id_shapes
 test_worktree_and_terminal_helpers_parse_json
 test_worktree_create_removes_worktree_when_path_missing
+test_close_foreign_terminals_closes_only_extras_in_that_worktree
+test_close_foreign_terminals_refuses_unreadable_list_without_closing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
+test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry
 test_spawn_refuses_orca_when_runtime_not_ready

@@ -277,6 +277,37 @@ fm_backend_orca_terminal_create() {  # <worktree-id> <title>
   printf '%s' "$terminal"
 }
 
+# fm_backend_orca_close_foreign_terminals: after spawn has confirmed its own
+# terminal is live in a worktree it just created, close every other live
+# terminal Orca lists in that same worktree. Orca's worktree create always
+# opens a first untitled terminal and does not return its handle, even with
+# --setup skip. Never close the keep-handle, and never close a listed terminal
+# whose worktreeId is some other worktree.
+fm_backend_orca_close_foreign_terminals() {  # <worktree-id> <keep-handle>
+  local worktree_id=$1 keep=$2 out listed handle listed_wt
+  [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot close extra terminals" >&2; return 1; }
+  [ -n "$keep" ] || { echo "error: missing Orca terminal handle; cannot close extra terminals" >&2; return 1; }
+  fm_backend_orca_tool_check || return 1
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || {
+    echo "error: orca terminal list failed for worktree $worktree_id; refusing to close extra terminals" >&2
+    return 1
+  }
+  printf '%s' "$out" | fm_backend_orca_json_ok || return 1
+  listed=$(printf '%s' "$out" | fm_backend_orca_agent_json listed-terminals) || {
+    echo "error: orca terminal list for $worktree_id was unreadable; refusing to close extra terminals" >&2
+    return 1
+  }
+  while IFS=$'\t' read -r handle listed_wt; do
+    [ -n "$handle" ] || continue
+    [ "$listed_wt" = "$worktree_id" ] || continue
+    [ "$handle" != "$keep" ] || continue
+    fm_backend_orca_kill "$handle" || {
+      echo "error: could not close extra Orca terminal $handle in worktree $worktree_id" >&2
+      return 1
+    }
+  done <<< "$listed"
+}
+
 # fm_backend_orca_fresh_shell_verdict: classify one drawn screen of a terminal
 # spawn has just created and not yet typed into. Prints one word:
 #   shell    a candidate shell screen: one or two nonblank rows,
@@ -494,6 +525,8 @@ fm_backend_orca_terminal_status() {  # <terminal-id>
 #   state <pane-key> list JSON  -> the newest terminal agent's state on that
 #                                  pane, or none when Orca lists no agent there
 #   live-terminals  terminal list JSON -> how many live terminals Orca lists
+#   listed-terminals terminal list JSON -> "<handle>\t<worktreeId>" per live
+#                    terminal that carries both fields; malformed rows skipped
 fm_backend_orca_agent_json() {  # <mode> [pane-key]
   node -e '
 const fs = require("fs");
@@ -529,6 +562,18 @@ if (mode === "local-path") {
 if (mode === "live-terminals") {
   if (!Array.isArray(r.terminals)) process.exit(1);
   process.stdout.write(String(r.terminals.length));
+  process.exit(0);
+}
+if (mode === "listed-terminals") {
+  if (!Array.isArray(r.terminals)) process.exit(1);
+  const ok = (v) => typeof v === "string" && v !== "" && !/[\t\n]/.test(v);
+  for (const t of r.terminals) {
+    if (!t || typeof t !== "object") continue;
+    const h = t.handle;
+    const w = t.worktreeId;
+    if (!ok(h) || !ok(w)) continue;
+    process.stdout.write(h + "\t" + w + "\n");
+  }
   process.exit(0);
 }
 if (mode === "state") {
