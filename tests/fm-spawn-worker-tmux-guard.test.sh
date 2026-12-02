@@ -158,18 +158,19 @@ test_claude_bash_tool_leg() {
     expect_code 0 "$status" "claude spawn, worker-tmux-dir $setting: $out"
     hook=$(jq -r '.hooks.SessionStart[0].hooks[0].command // empty' "$WT_DIR/.claude/settings.local.json") \
       || fail "claude, worker-tmux-dir $setting: the worker settings are not valid JSON"
+    [ -n "$hook" ] || fail "the claude worker must retain its native launch-readback hook"
     if [ "$setting" = absent ]; then
-      [ -z "$hook" ] || fail "with worker-tmux-dir absent the claude worker must get no SessionStart hook: $hook"
+      assert_not_contains "$hook" 'CLAUDE_ENV_FILE' \
+        "with worker-tmux-dir absent the native readback must not add a Bash PATH override"
       continue
     fi
-    [ -n "$hook" ] || fail "with worker-tmux-dir set the claude worker must get a SessionStart hook"
     envfile="$CASE_DIR/claude-env"
     : > "$envfile"
     CLAUDE_ENV_FILE="$envfile" /bin/sh -c "$hook" || fail "the SessionStart hook failed: $hook"
     seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:/usr/bin:/bin" /bin/sh -c ". '$envfile'; command -v tmux")
     assert_equals "$STANDIN/tmux" "$seen" "the Bash tool must resolve the stand-in first after sourcing CLAUDE_ENV_FILE"
   done
-  pass "a claude worker's SessionStart hook puts the stand-in first for its Bash tool, and an absent file adds no hook"
+  pass "a claude worker's SessionStart hook puts the stand-in first for its Bash tool, and an absent file adds no PATH override"
 }
 
 test_ship_and_scout_isolated() {

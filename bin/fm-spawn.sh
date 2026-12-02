@@ -7043,12 +7043,18 @@ BUSY_GEN=
     # Worker tmux stand-in, Claude's second leg (config/worker-tmux-dir): the
     # Bash tool rebuilds PATH from the login-shell snapshot, dropping the launch
     # export, but sources CLAUDE_ENV_FILE after it, so SessionStart re-prepends.
-    session_start_cmd="python3 $(shell_quote "$FM_ROOT/bin/fm-launch-verify.py") record-claude $(shell_quote "$STATE_REAL/$ID.launch-readback.json") $(shell_quote "$BUSY_GEN")"
-    if [ -n "$WORKER_TMUX_DIR" ]; then
-      session_start_cmd="$session_start_cmd; [ -z \"\${CLAUDE_ENV_FILE:-}\" ] || printf '%s\\n' $(shell_quote "$WORKER_TMUX_PATH_EXPORT") >> \"\$CLAUDE_ENV_FILE\""
+    session_start_cmd=
+    if [ "$BACKEND" != t3code ]; then
+      session_start_cmd="python3 $(shell_quote "$FM_ROOT/bin/fm-launch-verify.py") record-claude $(shell_quote "$STATE_REAL/$ID.launch-readback.json") $(shell_quote "$BUSY_GEN")"
     fi
-    j_session_start=$(json_escape "$session_start_cmd")
-    session_start_entry="\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_session_start\"}]}],"
+    if [ -n "$WORKER_TMUX_DIR" ]; then
+      session_start_cmd="${session_start_cmd:+$session_start_cmd; }[ -z \"\${CLAUDE_ENV_FILE:-}\" ] || printf '%s\\n' $(shell_quote "$WORKER_TMUX_PATH_EXPORT") >> \"\$CLAUDE_ENV_FILE\""
+    fi
+    session_start_entry=
+    if [ -n "$session_start_cmd" ]; then
+      j_session_start=$(json_escape "$session_start_cmd")
+      session_start_entry="\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_session_start\"}]}],"
+    fi
     hooks_json="\"hooks\":{${session_start_entry}\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
     if [ "$KIND" = secondmate ]; then
       # disableAgentView keeps a seat in its pane (docs/configuration.md owns why).
