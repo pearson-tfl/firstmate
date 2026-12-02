@@ -74,7 +74,8 @@ if harness == 'claude':
     args += ['--session', meta['agent_session_id'], '--expect-root', os.environ.get('CLAUDE_CONFIG_DIR') or str(pathlib.Path.home() / '.claude'), '--effort', 'high']
 verdict = subprocess.run(args, capture_output=True, text=True)
 if verdict.returncode != 0:
-    raise SystemExit(f'{harness} {version}: native evidence no longer verifies: {verdict.stdout}{verdict.stderr}; stderr={stderr[-2000:]}')
+    raise SystemExit(f'{harness} {version}: native evidence no longer verifies: {verdict.stdout}{verdict.stderr}; native exit={process.returncode}; stdout={stdout[-2000:]}; stderr={stderr[-2000:]}')
+print(verdict.stdout.strip())
 print(f'ok - {harness} {version}: generated native readback verifies model={expected}')
 # Contradict the native model; the same live evidence must not become a pass.
 args[args.index('--model') + 1] = 'deliberately-wrong-model'

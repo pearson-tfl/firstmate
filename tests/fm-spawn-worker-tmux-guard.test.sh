@@ -166,7 +166,8 @@ test_claude_bash_tool_leg() {
     fi
     envfile="$CASE_DIR/claude-env"
     : > "$envfile"
-    CLAUDE_ENV_FILE="$envfile" /bin/sh -c "$hook" || fail "the SessionStart hook failed: $hook"
+    jq -nc --arg cwd "$WT_DIR" '{session_id:"path-hook",cwd:$cwd,transcript_path:($cwd+"/native.jsonl")}' \
+      | CLAUDE_ENV_FILE="$envfile" /bin/sh -c "$hook" || fail "the SessionStart hook failed: $hook"
     seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:/usr/bin:/bin" /bin/sh -c ". '$envfile'; command -v tmux")
     assert_equals "$STANDIN/tmux" "$seen" "the Bash tool must resolve the stand-in first after sourcing CLAUDE_ENV_FILE"
   done
