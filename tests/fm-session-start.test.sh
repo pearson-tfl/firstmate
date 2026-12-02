@@ -789,6 +789,222 @@ write_omp_loaded_markers() {
   printf '%s\n%s\n' "$version" "$pid" > "$home/state/.omp-turnend-extension-loaded"
 }
 
+# --- placement rule delivery -------------------------------------------------
+
+test_placement_rule_leads_startup_reading() {
+  local rec root home fakebin mode out digest rule i
+  rec=$(new_world placement-rule)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf '%s\n' manual > "$home/config/backlog-backend"
+  # shellcheck disable=SC2016 # Backticks are literal full-rule pointer markup.
+  rule='- **Pool B before Pool A.** Each home launches new workers on Pool B, then Pool A, while one has room and runs heavy work (tests, builds, browsing, scraping) there unless a step needs a workstation, naming each reason; every worker runs a long test suite on the compute host as a scratch clone over ssh in parallel batches, reading the result back, workstation for edits and platform-only steps; before choosing the machine for a worker or heavy step, read `captain-shared.d/dell-first.md`.'
+  # The source rule is not first in its own file, and neither its label nor
+  # its host names are the operator-specific wording used by the real home.
+  {
+    awk 'BEGIN { for (i=0; i<500; i++) print "Unrelated shared preference padding." }'
+    printf '\n%s\n' "$rule" | sed 's/; before choosing/;\
+  before choosing/'
+  } > "$home/data/captain-shared.md"
+  awk 'BEGIN { for (i=0; i<1000; i++) print "Large home preference padding." }' > "$home/data/captain.md"
+  {
+    printf '# Backlog\n\n## In flight\n'
+    for i in $(seq 1 80); do
+      printf -- '- task-%s - A large task title\n' "$i"
+      printf 'kind=ship\nwindow=\n' > "$home/state/task-$i.meta"
+    done
+  } > "$home/data/backlog.md"
+  for mode in startup reemit readonly inline; do
+    local holder=pocock
+    set --
+    digest="$home/state/.session-start-digest"
+    [ "$mode" != reemit ] || set -- --reemit
+    case "$mode" in
+      readonly|inline)
+        holder=intruder
+        digest="$digest.read-only"
+        [ "$mode" != inline ] || { rm "$digest"; mkdir "$digest"; }
+        ;;
+    esac
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+      FM_LOCK_HOLDER="$holder" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+      "$SESSION_START" "$@")
+    assert_contains "$(printf '%s\n' "$out" | head -c 30000)" "$rule" "$mode stdout omitted the operative placement rule"
+    if [ "$mode" = inline ]; then
+      assert_contains "$(printf '%s\n' "$out" | head -c 4096)" "$rule" "inline digest prefix omitted the operative placement rule"
+      assert_contains "$out" 'Read FIRST (inline)' "inline fallback printed a nonexistent digest line"
+    else
+      assert_contains "$(head -c 4096 "$digest")" "$rule" "$mode digest prefix omitted the operative placement rule"
+      assert_contains "$out" 'Read FIRST' "$mode did not require the early reading"
+      [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "$mode placement summary exceeded 2000 bytes"
+    fi
+    [ "$mode" = inline ] || assert_not_contains "$out" 'Unrelated shared preference padding.' "$mode dumped shared preferences into stdout"
+  done
+  pass "placement requirement and full-rule pointer lead startup, re-emit and read-only reading within the preview budget"
+}
+
+test_placement_rule_markdown_forms() {
+  local rec root home fakebin form out rule source
+  rec=$(new_world placement-markdown)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'holder:other-main\n' > "$home/state/.lock"
+  # shellcheck disable=SC2016 # Literal Markdown pointer.
+  rule='- **Compute pool first.** Run heavy work there; read `captain-shared.d/dell-first.md`.'
+  for form in lazy indented plus paragraphs; do
+    case "$form" in
+      lazy) source=$(printf '%s\n' "$rule" | sed 's/; read/;\
+read/') ;;
+      indented) source="  $rule" ;;
+      plus) source="+${rule#-}" ;;
+      paragraphs) source=$(printf '%s\n' "$rule" | sed 's/; read/;\
+\
+  read/') ;;
+    esac
+    printf '%s\n\n- An unrelated next rule.\n' "$source" > "$home/data/captain-shared.md"
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+      FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+    assert_contains "$out" "${rule#- }" "$form Markdown lost the operative requirement"
+    assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" "${rule#- }" "$form Markdown was absent from the required prefix"
+  done
+  pass "lazy wrapping, indented/plus bullets and paragraph continuations preserve the whole rule"
+}
+
+test_placement_rule_retains_nested_constraints() {
+  local rec root home fakebin form mode out digest holder
+  rec=$(new_world placement-nested)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  for form in parent-pointer child-pointer; do
+    awk 'BEGIN { for (i=0;i<500;i++) print "Unrelated shared preference padding." }' > "$home/data/captain-shared.md"
+    if [ "$form" = parent-pointer ]; then
+      cat >> "$home/data/captain-shared.md" <<'EOF'
+- **Placement requirement.** Read `captain-shared.d/dell-first.md`.
+  - Use Pool B before Pool A.
+  - Only use a workstation for platform-only steps.
+- An unrelated next preference.
+EOF
+    else
+      cat >> "$home/data/captain-shared.md" <<'EOF'
+- **Placement requirement.** Use Pool B before Pool A.
+  - Read `captain-shared.d/dell-first.md`.
+  - Only use a workstation for platform-only steps.
+- An unrelated next preference.
+EOF
+    fi
+    for mode in startup reemit readonly; do
+      holder=pocock
+      digest=$home/state/.session-start-digest
+      set --
+      [ "$mode" = startup ] || set -- --reemit
+      if [ "$mode" = readonly ]; then
+        holder=intruder
+        digest=$digest.read-only
+      fi
+      out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+        FM_LOCK_HOLDER="$holder" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+        "$SESSION_START" "$@")
+      assert_contains "$(printf '%s\n' "$out" | head -c 30000)" 'Use Pool B before Pool A.' "$form $mode stdout lost the operative requirement"
+      assert_contains "$out" 'Only use a workstation for platform-only steps.' "$form $mode stdout lost a nested constraint"
+      assert_contains "$out" 'captain-shared.d/dell-first.md' "$form $mode stdout lost the full-rule pointer"
+      assert_not_contains "$out" 'An unrelated next preference.' "$form $mode included a sibling rule"
+      assert_contains "$(head -c 4096 "$digest")" 'Use Pool B before Pool A.' "$form $mode digest prefix lost the operative requirement"
+      assert_contains "$(head -c 4096 "$digest")" 'Only use a workstation for platform-only steps.' "$form $mode digest prefix lost a nested constraint"
+      assert_contains "$(head -c 4096 "$digest")" 'captain-shared.d/dell-first.md' "$form $mode digest prefix lost the full-rule pointer"
+      [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "$form $mode nested-rule summary exceeds 2000 bytes"
+    done
+  done
+  pass "parent and nested full-rule pointers retain all placement constraints without sibling preferences"
+}
+
+test_placement_summary_budgets_safety_previews() {
+  local rec root home fakebin out rule i
+  rec=$(new_world placement-safety-budget)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'holder:other-main\n' > "$home/state/.lock"
+  printf '%s\n' manual > "$home/config/backlog-backend"
+  : > "$home/state/.afk-contract"
+  : > "$home/state/.afk"
+  # shellcheck disable=SC2016 # Literal Markdown pointer.
+  rule='- **Pool B before Pool A.** Each home launches new workers on Pool B, then Pool A, while one has room and runs heavy work (tests, builds, browsing, scraping) there unless a step needs a workstation, naming each reason; every worker runs a long test suite on the compute host as a scratch clone over ssh in parallel batches, reading the result back, workstation for edits and platform-only steps; before choosing the machine for a worker or heavy step, read `captain-shared.d/dell-first.md`.'
+  printf '%s\n' "$rule" > "$home/data/captain-shared.md"
+  {
+    printf '# Backlog\n\n## In flight\n'
+    for i in $(seq 1 80); do
+      printf -- '- task-%s-with-a-long-identifier - A title\n' "$i"
+      printf 'kind=ship\nwindow=\n' > "$home/state/task-$i-with-a-long-identifier.meta"
+      printf 'working: orphan event\n' > "$home/state/orphan-$i-with-a-long-identifier.status"
+    done
+  } > "$home/data/backlog.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "away/read-only/large-fleet summary exceeds 2000 bytes"
+  assert_contains "$out" "$rule" "compaction lost the operative rule"
+  assert_contains "$out" 'READ-ONLY SESSION' "compaction lost the mutation-authority warning"
+  assert_contains "$out" 'fm-role:' "compaction lost the role"
+  assert_contains "$out" 'wake queue' "compaction lost wake visibility"
+  assert_contains "$out" 'in flight:' "compaction lost backlog identity"
+  assert_contains "$out" 'afk (L' "compaction lost away-mode reading"
+  assert_contains "$out" 'context (L' "compaction lost context reading"
+  assert_contains "$out" 'next step (L' "compaction lost the closing pointer"
+
+  # A source too large to quote is not silently clipped into a different rule.
+  # It remains complete in the mandatory digest prefix, with an explicit summary diagnostic.
+  rule=$(awk 'BEGIN { printf "- **Long placement rule.** "; for (i=0;i<1900;i++) printf "x"; printf " read `captain-shared.d/dell-first.md`." }')
+  printf '%s\n' "$rule" > "$home/data/captain-shared.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "oversized placement source broke the preview budget"
+  assert_contains "$out" 'too large to quote here' "oversized quote was silently clipped"
+  assert_contains "$out" 'captain-shared.d/dell-first.md' "oversized fallback lost the full-rule pointer"
+  assert_contains "$out" 'read the full digest prefix' "oversized fallback lost its full-rule reading instruction"
+  assert_contains "$out" 'Read FIRST (L1)' "oversized quote lost its required reading"
+  assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" "$rule" "oversized source rule was clipped in the digest"
+  pass "summary compacts optional previews under safety load and explicitly redirects oversized rules without clipping policy"
+}
+
+test_placement_rule_missing_source_is_disclosed() {
+  local rec root home fakebin out kind
+  rec=$(new_world placement-missing)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'holder:other-main\n' > "$home/state/.lock"
+  for kind in absent empty unrelated unreadable; do
+    case "$kind" in
+      absent) ;;
+      empty) : > "$home/data/captain-shared.md" ;;
+      unrelated) printf '%s\n' '- **Unrelated.** Leave this preference alone.' > "$home/data/captain-shared.md" ;;
+      unreadable)
+        chmod 000 "$home/data/captain-shared.md"
+        [ ! -r "$home/data/captain-shared.md" ] || continue
+        ;;
+    esac
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+      FM_LOCK_HOLDER=intruder "$SESSION_START" --reemit)
+    assert_contains "$out" 'placement rule:' "$kind source silently omitted placement delivery"
+    assert_contains "$(head -c 4096 "$home/state/.session-start-digest.read-only")" 'placement rule:' "$kind source diagnostic was buried"
+    assert_not_contains "$out" '**Pool B' "$kind source invented a placement policy"
+  done
+  chmod 644 "$home/data/captain-shared.md"
+  pass "absent, empty, unrelated and unreadable placement sources are disclosed without invented policy"
+}
+
 # --- context digest: absent vs empty vs present -----------------------------
 
 test_context_digest_absent_empty_present() {
@@ -3437,6 +3653,11 @@ EOF
   pass "session start rejects Pi loaded markers from previous sessions"
 }
 
+test_placement_rule_leads_startup_reading
+test_placement_rule_markdown_forms
+test_placement_rule_retains_nested_constraints
+test_placement_summary_budgets_safety_previews
+test_placement_rule_missing_source_is_disclosed
 test_ordinary_startup_matches_public_output_fixture
 test_captain_board_leaves_out_only_proven_items
 test_startup_and_reemit_compact_only_waiting_lane_history

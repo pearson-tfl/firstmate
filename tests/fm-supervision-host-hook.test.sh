@@ -508,7 +508,8 @@ assert_next_park_keeps_the_left_watcher() {  # <adopt|attach>
   if [ "$mode" = adopt ]; then
     wait_until_deadline 60 grep -q "	adopt	arm=$left_arm\$" "$home/state/.supervision-host.log" \
       || fail "$mode: the next park did not adopt the left arm $left_arm: $(cat "$home/state/.supervision-host.log")"
-    assert_re "^arm	$left_arm	" "$home/state/.supervision-host" "adopt: the host did not record the adopted arm as its own"
+    wait_until_deadline 60 grep -q "^arm	$left_arm	" "$home/state/.supervision-host" \
+      || fail "adopt: the host did not record the adopted arm as its own: $(cat "$home/state/.supervision-host" 2>/dev/null)"
   else
     wait_until_deadline 60 sh -c 'grep -qs "^watcher: attached pid=$2 " "$1"/state/.supervision-host-arm.*' _ "$home" "$left_watcher" \
       || fail "attach: the next park did not attach to the left watcher: $(cat "$home/state/.supervision-host.log")"

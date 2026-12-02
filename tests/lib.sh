@@ -994,7 +994,7 @@ fm_session_start_with_digest() {
   out=$("$@")
   rc=$?
   printf '%s\n' "$out"
-  path=$(printf '%s\n' "$out" | sed -n 's/^Full digest: \(.*\) (each line below names .*/\1/p' | head -n 1)
+  path=$(printf '%s\n' "$out" | sed -En 's/^Full digest: (.*) \((each line below names|section pointers:).*/\1/p' | head -n 1)
   [ -z "$path" ] || [ ! -f "$path" ] || cat "$path"
   return "$rc"
 }
