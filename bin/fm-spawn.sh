@@ -3165,8 +3165,9 @@ launch_template() {
     # naming it is passed. A record that cannot be published stops the spawn.
     printf '%s' '__MODELFLAG____EFFORTFLAG____AGENTSESSION____BRIEFDOORBELL__'
     ;;
-  # --disable hooks (equivalent to -c features.hooks=false) requests that codex
-  # turn its whole lifecycle-hook layer off for CREWMATE and SCOUT launches only.
+  # -c features.hooks=false requests that codex turn its whole lifecycle-hook
+  # layer off for CREWMATE and SCOUT launches only. Unlike --disable hooks,
+  # this config form is also accepted when a saved command appends `resume`.
   # Without it a crewmate launch parks forever on codex's hook-trust modal
   # ("N hooks are new or changed"), whose selection sits on "Review hooks" -
   # neither trusting nor declining. Firstmate's key plane carries Enter, Escape
@@ -3180,10 +3181,10 @@ launch_template() {
   # PRIMARY-session infrastructure that already stands down in a child worktree.
   # This is the opposite of --dangerously-bypass-hook-trust, which RUNS untrusted
   # hooks; when honored, disabling the feature runs none of them and leaves the
-  # operator's ~/.codex untouched. An unknown feature name is a hard codex error, so a future
-  # release that drops this flag stops the launch rather than silently restoring
-  # the modal. A managed policy can override the requested disablement, so its
-  # effective hook state is not guaranteed.
+  # operator's ~/.codex untouched. The token-free hook-layer live guard checks
+  # that installed Codex still exposes this feature and accepts the fresh and
+  # resume forms. A managed policy can override the requested disablement, so
+  # its effective hook state is not guaranteed.
   # --approve-for-me uses Codex's automatic approval review with its workspace-write
   # sandbox. When selected, it replaces complete bypass because managed settings
   # can override its approval component while accepting the sandbox bypass. The
@@ -3202,7 +3203,7 @@ launch_template() {
     elif [ "$BACKEND" = orca ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ -c features.hooks=false -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"' ;;

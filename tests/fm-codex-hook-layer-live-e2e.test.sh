@@ -11,10 +11,10 @@
 #
 # The guard replays the REAL launch flags fm-spawn builds - captured from a
 # spawn driven through a fake pane - against the installed codex and verifies
-# that the requested hook disablement remains a recognized flag. Managed
-# settings can re-enable hooks after launch, so this guard pins construction
-# and capability rather than falsely treating the effective setting as a
-# portable invariant.
+# that fresh and native-style resume forms parse. A scratch config starts with
+# hooks enabled; the same captured global flags must override it to false.
+# This controlled-config proof is not a guarantee against managed policies
+# that re-enable hooks. No model prompt or actual session resume is submitted.
 #
 # It spends no model tokens (`codex features list` resolves configuration only),
 # so it runs by default wherever codex is installed.
@@ -25,8 +25,16 @@ set -u
 
 fm_live_gate default-on FM_CODEX_HOOK_LAYER_LIVE codex
 
-CODEX_VERSION=$(codex --version 2>&1)
+CODEX_BIN=$(command -v codex)
+CODEX_VERSION=$("$CODEX_BIN" --version 2>&1)
 TMP_ROOT=$(fm_test_tmproot fm-codex-hook-layer-live)
+mkdir -p "$TMP_ROOT/user-home" "$TMP_ROOT/codex-home"
+printf '[features]\nhooks = true\n' > "$TMP_ROOT/codex-home/config.toml"
+
+scratch_codex() {
+  env -i HOME="$TMP_ROOT/user-home" CODEX_HOME="$TMP_ROOT/codex-home" \
+    PATH="$PATH" TERM=dumb "$CODEX_BIN" "$@"
+}
 
 # capture_codex_launch <name> <extra fm-spawn args...>: spawns a codex crewmate
 # against a fake pane and echoes the literal launch command firstmate sent.
@@ -62,7 +70,7 @@ codex_global_flags() {
 }
 
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch() {
-  local launch flags listing
+  local launch flags listing help shape
   launch=$(capture_codex_launch ship --mode no-mistakes --yolo off)
   flags=$(codex_global_flags "$launch")
   case " $flags " in
@@ -75,30 +83,36 @@ test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmat
       ;;
   esac
 
-  # The captured flags must remain accepted by the real Codex CLI. A managed
-  # setting can override hooks back on, so the effective feature value is not
-  # a portable assertion; an unknown feature remains a launch-breaking error.
-  listing=$(eval "codex $flags features list" 2>&1) ||
-    fail "codex $CODEX_VERSION rejected firstmate's crewmate launch flags: $listing"
-  case "$listing" in
-    *"Unknown feature flag"*)
-      fail "codex $CODEX_VERSION no longer knows the hook feature firstmate disables: $listing"
-      ;;
-  esac
-  printf '%s\n' "$listing" | awk '{ print $1 }' | grep -qx hooks ||
-    fail "codex $CODEX_VERSION omitted the hook feature from the captured crewmate launch"
-
-  printf 'ok - codex %s accepts the requested hook disablement for a firstmate crewmate launch\n' "$CODEX_VERSION"
+  for shape in fresh resume; do
+    # Native restore appends resume arguments to the saved global flag vector.
+    # --help parses both forms without starting or resuming any agent session.
+    if [ "$shape" = fresh ]; then
+      help=$(eval "scratch_codex $flags --help" 2>&1) ||
+        fail "codex $CODEX_VERSION rejected fresh launch flags: $help"
+      assert_contains "$help" 'Usage: codex' "codex $CODEX_VERSION did not print launch help"
+    else
+      help=$(eval "scratch_codex $flags resume 00000000-0000-4000-8000-000000000001 --help" 2>&1) ||
+        fail "codex $CODEX_VERSION rejected resume flags: $help"
+      assert_contains "$help" 'Usage: codex resume' "codex $CODEX_VERSION did not print resume help"
+    fi
+    # Resume has no features-list subcommand. Inspect its unchanged global
+    # config vector through the token-free features API, not a model turn.
+    listing=$(eval "scratch_codex $flags features list" 2>&1) ||
+      fail "codex $CODEX_VERSION rejected $shape configuration: $listing"
+    printf '%s\n' "$listing" | awk '$1 == "hooks" && $NF == "false" { found=1 } END { exit !found }' ||
+      fail "codex $CODEX_VERSION did not override hooks=true for $shape: $listing"
+    printf 'ok - codex %s: %s parser accepted captured flags; hooks=false against hooks=true scratch config\n' "$CODEX_VERSION" "$shape"
+  done
 }
 
 test_installed_codex_still_reports_the_hook_feature() {
   local listing
-  listing=$(codex features list 2>&1) ||
+  listing=$(scratch_codex features list 2>&1) ||
     fail "codex $CODEX_VERSION could not list its feature flags: $listing"
-  printf '%s\n' "$listing" | awk '{ print $1 }' | grep -qx hooks ||
-    fail "codex $CODEX_VERSION no longer publishes a hook feature flag; firstmate's crewmate launch needs a new control"
+  printf '%s\n' "$listing" | awk '$1 == "hooks" && $NF == "true" { found=1 } END { exit !found }' ||
+    fail "codex $CODEX_VERSION did not honor the hooks=true scratch baseline: $listing"
 
-  printf 'ok - codex %s still publishes the hook feature flag firstmate disables\n' "$CODEX_VERSION"
+  printf 'ok - codex %s: scratch baseline reports hooks=true\n' "$CODEX_VERSION"
 }
 
 test_installed_codex_still_reports_the_hook_feature

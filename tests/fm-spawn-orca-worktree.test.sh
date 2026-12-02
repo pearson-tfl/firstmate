@@ -206,7 +206,7 @@ EOF
   out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" PATH="$fb:$PATH" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_LOG="$case_dir/terminal.log" PATH="$fb:$PATH" \
     "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off --backend orca 2>&1)
   status=$?
 
@@ -217,7 +217,17 @@ EOF
   [ -d "$wt_recorded" ] || fail "the recorded worktree '$wt_recorded' does not exist"
   [ "$(cd "$wt_recorded" && git rev-parse --show-toplevel)" = "$(cd "$wt_recorded" && pwd -P)" ] \
     || fail "the recorded worktree is not the isolated worktree Orca created"
-  pass "an Orca-backed fresh spawn enters the worktree Orca created for it, instead of hard-refusing on the post-launch proof"
+  assert_orca_codex_hook_flags "$case_dir/terminal.log"
+  pass "an Orca-backed fresh spawn enters its isolated worktree with resume-safe Codex hook flags"
+}
+
+assert_orca_codex_hook_flags() {
+  local staged launch
+  staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$1" | tail -1)
+  [ -f "$staged" ] || fail "Orca did not receive a staged launch"
+  launch=$(cat "$staged")
+  assert_contains "$launch" '-c features.hooks=false' "Orca Codex launch lost hook disablement"
+  assert_not_contains "$launch" '--disable hooks' "Orca Codex launch retained the launch-only flag"
 }
 
 # Route A: the pane shell that sources an Orca launch file exits once the worker
@@ -321,14 +331,15 @@ run_orca_relaunch() {  # <case-dir> <id> [env...]
 test_orca_relaunch_rebinds_a_terminal_gone_in_an_orca_restart() {
   local id=orca-relaunch-a2 case_dir out status
   case_dir=$(orca_relaunch_case relaunch-gone "$id")
-  out=$(run_orca_relaunch "$case_dir" "$id" FM_TEST_ORCA_STALE=1); status=$?
+  out=$(run_orca_relaunch "$case_dir" "$id" FM_TEST_ORCA_STALE=1 FM_TEST_ORCA_LOG="$case_dir/terminal.log"); status=$?
   expect_code 0 "$status" "a relaunch whose Orca terminal is proven gone should succeed"$'\n'"$out"
   [ -e "$case_dir/terminal-created" ] || fail "the relaunch did not open a fresh Orca terminal"
   assert_contains "$(cat "$case_dir/home/state/$id.meta")" "terminal=term-1" "the record was not rebound to the fresh terminal"
   assert_contains "$(cat "$case_dir/home/state/$id.meta")" "worktree=$case_dir/wt" "the record left its worktree"
   assert_contains "$(cat "$case_dir/home/state/$id.meta")" "orca_worktree_id=wt-1::$case_dir/wt" "the record lost its Orca worktree id"
   [ "$(cat "$case_dir/wt/unlanded.txt")" = unlanded ] || fail "the relaunch touched the unlanded work"
-  pass "an Orca relaunch after a restart opens one fresh terminal in the same worktree, keeping its unlanded work"
+  assert_orca_codex_hook_flags "$case_dir/terminal.log"
+  pass "an Orca relaunch preserves unlanded work and sends resume-safe Codex hook flags"
 }
 
 test_orca_relaunch_refuses_while_the_worktree_has_a_live_terminal() {

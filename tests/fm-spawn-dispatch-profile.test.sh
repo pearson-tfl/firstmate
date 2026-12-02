@@ -827,8 +827,33 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   status=$?
   expect_code 0 "$status" "codex crewmate spawn should succeed"$'\n'"$out"
   launch=$(cat "$LAUNCH_LOG")
-  assert_contains "$launch" "--disable hooks" \
-    "codex crewmate launch did not disable the hook layer that blocks it on a trust modal"
+  assert_contains "$launch" "-c features.hooks=false" \
+    "codex crewmate launch did not disable hooks with the resume-safe config form"
+  assert_not_contains "$launch" "--disable hooks" \
+    "codex crewmate launch retained a flag rejected by the resume parser"
+  # Execute the delivered command at the agent boundary, then replay its flag
+  # vector with native-style resume arguments. This fixture does not record or
+  # restore a live Orca session.
+  cat > "$FAKEBIN_DIR/codex" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FM_TEST_CODEX_ARGV"
+SH
+  chmod +x "$FAKEBIN_DIR/codex"
+  FM_TEST_CODEX_ARGV="$CASE_DIR/fresh.argv" PATH="$FAKEBIN_DIR:$PATH" \
+    bash -c "$launch" || fail "could not consume the generated Codex launch"
+  local arg shape joined argv=()
+  while IFS= read -r -d '' arg; do argv+=("$arg"); done < "$CASE_DIR/fresh.argv"
+  [ "${#argv[@]}" -gt 1 ] || fail "the Codex launch delivered no arguments"
+  # The final argument is the initial brief, not part of a saved resume recipe.
+  argv=("${argv[@]:0:${#argv[@]}-1}")
+  FM_TEST_CODEX_ARGV="$CASE_DIR/resume.argv" "$FAKEBIN_DIR/codex" \
+    "${argv[@]}" resume 00000000-0000-4000-8000-000000000001
+  for shape in fresh resume; do
+    joined=''
+    while IFS= read -r -d '' arg; do joined+="$arg "; done < "$CASE_DIR/$shape.argv"
+    assert_contains "$joined" '-c features.hooks=false' "$shape argv lost hook disablement"
+    assert_not_contains "$joined" '--disable hooks' "$shape argv retained the launch-only flag"
+  done
   # The opposite posture: this flag RUNS the untrusted hooks instead of
   # disabling them, so a launch must never reach for it.
   assert_not_contains "$launch" "--dangerously-bypass-hook-trust" \
@@ -859,6 +884,8 @@ test_codex_secondmate_launch_keeps_the_hook_layer() {
   launch=$(cat "$LAUNCH_LOG")
   assert_not_contains "$launch" "--disable hooks" \
     "codex secondmate launch disabled the project hooks its own primary supervision depends on"
+  assert_not_contains "$launch" "features.hooks=false" \
+    "codex secondmate launch disabled its primary hooks through config"
   assert_contains "$launch" "--approve-for-me" \
     "codex secondmate launch did not use automatic approval review"
   assert_not_contains "$launch" "--dangerously-bypass-approvals-and-sandbox" \
@@ -2843,9 +2870,11 @@ test_codex_permission_modes() {
       fi
       if [ "$kind" = secondmate ]; then
         assert_not_contains "$launch" '--disable hooks' "secondmate must retain primary hooks"
+        assert_not_contains "$launch" 'features.hooks=false' "secondmate must not disable hooks through config"
         assert_not_contains "$launch" 'notify=' "secondmate must retain its own turn-end wiring"
       else
-        flags+='--disable hooks -c '
+        assert_not_contains "$launch" '--disable hooks' "worker must use resume-safe hook disablement"
+        flags+='-c features.hooks=false -c '
         assert_contains "$launch" 'notify=' "worker must retain its turn-end notification"
       fi
       assert_contains "$launch" "$flags" "permission selection changed model, effort, or hook flags"

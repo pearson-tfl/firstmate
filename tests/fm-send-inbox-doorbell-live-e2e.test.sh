@@ -184,7 +184,7 @@ for harness in ("claude", "pi", "codex"):
                   "-e", str(firstmate_pi_extension(directory, "proof"))]
         args = common + [opener]
     else:
-        common = ["codex", "exec", "--json", "--skip-git-repo-check", "--disable", "hooks",
+        common = ["codex", "exec", "--json", "--skip-git-repo-check", "-c", "features.hooks=false",
                   "-c", 'sandbox_mode="danger-full-access"']
         args = common + [opener]
     events = run(args, directory, "opener.out", env)
@@ -208,7 +208,7 @@ for harness in ("claude", "pi", "codex"):
     elif harness == "pi":
         args = common + [steer]
     else:
-        args = ["codex", "exec", "resume", "--json", "--skip-git-repo-check", "--disable", "hooks",
+        args = ["codex", "exec", "resume", "--json", "--skip-git-repo-check", "-c", "features.hooks=false",
                 "-c", 'sandbox_mode="danger-full-access"', session, steer]
     events = run(args, directory, "steer.out", env)
     # The steer fixture lowercases the requested token as part of its rule.
@@ -274,7 +274,7 @@ harness_version() {  # <binary>
 launch_cmd() {  # <name>
   case "$1" in
     claude) printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions --settings '\''{"feedbackDrafts":"off"}'\''' ;;
-    codex) printf '%s' 'codex --dangerously-bypass-approvals-and-sandbox --disable hooks' ;;
+    codex) printf '%s' 'codex --dangerously-bypass-approvals-and-sandbox -c features.hooks=false' ;;
     opencode) printf '%s' "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"}}' opencode" ;;
     pi|pi-signed) printf '%s' "$1" ;;
     grok) printf '%s' 'grok --always-approve' ;;
@@ -284,15 +284,15 @@ launch_cmd() {  # <name>
   esac
 }
 
-# codex's crewmate launch in bin/fm-spawn.sh carries --disable hooks because the
+# codex's crewmate launch in bin/fm-spawn.sh carries -c features.hooks=false because the
 # hook-trust modal ("N hooks are new or changed") opens on "Review hooks" and
 # firstmate's key plane has no arrow navigation to move off it. Without the flag
 # this guard parks on that dialog for the whole timeout and reports the doorbell
 # unhonored, which is a dialog verdict rather than a doorbell one, so pin the
 # switch here instead of letting the codex check go quietly unprovable again.
 case "$(launch_cmd codex)" in
-  *'--disable hooks'*) ;;
-  *) fail 'codex launch recipe lost --disable hooks; the check would park on the hook-trust modal instead of judging the doorbell' ;;
+  *'-c features.hooks=false'*) ;;
+  *) fail 'codex launch recipe lost hook disablement; the check would park on the hook-trust modal instead of judging the doorbell' ;;
 esac
 
 # Wait for the harness to look steerable. 0 = the composer classified a

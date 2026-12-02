@@ -1038,7 +1038,8 @@ hooks                                    stable             false
 Error: Unknown feature flag: no_such_feature
 ```
 
-The last arm is what makes the requested control safe to depend on: an unknown feature name is a hard error, so a release that renames or drops the flag stops the launch rather than silently restoring the modal.
+That version rejected an unknown `--disable` feature name rather than silently restoring the modal.
+The current config-form control below instead relies on the live guard to detect a missing hook feature.
 A managed policy can still override the requested disablement, so the effective hook state is not a portable guarantee.
 
 The same launch with the hook disablement requested reached the composer with no modal, answered the prompt, and fired the turn-end program that rides the launch rather than any hook:
@@ -1055,10 +1056,24 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
-The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+Verified 2026-12-02 on Linux with codex-cli 0.172.0: the shared worker/scout launch now uses `-c features.hooks=false`, which is accepted both on fresh launch and when saved global flags are followed by `resume <id>`.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the actual `fm-spawn` flags, parses both shapes with `--help`, and inspects their unchanged global configuration through `features list` in a scratch HOME/CODEX_HOME seeded with `hooks=true`.
+Resume has no `features list` subcommand; the config inspection uses its shared global flags without starting a session.
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: scratch baseline reports hooks=true
+ok - codex codex-cli 0.172.0: fresh parser accepted captured flags; hooks=false against hooks=true scratch config
+ok - codex codex-cli 0.172.0: resume parser accepted captured flags; hooks=false against hooks=true scratch config
+```
+
+The guard submits no model prompt and does not repeat the composer/notification proof above, exercise native Orca restore, or claim that a managed policy cannot re-enable hooks.
+Codex 0.172.0 also accepts `--disable hooks` at help-parser level; this is not reproduction of a rejection on another release.
+The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins fresh and native-style resume argv without the launch-only flag, including omission of hook disablement for secondmates, which run primary sessions on this repository's own project hooks.
+`tests/fm-spawn-orca-worktree.test.sh` checks the same config form in fake-Orca fresh and relaunch delivery.
 
 ## Codex automatic approval review
 
