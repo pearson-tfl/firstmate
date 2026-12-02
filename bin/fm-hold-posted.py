@@ -187,16 +187,23 @@ def main():
                     if digest(line.rstrip('\n')) not in covered:
                         sys.stdout.write(line)
         else:
-            rows = inventory()
-            decisions = open_decisions()
-            if args.command == 'record':
-                record(rows[args.task], args.card_url, args.channel, args.ts, decisions)
+            if args.command == 'record-message':
+                links = {u for u in URL.findall(Path(args.text_file).read_text()) if CARD.match(u)}
+                # Ordinary Slack posts cannot receipt a held card. Avoid reading
+                # the backlog, and especially folding every task's status history.
+                if not links:
+                    return 0
+                matches = [(row, sorted(row['urls'] & links)) for row in inventory().values()
+                           if row['urls'] & links]
+                if not matches:
+                    return 0
+                decisions = open_decisions()
+                for row, cards in matches:
+                    record(row, cards[0], args.channel, args.ts, decisions)
             else:
-                links = set(URL.findall(Path(args.text_file).read_text()))
-                for row in rows.values():
-                    matches = sorted(u for u in row['urls'] & links if CARD.match(u))
-                    if matches:
-                        record(row, matches[0], args.channel, args.ts, decisions)
+                rows = inventory()
+                decisions = open_decisions()
+                record(rows[args.task], args.card_url, args.channel, args.ts, decisions)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print('fm-hold-posted: keeping holds visible: ' + str(exc), file=sys.stderr)
         if args.command == 'filter-open':

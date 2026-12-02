@@ -87,4 +87,27 @@ printf 'Go ahead.\n' > "$TMP/answer"
 bash "$ROOT/bin/fm-captain-hold.sh" answer posted --decision-file "$TMP/answer" >/dev/null
 if bash "$ROOT/bin/fm-captain-hold.sh" open posted; then exit 1; fi
 [ "$(receipt proven | wc -l | tr -d ' ')" -eq 2 ]
-echo 'PASS: dual posting, current instance, exact decision, board outage, and corrupt receipt'
+# Posts without a matching held card must not fold the home's status history.
+# Trap the external read boundaries rather than asserting implementation bytes
+# or relying on a flaky wall-clock limit.
+mkdir -p "$TMP/probe/bin"
+cp "$ROOT/bin/fm-hold-posted.py" "$TMP/probe/bin/"
+export RECEIPT_PROBE="$TMP/probe" RECEIPT_REAL_TASKS="$ROOT/bin/fm-tasks-axi.sh"
+cat > "$TMP/probe/bin/fm-tasks-axi.sh" <<'PROBE'
+[ "${RECEIPT_INVENTORY_ALLOWED:-}" = 1 ] || { touch "$RECEIPT_PROBE/inventory-called"; exit 91; }
+exec bash "$RECEIPT_REAL_TASKS" "$@"
+PROBE
+cat > "$TMP/probe/bin/fm-classify-lib.sh" <<'PROBE'
+touch "$RECEIPT_PROBE/status-scan-called"
+exit 92
+PROBE
+for text in 'TEST plain message' 'TEST https://example.com/readme'; do
+  printf '%s\n' "$text" > "$TMP/message"
+  python3 "$TMP/probe/bin/fm-hold-posted.py" record-message "$TMP/message" CTEST 1796169600.000002
+  [ ! -e "$TMP/probe/inventory-called" ]
+  [ ! -e "$TMP/probe/status-scan-called" ]
+done
+printf 'TEST https://app.notion.com/p/33333333333333333333333333333333\n' > "$TMP/message"
+RECEIPT_INVENTORY_ALLOWED=1 python3 "$TMP/probe/bin/fm-hold-posted.py" record-message "$TMP/message" CTEST 1796169600.000002
+[ ! -e "$TMP/probe/status-scan-called" ]
+echo 'PASS: dual posting, current instance, exact decision, board outage, corrupt receipt, and unmatched-message fast paths'
