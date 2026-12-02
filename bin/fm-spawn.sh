@@ -2592,9 +2592,10 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
   && [ -f "$STATE/$ID.meta" ]; then
   fm_backend_validate_task_endpoint "$STATE/$ID.meta" "$ID" >/dev/null || exit 1
   if [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ]; then
+    restored_rc=0
     restored_candidate=$(fm_backend_orca_restore_target \
       "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" \
-      "$(fm_meta_get "$STATE/$ID.meta" worktree)"); restored_rc=$?
+      "$(fm_meta_get "$STATE/$ID.meta" worktree)") || restored_rc=$?
     if [ "$restored_rc" = 0 ]; then
       FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
       exit $?

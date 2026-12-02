@@ -953,9 +953,10 @@ test_spawn_closes_companion_shell_in_the_new_worktree() {
 
 test_spawn_orca_secondmate_opens_terminal_in_home() {
   local home subhome data state config id out status log staged received
-  id="orcasmz1"
-  home="$TMP_ROOT/secondmate-home"
-  subhome="$TMP_ROOT/secondmate-subhome"
+  local restore=${1:-new} offset=0
+  id="orcasmz1-$restore"
+  home="$TMP_ROOT/secondmate-home-$restore"
+  subhome="$TMP_ROOT/secondmate-subhome-$restore"
   data="$home/data"
   state="$home/state"
   config="$home/config"
@@ -972,18 +973,28 @@ test_spawn_orca_secondmate_opens_terminal_in_home() {
 #!/bin/sh
 printf '%s\n' "${ORCA_TERMINAL_HANDLE:-missing}" "${ORCA_WORKTREE_ID:-missing}" "${FM_TEST_PRIVATE_ENV:-unset}"
 SH
-  orca_case secondmate-spawn
+  orca_case "secondmate-spawn-$restore"
   log="$LOG"
+  if [ "$restore" != new ]; then
+    printf '%s\n' "window=fm-$id" "endpoint_task_id=$id" "backend=orca" "kind=secondmate" \
+      "harness=claude" "home=$subhome" "worktree=$subhome" "project=$subhome" \
+      "orca_worktree_id=repo-home::$subhome" "terminal=term-old" > "$state/$id.meta"
+    case "$restore" in
+      no-terminals) printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/1.out" ;;
+      ambiguous) printf '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-b"}]}}\n' > "$RESP/1.out" ;;
+    esac
+    offset=1
+  fi
   # Orca does not know the home yet, registers it as a folder project, and
   # resolves the project root entry; then a fresh terminal there passes the
   # same pre-key guard as any spawn.
-  printf '1\n' > "$RESP/1.exit"
-  printf '{"ok":true,"result":{"repo":{"id":"repo-home","kind":"folder"}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"repo-home::%s","path":"%s"}}}\n' "$subhome" "$subhome" > "$RESP/3.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat"}}}\n' > "$RESP/4.out"
-  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["seat$"]}}}\n' | tee "$RESP/5.out" > "$RESP/6.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat","worktreeId":"repo-home::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$subhome" > "$RESP/7.out"
-  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/8.out"
+  printf '1\n' > "$RESP/$((offset + 1)).exit"
+  printf '{"ok":true,"result":{"repo":{"id":"repo-home","kind":"folder"}}}\n' > "$RESP/$((offset + 2)).out"
+  printf '{"ok":true,"result":{"worktree":{"id":"repo-home::%s","path":"%s"}}}\n' "$subhome" "$subhome" > "$RESP/$((offset + 3)).out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat"}}}\n' > "$RESP/$((offset + 4)).out"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["seat$"]}}}\n' | tee "$RESP/$((offset + 5)).out" > "$RESP/$((offset + 6)).out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat","worktreeId":"repo-home::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$subhome" > "$RESP/$((offset + 7)).out"
+  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/$((offset + 8)).out"
   set +e
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
@@ -991,14 +1002,31 @@ SH
     "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" "sh '$subhome/bin/seat-env'" --backend orca --secondmate 2>&1 )
   status=$?
   set +e
-  expect_code 0 "$status" "backend=orca --secondmate should spawn with fake Orca"$'\n'"$out"
+  if [ "$restore" = ambiguous ]; then
+    expect_code 1 "$status" "ambiguous restored panes should refuse a competing terminal: $out"
+    assert_contains "$out" "Orca's restored panes for $id are ambiguous" \
+      "ambiguous respawn must explain why it refused"
+    assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1fcreate' \
+      "ambiguous respawn must not open another terminal"
+    assert_grep 'terminal=term-old' "$state/$id.meta" "refused respawn must preserve the prior terminal"
+    pass "fm-spawn.sh --backend orca --secondmate: reports ambiguous restored panes without launching"
+    return
+  fi
+  expect_code 0 "$status" "backend=orca --secondmate ($restore) should spawn with fake Orca"$'\n'"$out"
   assert_contains "$(cat "$log")" $'orca\x1f''repo'$'\x1f''add'$'\x1f''--path'$'\x1f'"$subhome"$'\x1f''--kind'$'\x1f''folder'$'\x1f''--json' \
     "a secondmate home should be registered as an Orca folder project"
   assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create'$'\x1f''--worktree'$'\x1f'"id:repo-home::$subhome" \
     "the seat terminal should open in the home's project root entry"
   assert_not_contains "$(cat "$log")" $'orca\x1f''worktree'$'\x1f''create' \
     "a secondmate spawn must not create an Orca worktree"
-  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list' \
+  if [ "$restore" = new ]; then
+    assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1flist' \
+      "a new secondmate spawn must not list extra terminals in the home"
+  else
+    assert_contains "$(cat "$log")" $'orca\x1fterminal\x1flist\x1f--worktree\x1f'"id:repo-home::$subhome" \
+      "respawn must check restored panes in the recorded workspace"
+  fi
+  assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1fclose' \
     "a secondmate spawn must not close extra terminals in the home"
   assert_grep "kind=secondmate" "$state/$id.meta" "meta missing kind=secondmate"
   assert_grep "backend=orca" "$state/$id.meta" "meta missing backend=orca"
@@ -1011,7 +1039,7 @@ SH
   expect_code 0 $? "filtered seat launch should execute"
   [ "$received" = "$(printf '%s\n' term-seat "repo-home::$subhome" unset)" ] \
     || fail "filtered seat launch lost destination identity or leaked private environment: $received"
-  pass "fm-spawn.sh --backend orca --secondmate: opens one terminal in the home's Orca folder project"
+  pass "fm-spawn.sh --backend orca --secondmate ($restore): opens one terminal in the home's Orca folder project"
 }
 
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry() {
@@ -2174,6 +2202,8 @@ test_spawn_writes_orca_metadata_and_launches_harness codex
 test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal
 test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
+test_spawn_orca_secondmate_opens_terminal_in_home ambiguous
+test_spawn_orca_secondmate_opens_terminal_in_home no-terminals
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry
 test_spawn_refuses_orca_when_runtime_not_ready
 test_spawn_refuses_orca_nonisolated_worktree
