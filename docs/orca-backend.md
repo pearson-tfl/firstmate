@@ -139,7 +139,7 @@ Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/r
 
 The Orca desktop app kept its terminals when the app itself restarted (real Orca).
 After a headless Orca runtime restarted, it refused the old terminal handles as stale (real Orca), and after a reboot every agent is gone (reported).
-A task whose terminal ended, including in an Orca restart, is recovered with `fm-control.sh <task> relaunch`, which opens a fresh terminal in the same worktree ("Exit and relaunch" below).
+Recover through the owning home's `fm-control.sh <task> resume` for a recorded Claude conversation, or `relaunch` to restart from instructions; see "Exit and relaunch" below.
 
 ## Second-mate seats
 
@@ -179,9 +179,13 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 `fm-control.sh exit` types the harness's exit command, then waits with `orca terminal wait --for exit` until Orca reports the terminal exited, because the agent ends its own terminal (fake Orca).
 If the terminal keeps running after that wait but Orca no longer lists the agent on it, only the shell the agent left is running, and Firstmate closes that terminal as a last resort; it never closes a terminal Orca still lists an agent on (fake Orca).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
-`relaunch` opens one fresh terminal in the recorded worktree with `orca terminal create` and points the task record at it; the old terminal is never reused, because it ended with its agent (fake Orca).
-Before typing into that fresh terminal, relaunch runs the same placement, agent-listing, and screen checks as a first spawn, against the recorded worktree, and refuses on any failure, typing nothing (fake Orca).
-A stale handle after an Orca restart proves the terminal gone only when Orca still lists the recorded worktree and no live terminal in it, because the desktop app can re-attach its terminals under new handles; otherwise `exit` and `relaunch` refuse (code).
+For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
+It accepts exactly one connected, non-orphaned local terminal in the recorded workspace; incomplete, ambiguous or foreign listings refuse without input (fake Orca).
+A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
+A proven bare shell is reused in place through the normal launch and scoped workspace-trust preflight; no new terminal is opened (fake Orca).
+The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments and verdicts are owned by its header.
+When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
+`exit` still refuses a stale handle unless absence is proven (code).
 A refused relaunch closes the fresh terminal it opened and never the worktree (code).
 
 ## Active limits
@@ -197,9 +201,13 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
   Orca has no per-seat account flag (`orca account select` is host-wide).
   The snippet (`bin/fm-orca-claude-pin.sh`) restores the launch-time login over Orca's managed profile, including when the login shell's cwd is not yet the seat.
   Spawn drops Orca's profile pointer and injected config dir on the first-launch wrap.
+  New records also bind a seat-only restore preflight, which re-evaluates account rules, tries another allowed account with room after a sign-in refusal, and registers workspace trust on the selected profile before Claude executes (fake Orca).
+  Legacy root-only records retain their old behavior until the owner resumes the seat.
   Writing a pin record installs the snippet next to the records.
 - An interrupt is reported delivered with its cancellation unconfirmed unless the harness keeps its own confirmation record (muse confirms from its session log), and an interrupt for a harness that must read its screen between or after presses (Devin and Command Code) is refused because Orca's screen read has never been verified with a real Devin or Command Code on it (code); [`agent-control.md`](agent-control.md) owns the per-backend control matrix.
-- `exit` and `relaunch` act only on an agent Orca lists; a running terminal with no listed agent reads unverified and refuses (code).
+- Outside the narrowly verified local restored-shell path, a running terminal with no listed agent stays unverified and control refuses (code).
+- Orca Codex launches retain hooks, including after a relaunch; they never pass `--disable hooks` (fake Orca).
+  Codex still has no owner-control exact-session `resume` form; Orca's own native tab resume is separate.
 - `exit` and `relaunch` have not yet run against a real agent on real Orca.
 - Cortex and Command Code are refused because Orca supplies no pane identity for their composers (code).
 - Firstmate checks readiness, not Orca's version (code).

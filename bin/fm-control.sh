@@ -124,7 +124,13 @@
 #              state; it never leaves a half-transitioned task claiming to be
 #              running.
 #
-#   resume     Relaunch onto the task's RECORDED agent session instead of a
+#   resume     On local Orca Claude seats, first reclaim the unique
+#              connected restored pane in the recorded workspace. A kernel
+#              process on that exact handle/session is already resumed: rebind
+#              the record without starting another copy. A proven bare shell
+#              is resumed in place through the usual scoped trust preflight.
+#              An ambiguous pane inventory or identity refuses without typing.
+#              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
 #              Every Claude Code, Pi, and pi-signed spawn fixes that session id
 #              at launch and records it as agent_session_id=
@@ -1426,8 +1432,60 @@ account_verify() {
   fi
 }
 
+# Only this home's locked task record is rebound; no other home's inventory
+# or records are touched. A restore is not permission to replace a live agent.
+ORCA_RESTORE_SHELL=
+reconcile_orca_restore() {
+  local candidate rc verdict worktree session
+  [ "$BACKEND" = orca ] && [ -z "$ACCOUNT_NUMBER" ] || return 1
+  # An ordinary relaunch may intentionally replace a live agent. Only a stale
+  # endpoint needs restore reconciliation there; resume also handles a shell
+  # that Orca has already rebound under the same handle.
+  if [ "$RESUME" != 1 ]; then
+    case "$(fm_backend_orca_terminal_status "$T")" in stale|exited) ;; *) return 1 ;; esac
+  fi
+  case "$HARNESS" in claude|codex) ;; *) return 1 ;; esac
+  worktree=$(fm_meta_get "$META" orca_worktree_id)
+  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT"); rc=$?
+  [ "$rc" != 3 ] || return 1
+  [ "$rc" = 0 ] || die "cannot identify exactly one connected restored pane for $ID in its recorded workspace; no terminal was opened or sent input"
+  session=$(fm_meta_get "$META" agent_session_id)
+  verdict=$(fm_backend_orca_exact_agent_state "$candidate" "$HARNESS" "$session") || true
+  case "$verdict" in
+    alive) ;;
+    empty)
+      fm_backend_orca_restore_shell "$candidate" "$worktree" "$WT" "$HARNESS" \
+        || die "restored pane for $ID is not a proven plain shell; no input was sent"
+      ORCA_RESTORE_SHELL=$candidate
+      ;;
+    *) die "restored pane for $ID has an unverified or different live session; refusing to start another copy" ;;
+  esac
+  if [ "$candidate" != "$T" ]; then
+    python3 - "$META" "$candidate" <<'PY' || die "could not rebind $ID to its restored pane"
+import os, pathlib, sys, tempfile
+path = pathlib.Path(sys.argv[1])
+rows = path.read_text().splitlines()
+if sum(row.startswith('terminal=') for row in rows) != 1:
+    raise SystemExit('ambiguous terminal record')
+fd, tmp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+try:
+    os.fchmod(fd, path.stat().st_mode & 0o777)
+    with os.fdopen(fd, 'w') as out:
+        out.write('\n'.join('terminal=' + sys.argv[2] if row.startswith('terminal=') else row for row in rows) + '\n')
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+    T=$candidate
+  fi
+  [ "$verdict" = alive ] && [ "$RESUME" = 1 ] || return 1
+  echo "already-resumed $ID harness=$HARNESS session=$session endpoint=$T"
+  return 0
+}
+
 do_relaunch() {
-  local exit_result state note_line
+  local exit_result state note_line elapsed
   local -a spawn_args
 
   require_state_verified_backend relaunch
@@ -1435,6 +1493,7 @@ do_relaunch() {
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
   [ "$RESUME" = 0 ] || resume_preflight
+  reconcile_orca_restore && return 0
 
   case "$KIND" in
     ship|scout)
@@ -1481,7 +1540,15 @@ do_relaunch() {
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
   # Propagate the stop refusal explicitly: never let a later journal write
   # turn a failed stop into a successful replacement transaction.
-  exit_result=$(do_exit) || exit $?
+  if [ -n "$ORCA_RESTORE_SHELL" ]; then
+    # The restored pane has no agent to exit. Closing it would discard Orca's
+    # restored pane and create the competing terminal this path avoids.
+    fm_backend_orca_restore_shell "$T" "$(fm_meta_get "$META" orca_worktree_id)" "$WT" "$HARNESS" \
+      || die "restored shell changed before resume; nothing was launched"
+    exit_result=restored-shell
+  else
+    exit_result=$(do_exit) || exit $?
+  fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
@@ -1492,7 +1559,7 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ "$RESUME" = 0 ] || spawn_args+=(--resume-session "$RESUME_PROMPT")
-  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
+  if FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded
@@ -1521,6 +1588,19 @@ do_relaunch() {
   state=$(wait_agent_state "$LAUNCH_WAIT" alive) || {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
+  if [ "$BACKEND" = orca ]; then
+    case "$TARGET_HARNESS" in
+      claude|codex)
+        elapsed=0
+        while ! fm_backend_orca_exact_agent_state "$T" "$TARGET_HARNESS" "$(fm_meta_get "$META" agent_session_id)" >/dev/null; do
+          awk -v e="$elapsed" -v t="$LAUNCH_WAIT" 'BEGIN{exit !(e < t)}' \
+            || die "replacement for $ID has no live agent on its exact restored handle/session"
+          sleep "$POLL"
+          elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{print e + p}')
+        done
+        ;;
+    esac
+  fi
   RELAUNCH_AGENT_CONFIRMED=1
   [ -z "$ACCOUNT_NUMBER" ] || account_verify
 

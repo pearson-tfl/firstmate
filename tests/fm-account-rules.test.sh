@@ -73,6 +73,35 @@ switch_lines() {
   fi
 }
 
+test_a_signin_refusal_tries_the_next_allowed_login_with_room() {
+  local out rc id=rules-signin
+  new_case signin
+  fm_test_cswap_accounts "$CASE" 1 1:90:90 4:0:0 5:10:20 6:1:1 7:100:100
+  write_rules 'forbid 6' 'project demo 4 5 6 7'
+  # Model cswap refusing before it invokes the Claude profile probe.
+  perl -0pi -e 's/num=\$2/num=\$2\n    [ "\$num" != 4 ] || { echo "sign-in refused" >\&2; exit 1; }/' "$FAKEBIN/cswap"
+  out=$(spawn_ship "$id" 2>&1); rc=$?
+  expect_code 0 "$rc" "a refused login should fall back without a shell: $out"
+  assert_contains "$out" 'account=cswap:5' 'fallback must respect project and forbid rules plus room'
+  run_pane
+  assert_grep "CLAUDE_CONFIG_DIR=$CASE/sessions/5" "$CASE/claude-worker" 'fallback worker actually uses the selected login'
+  # Orca's cold restore re-enters through the login-shell snippet, not spawn.
+  HOME="$HOME_DIR/user-home" bash -c '. "$0/bin/fm-worker-account-lib.sh"; fm_worker_account_orca_pin_write "$1" "$2" "$3" "$4"' \
+    "$ROOT_DIR" "$WT" "$CASE/sessions/4" "$HOME_DIR/config" "$PROJ" || fail 'write restore context'
+  # shellcheck disable=SC2016 # The restored login shell expands its own args.
+  ( cd "$WT" && env -i HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" \
+    ORCA_TERMINAL_HANDLE=term-restored ORCA_WORKTREE_ID="wt::$WT" \
+    bash -c '. "$1/bin/fm-orca-claude-pin.sh"; claude --resume same-session' _ "$ROOT_DIR" ) \
+    || fail 'cold restore should fall back before executing Claude'
+  assert_grep "CLAUDE_CONFIG_DIR=$CASE/sessions/5" "$CASE/claude-worker" 'cold restore uses allowed login with room'
+  python3 - "$CASE/sessions/5/.claude.json" "$WT" <<'PY' || fail 'restore must trust only its own workspace'
+import json, sys
+projects = json.load(open(sys.argv[1]))['projects']
+assert projects[sys.argv[2]]['hasTrustDialogAccepted'] is True
+PY
+  pass 'a sign-in refusal tries the next allowed login with room, including cold restore'
+}
+
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one() {
   local out rc id=rules-pick
   new_case pick
@@ -313,6 +342,7 @@ test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn()
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
 test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
 test_a_project_rule_limits_the_choice_to_its_accounts
+test_a_signin_refusal_tries_the_next_allowed_login_with_room
 test_the_per_home_claude_setting_is_refused_under_rules
 test_rules_apply_without_terminal_approval
 test_malformed_rules_refuse

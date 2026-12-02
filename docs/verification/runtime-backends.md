@@ -2580,6 +2580,26 @@ A cswap lane pin launches: the staged command wraps `cswap run` and drops Orca's
 
 The case does not claim a live Orca quit-and-reopen; that proof is the scratch-seat readback under the #6586 pin route.
 
+### Orca exact-handle restore process check
+
+Verified 2026-12-02 on macOS with Claude Code 2.1.334 and codex-cli 0.173.0:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
+```
+
+The token-free guard starts each installed restore harness in its own disposable onboarding TTY/profile, never in an Orca endpoint and without submitting a prompt.
+Exact output:
+
+```text
+ok - claude 2.1.334 (Claude Code) exact-handle process identity is live (no prompt submitted)
+ok - codex codex-cli 0.173.0 exact-handle process identity is live (no prompt submitted)
+```
+
+This proves the native process/environment identity surface only, not recovery of an existing production conversation or dismissal of its dialogs.
+The portable `tests/fm-orca-agent-check.test.sh` additionally separates the exact handle from another pane, a mismatched session and a dead process, and drives the owner resume API against a synthetic Orca listing to prove rebind without another start.
+The existing Orca adapter and account-rules suites cover restored-shell adoption, retained Codex hooks, account fallback and scoped trust through their executable interfaces.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.

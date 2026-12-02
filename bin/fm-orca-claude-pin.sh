@@ -13,6 +13,9 @@
 # Lookup is the path in ORCA_WORKTREE_ID (uuid::/path), then the physical cwd,
 # because an Orca login shell may source this file before cwd is the seat, and
 # the worktree id names the seat the terminal was launched for.
+# Context-bearing records also wrap Orca's next Claude invocation with the
+# seat-only account/trust preflight in bin/fm-orca-claude-restore.sh. Legacy
+# root-only records retain their original behavior until their owner resumes.
 # Outside Orca, or when no pin record exists, this file changes nothing.
 #
 # Back out: remove the source line from the login-shell startup file.
@@ -57,6 +60,18 @@ _fm_orca_claude_pin() {
     _fm_orca_claude_pin_file=$_fm_orca_claude_pin_state/$_fm_orca_claude_pin_key
     [ -n "$_fm_orca_claude_pin_key" ] && [ -r "$_fm_orca_claude_pin_file" ] || continue
     _fm_orca_claude_pin_root=$(sed -n '1p' "$_fm_orca_claude_pin_file")
+    _fm_orca_claude_restore_helper=$(sed -n '2p' "$_fm_orca_claude_pin_file")
+    case "$_fm_orca_claude_restore_helper" in
+      /*)
+        # Orca's bash/zsh login shells support the ownership test.
+        # shellcheck disable=SC3067
+        if [ -f "$_fm_orca_claude_restore_helper" ] && [ -O "$_fm_orca_claude_pin_file" ] && [ ! -L "$_fm_orca_claude_pin_file" ]; then
+          _FM_ORCA_CLAUDE_RESTORE=$_fm_orca_claude_restore_helper
+          _FM_ORCA_CLAUDE_PIN_RECORD=$_fm_orca_claude_pin_file
+          claude() { command bash "$_FM_ORCA_CLAUDE_RESTORE" "$_FM_ORCA_CLAUDE_PIN_RECORD" "$@"; }
+        fi
+        ;;
+    esac
     case "$_fm_orca_claude_pin_root" in
     /*)
       export CLAUDE_CONFIG_DIR="$_fm_orca_claude_pin_root"
@@ -72,7 +87,7 @@ _fm_orca_claude_pin() {
   unset _fm_orca_claude_pin_state _fm_orca_claude_pin_hash _fm_orca_claude_pin_cwd \
     _fm_orca_claude_pin_wt _fm_orca_claude_pin_cand _fm_orca_claude_pin_canon \
     _fm_orca_claude_pin_seen _fm_orca_claude_pin_key _fm_orca_claude_pin_file \
-    _fm_orca_claude_pin_root
+    _fm_orca_claude_pin_root _fm_orca_claude_restore_helper
 }
 
 _fm_orca_claude_pin

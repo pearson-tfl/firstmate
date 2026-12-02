@@ -112,12 +112,14 @@ fm_worker_account_orca_pin_install_snippet() {
   mv "$tmp" "$dest"
 }
 
-# fm_worker_account_orca_pin_write <workdir> <root>
+# fm_worker_account_orca_pin_write <workdir> <root> [config-dir project-path mate-id]
+# Optional restore context binds the login-shell wrapper to this seat only;
+# fields are literal newline-free paths, not sourced shell instructions.
 # Writes the absolute Claude config root for this seat working directory, or
 # `default` for the ordinary login (CLAUDE_CONFIG_DIR unset), and installs the
 # login-shell snippet next to the records.
 fm_worker_account_orca_pin_write() {
-  local dir=$1 root=$2 state key dest tmp
+  local dir=$1 root=$2 config=${3:-} project=${4:-} mate=${5:-} state key dest tmp helper
   case "$root" in
   /* | default) ;;
   *) echo "error: Orca Claude pin root must be an absolute path or 'default'" >&2; return 1 ;;
@@ -127,7 +129,13 @@ fm_worker_account_orca_pin_write() {
   mkdir -p "$state" || return 1
   dest="$state/$key"
   tmp="$dest.tmp.$$"
-  (umask 077; printf '%s\n' "$root" > "$tmp") || return 1
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-orca-claude-restore.sh"
+  if [ -n "$config" ]; then
+    case "$helper$config$dir$project$mate" in *$'\n'*|*$'\r'*) return 1 ;; esac
+    (umask 077; printf '%s\n' "$root" "$helper" "$dir" "$config" "$project" "$mate" > "$tmp") || return 1
+  else
+    (umask 077; printf '%s\n' "$root" > "$tmp") || return 1
+  fi
   mv "$tmp" "$dest" || return 1
   fm_worker_account_orca_pin_install_snippet
 }
@@ -464,11 +472,11 @@ fm_account_rules_parse() {
   ' -- "$1"
 }
 
-# fm_account_rules_pick <config-dir> <project-name>
+# fm_account_rules_pick <config-dir> <project-name> [<excluded-numbers>]
 # Prints the cswap account number the valid rules choose for the project.
 # On refusal prints one error and returns 1.
 fm_account_rules_pick() {
-  local config=$1 project=$2 rules forbidden='' allowed='' list picked line name want
+  local config=$1 project=$2 rules forbidden=${3:-} allowed='' list picked line name want
   rules=$(fm_account_rules_parse "$config/account-rules") || return 1
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
@@ -559,14 +567,23 @@ fm_account_rules_profile() {
 # "cswap:<num><TAB>root<TAB>" or prints one error and returns 1. Refuses when
 # a Claude pin file is present in <pin-config-dir>, because the rules replace it.
 fm_account_rules_resolve() {
-  local config=$1 project=$2 executable=$3 pin_config=$4 num root
+  local config=$1 project=$2 executable=$3 pin_config=$4 num root excluded=''
   if [ -e "$pin_config/claude-account" ] || [ -L "$pin_config/claude-account" ]; then
     echo "error: config/account-rules replaces the per-home Claude account setting, so $pin_config/claude-account must be removed" >&2
     return 1
   fi
-  num=$(fm_account_rules_pick "$config" "$project") || return 1
-  root=$(fm_account_rules_profile "$num" "$executable") || return 1
-  printf 'cswap:%s\t%s\t\n' "$num" "$root"
+  # Keep the existing headroom ranking, excluding each failed login for this
+  # attempt only. Never change global credentials or retry a forbidden login.
+  while num=$(fm_account_rules_pick "$config" "$project" "$excluded"); do
+    if root=$(fm_account_rules_profile "$num" "$executable") \
+      && fm_worker_account_check claude "cswap:$num" "$root" "$executable" '' config/account-rules; then
+      printf 'cswap:%s\t%s\t\n' "$num" "$root"
+      return 0
+    fi
+    echo "warning: Claude account $num could not sign in; trying another allowed account with room" >&2
+    excluded="$excluded $num"
+  done
+  return 1
 }
 
 # fm_worker_account_project <project-path>

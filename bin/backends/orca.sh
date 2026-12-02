@@ -266,6 +266,44 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
 
+# Reclaim only a unique, connected local pane in the recorded workspace.
+# Exit 3 means there are no terminals; every ambiguous/incomplete answer
+# refuses (1), never authorizing a fresh terminal beside a restored one.
+fm_backend_orca_restore_target() {  # <worktree-id> <worktree-path>
+  local out
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+  printf '%s' "$out" | node -e '
+const fs = require("fs");
+try {
+  const d = JSON.parse(fs.readFileSync(0, "utf8")), r = d.result;
+  if (d.ok !== true || !r || r.truncated || !Array.isArray(r.terminals)) process.exit(1);
+  if (r.terminals.length === 0) process.exit(3);
+  if (r.terminals.length !== 1) process.exit(1);
+  const t = r.terminals[0];
+  if (t.worktreeId !== process.argv[1] || t.worktreePath !== process.argv[2] ||
+      t.executionHostId !== "local" || t.connected !== true || t.orphaned !== false ||
+      typeof t.handle !== "string" || !/^term[_-][A-Za-z0-9_-]+$/.test(t.handle)) process.exit(1);
+  process.stdout.write(t.handle);
+} catch (_) { process.exit(1); }
+' "$1" "$2"
+}
+
+# Local kernel postcondition, independent of Orca hook history and cwd.
+# This intentionally supports only the two verified native restore surfaces.
+fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id]
+  python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" "$@"
+}
+
+# Both launch owners recheck immediately before adopting a restored shell.
+fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
+  local target verdict
+  target=$(fm_backend_orca_restore_target "$2" "$3") || return 1
+  [ "$target" = "$1" ] || return 1
+  verdict=$(fm_backend_orca_exact_agent_state "$1" "$4") || true
+  [ "$verdict" = empty ] || return 1
+  fm_backend_orca_fresh_shell "$1" "$2"
+}
+
 fm_backend_orca_terminal_create() {  # <worktree-id> <title>
   local worktree_id=$1 title=$2 out terminal
   fm_backend_orca_tool_check || return 1

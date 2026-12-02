@@ -803,18 +803,18 @@ test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails() {
 }
 
 test_spawn_writes_orca_metadata_and_launches_harness() {
-  local proj wt data state config id out log staged launch
-  id="orcaspawnz1"
-  proj="$TMP_ROOT/spawn-project"
-  wt="$TMP_ROOT/spawn-wt"
-  data="$TMP_ROOT/spawn-data"
-  state="$TMP_ROOT/spawn-state"
-  config="$TMP_ROOT/spawn-config"
+  local proj wt data state config id out log staged launch harness=${1:-claude}
+  id="orcaspawnz1-$harness"
+  proj="$TMP_ROOT/spawn-project-$harness"
+  wt="$TMP_ROOT/spawn-wt-$harness"
+  data="$TMP_ROOT/spawn-data-$harness"
+  state="$TMP_ROOT/spawn-state-$harness"
+  config="$TMP_ROOT/spawn-config-$harness"
   fm_git_worktree "$proj" "$wt" "fm/$id"
   mkdir -p "$data/$id" "$state" "$config"
   write_spawn_brief "$data" "$id"
   touch "$state/.last-watcher-beat"
-  orca_case spawn
+  orca_case "spawn-$harness"
   log="$LOG"
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-spawn"}}}\n' > "$RESP/2.out"
@@ -828,9 +828,9 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
+    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" "$harness" --mode no-mistakes --yolo off --backend orca 2>&1 )
   expect_code 0 $? "fm-spawn.sh --backend orca should succeed with fake Orca"$'\n'"$out"
-  assert_contains "$out" "spawned $id harness=claude kind=ship mode=no-mistakes yolo=off window=fm-$id worktree=$wt" \
+  assert_contains "$out" "spawned $id harness=$harness kind=ship mode=no-mistakes yolo=off window=fm-$id worktree=$wt" \
     "spawn output missing Orca window/worktree summary"
   assert_grep "backend=orca" "$state/$id.meta" "meta missing backend=orca"
   assert_grep "window=fm-$id" "$state/$id.meta" "meta missing stable Orca window alias"
@@ -843,17 +843,58 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
     "spawn must list the new worktree after the worker terminal is live"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-spawn' \
     "spawn must not close the worker terminal when the list has no extras"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export GOTMPDIR=/tmp/fm-orcaspawnz1/gotmp'$'\x1f''--enter'$'\x1f''--json' \
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f'"export GOTMPDIR=/tmp/fm-$id/gotmp"$'\x1f''--enter'$'\x1f''--json' \
     "spawn did not export GOTMPDIR through the Orca terminal"
   staged=$(tr '\037' '\n' < "$log" | sed -n "s/^\. '\([^']*\)'$/\1/p" | tail -1)
   [ -n "$staged" ] && [ -f "$staged" ] \
     || fail "spawn did not send Orca a readable staged launch command"
   launch=$(cat "$staged")
   add_dirs="--add-dir '$(cd "$state" && pwd -P)/operational-inbox' --add-dir '$(cd "$state" && pwd -P)/$id.inbox' --add-dir '$(cd "$data" && pwd -P)/$id' --add-dir '$(cd "$ROOT" && pwd -P)/.agents/skills'"
-  assert_contains "$launch" "CLAUDE_CODE_DISABLE_WORKFLOWS=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $add_dirs --name '$id' --settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"disableWorkflows\":true}'" \
-    "the staged launch sent through Orca did not select the Claude harness"
+  if [ "$harness" = claude ]; then
+    assert_contains "$launch" "CLAUDE_CODE_DISABLE_WORKFLOWS=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $add_dirs --name '$id' --settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"disableWorkflows\":true}'" \
+      "the staged launch sent through Orca did not select the Claude harness"
+  else
+    assert_contains "$launch" codex 'Orca launch selects Codex'
+    assert_not_contains "$launch" '--disable hooks' 'Orca seats must retain Codex hooks for restore'
+  fi
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
+}
+
+test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal() {
+  local id=orcaspawnz1-claude proj wt state data config out staged
+  proj="$TMP_ROOT/spawn-project-claude"; wt="$TMP_ROOT/spawn-wt-claude"
+  state="$TMP_ROOT/spawn-state-claude"; data="$TMP_ROOT/spawn-data-claude"
+  config="$TMP_ROOT/spawn-config-claude"
+  orca_case restored-shell
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["➜  restored git:(task)"]}}}\n' ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$RESTORE_WORKSPACE" ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_WORKSPACE" ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  'terminal send') printf '{"ok":true}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  printf 'Continue the recorded session.\n' > "$CASE_DIR/resume.md"
+  out=$(HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+    RESTORE_WORKSPACE="$wt" FM_ORCA_LOG="$LOG" FM_CONTROL_ORCA_RESTORE=term-spawn \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --resume-session "$CASE_DIR/resume.md" 2>&1)
+  expect_code 0 $? "resume should reuse the proven restored shell: $out"
+  assert_grep 'terminal=term-spawn' "$state/$id.meta" 'adopted terminal must remain recorded'
+  if grep -Eq 'terminal (create|close)' "$LOG"; then fail 'restored shell must not be replaced'; fi
+  staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
+  [ -f "$staged" ] || fail "no staged resume was sent: $(cat "$LOG")"
+  assert_grep --resume "$staged" 'the original Claude session must be resumed'
+  rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
+  pass 'resume adopts the restored shell, keeps its handle and starts the exact session without another terminal'
 }
 
 # Real Orca worktree create opens a first untitled terminal and omits its
@@ -2063,6 +2104,32 @@ test_dispatcher_sources_orca_and_routes_primitives() {
   pass "fm-backend dispatcher: accepts orca and routes capture through bin/backends/orca.sh"
 }
 
+test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
+  local out rc mode rows
+  orca_case restore-target
+  for mode in unique duplicate remote orphan truncated wrong-workspace; do
+    rows='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
+    case "$mode" in
+      duplicate) rows="$rows,$rows" ;;
+      remote) rows=${rows/local/remote} ;;
+      orphan) rows=${rows/\"orphaned\":false/\"orphaned\":true} ;;
+      wrong-workspace) rows=${rows/wt-exact/wt-other} ;;
+    esac
+    printf '{"ok":true,"result":{"truncated":%s,"terminals":[%s]}}\n' "$([ "$mode" = truncated ] && echo true || echo false)" "$rows" > "$RESP/1.out"
+    rm -f "$RESP/.count"
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat' "$ROOT" 2>/dev/null); rc=$?
+    if [ "$mode" = unique ]; then
+      expect_code 0 "$rc" "one restored pane should be reclaimed: $out"
+      [ "$out" = term-restored ] || fail "wrong restored handle: $out"
+    else
+      [ "$rc" -ne 0 ] || fail "must refuse $mode, got $out"
+    fi
+  done
+  pass 'restore target is unique, complete, local, connected and in the recorded workspace'
+}
+
+test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace
 test_capture_reads_terminal_tail_json
 test_capture_returns_cleared_screen_rows_with_spaces
 test_capture_refuses_reads_not_from_the_drawn_screen
@@ -2103,6 +2170,8 @@ test_close_foreign_terminals_closes_only_extras_in_that_worktree
 test_close_foreign_terminals_refuses_unreadable_list_without_closing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
+test_spawn_writes_orca_metadata_and_launches_harness codex
+test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal
 test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry

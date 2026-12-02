@@ -2585,6 +2585,25 @@ if [ "$RELAUNCH" -eq 0 ]; then
     fi
   fi
 fi
+# A secondmate respawn must not compete with Orca's own restored pane. Let
+# the existing owner-control transaction rebind/resume it, rather than opening
+# another terminal. This runs before the spawn lock (the child takes it).
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
+  && [ -f "$STATE/$ID.meta" ]; then
+  fm_backend_validate_task_endpoint "$STATE/$ID.meta" "$ID" >/dev/null || exit 1
+  if [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ]; then
+    restored_candidate=$(fm_backend_orca_restore_target \
+      "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" \
+      "$(fm_meta_get "$STATE/$ID.meta" worktree)"); restored_rc=$?
+    if [ "$restored_rc" = 0 ]; then
+      FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
+      exit $?
+    elif [ "$restored_rc" != 3 ]; then
+      echo "error: Orca's restored panes for $ID are ambiguous; refusing to start a competing terminal" >&2
+      exit 1
+    fi
+  fi
+fi
 SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
 if ! fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
   echo "error: another spawn is already creating task $ID" >&2
@@ -2686,6 +2705,17 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # control plane - fm_control_endpoint_absence_verdict - so `exit` and
   # `relaunch` cannot reach two different answers about one endpoint.
   RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
+  if [ "$BACKEND" = orca ] && [ -n "${FM_CONTROL_ORCA_RESTORE:-}" ]; then
+    if [ "$FM_CONTROL_ORCA_RESTORE" != "$RELAUNCH_TARGET" ] \
+      || ! fm_backend_orca_restore_shell "$RELAUNCH_TARGET" \
+        "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" \
+        "$(fm_meta_get "$RELAUNCH_META" worktree)" \
+        "$(fm_meta_get "$RELAUNCH_META" harness)"; then
+      echo "error: the restored Orca pane changed before launch; refusing to create a second terminal" >&2
+      exit 1
+    fi
+    RELAUNCH_STATE=dead
+  fi
   if fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
     RELAUNCH_ABSENCE=$(fm_control_endpoint_absence_verdict "$BACKEND" "$RELAUNCH_TARGET" "$RELAUNCH_META")
     case "${RELAUNCH_ABSENCE%%$'\t'*}" in
@@ -3164,9 +3194,13 @@ launch_template() {
   # session-start digest, and cd/arm seatbelts are exactly those project hooks
   # (docs/turnend-guard.md, docs/sessionstart-nudge.md, docs/cd-guard.md), so the
   # secondmate launch deliberately keeps hooks on but shares this approval posture.
+  # Orca seats also keep hooks on, including restore/relaunch: their saved
+  # resume command must never inherit --disable hooks.
   codex)
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
+    elif [ "$BACKEND" = orca ]; then
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     else
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     fi
@@ -5329,6 +5363,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     # where the previous agent left it.
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
+    [ "$BACKEND" != orca ] || ORCA_TERMINAL=$T
     SES=${T%%:*}
     # A `dead` tmux endpoint can be a pane kept after its own process exited,
     # which takes no keystrokes; revive it as a shell in the worktree first.
@@ -8138,7 +8173,10 @@ if [ "$BACKEND" = orca ] && [ "$HARNESS" = claude ] && [ -n "$WORKER_ACCOUNT" ];
     exit 1
   fi
   LAUNCH="env -u ORCA_CLAUDE_PROFILE_POINTER -u ORCA_CLAUDE_INJECTED_CONFIG_DIR $LAUNCH"
-  fm_worker_account_orca_pin_write "$ORCA_PIN_CWD" "${WORKER_ACCOUNT_ROOT:-default}" || exit 1
+  ORCA_PIN_MATE=
+  [ "$KIND" != secondmate ] || ORCA_PIN_MATE=$ID
+  fm_worker_account_orca_pin_write "$ORCA_PIN_CWD" "${WORKER_ACCOUNT_ROOT:-default}" \
+    "$CONFIG" "$PROJ_ABS" "$ORCA_PIN_MATE" || exit 1
 fi
 # Every launch names its home and clears this process's overrides: a pane
 # otherwise inherits the long-lived tmux/herdr server's global environment,
