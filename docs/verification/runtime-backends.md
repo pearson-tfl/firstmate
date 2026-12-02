@@ -2567,6 +2567,23 @@ The portable commands above do not submit model prompts or claim to repeat this 
 For the startup-record check, `bash bin/fm-sessionstart-run.sh --source startup` on the resumed scratch bot printed `Away mode: active` and the AFK section retained the existing entry rather than creating or archiving one.
 No live home, account setting, or Oh My Pi delivery path was changed by these proofs.
 
+### Orca Chat prototype guard
+
+On 2026-12-02, the installed Orca CLI reported `1.4.282`.
+The prototype has not been exercised in a native Chat: no separately provisioned unused scratch worktree was available, and creating one was outside the worker's authority.
+No native surface, login-move, continuity, or visual result is established.
+The current native refresh entry point is `FM_ORCA_CHAT_LIVE=1 bin/fm-test-run.sh tests/fm-orca-chat-prototype-live.test.sh`; that guard's header owns the required scratch-workspace, permanent-evidence and subscription-only inputs.
+It refuses an occupied scratch workspace, never allocates or removes one, and leaves its throwaway chat and evidence for the operator.
+
+With native execution explicitly disabled, the exact command `FM_ORCA_CHAT_LIVE=0 bash tests/fm-orca-chat-prototype-live.test.sh` prints:
+
+```text
+skip: live: disabled by FM_ORCA_CHAT_LIVE=0
+```
+
+This is a skip, not a native pass.
+The portable executable-boundary regression is `tests/fm-orca-chat-prototype.test.sh`.
+
 ### Orca Claude account pin
 
 Verified on 2026-11-27 against fake Orca through the public spawn interface:

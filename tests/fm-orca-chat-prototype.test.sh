@@ -59,6 +59,9 @@ else:
         self.env = dict(os.environ, CALLS=str(self.calls), WORKSPACE=str(self.workspace))
         self.record = self.base / 'launch'
 
+    def recorded_calls(self):
+        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
     def launch(self, *args):
         return subprocess.run(['bash', str(ROOT / 'bin/fm-orca-chat-prototype.sh'),
                                '--home', str(self.home), '--workspace', str(self.workspace),
@@ -76,23 +79,22 @@ else:
         self.assertFalse(self.calls.exists(), 'refusal must precede every Orca call')
 
     def test_chat_launch_separates_requested_pin_from_login_evidence(self):
-        (self.home / 'config/claude-account').write_text('requested-lane\n')
+        (self.home / 'config/claude-account').write_text('/requested-lane\n')
         result = self.launch('--model', 'test-model', '--effort', 'high')
         self.assertEqual(result.returncode, 0, result.stderr)
         meta = json.loads((self.record / 'metadata.json').read_text())
         self.assertEqual(meta['surface'], 'chat')
         self.assertEqual(meta['orca_session_id'], 'orca_session_id:chat-1')
-        self.assertEqual(meta['requested_account'], 'requested-lane')
+        self.assertEqual(meta['requested_account'], '/requested-lane')
         self.assertEqual(meta['account_owner'], 'orca')
         self.assertEqual(meta['account'], 'unverified')
         self.assertEqual(meta['host_selection_before'], 'host-login')
         self.assertEqual(meta['host_selection_after'], 'host-login')
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        launch = next(c for c in calls if c[:2] == ['agent', 'launch'])
+        launch = next(c for c in self.recorded_calls() if c[:2] == ['agent', 'launch'])
         self.assertEqual(launch[launch.index('--surface') + 1], 'chat')
         self.assertEqual(launch[launch.index('--model') + 1], 'test-model')
         self.assertNotIn('--prompt', launch, 'do not give work to a possible terminal fallback')
-        self.assertEqual((self.home / 'config/claude-account').read_text(), 'requested-lane\n')
+        self.assertEqual((self.home / 'config/claude-account').read_text(), '/requested-lane\n')
 
     def test_terminal_fallback_gets_no_task_and_preserves_receipt(self):
         self.env['MODE'] = 'terminal'
@@ -101,8 +103,7 @@ else:
         self.assertIn('no task sent', result.stderr)
         receipt = json.loads((self.record / 'receipt.json').read_text())
         self.assertEqual(receipt['result']['outcome']['handle'], 'term-1')
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertFalse(any(c[:2] == ['orchestration', 'send'] for c in calls))
+        self.assertFalse(any(c[:2] == ['orchestration', 'send'] for c in self.recorded_calls()))
         self.assertFalse((self.record / 'metadata.json').exists())
 
     def test_lost_launch_keeps_recovery_id_and_cannot_launch_twice(self):
@@ -113,8 +114,7 @@ else:
         self.assertIn('op-1', raw['stdout'])
         again = self.launch()
         self.assertNotEqual(again.returncode, 0)
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertEqual(sum(c[:2] == ['agent', 'launch'] for c in calls), 1)
+        self.assertEqual(sum(c[:2] == ['agent', 'launch'] for c in self.recorded_calls()), 1)
 
     def test_permission_tool_and_extension_declarations_are_refused(self):
         for name in ('claude-permission-mode', 'codex-permission-mode', 'codex-approval-mode',
@@ -139,8 +139,7 @@ else:
                 self.assertTrue((self.record / 'request.json').exists())
                 self.assertTrue((self.record / 'launch-response.json').exists())
                 self.assertFalse((self.record / 'metadata.json').exists())
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertFalse(any(c[:2] == ['orchestration', 'send'] for c in calls))
+        self.assertFalse(any(c[:2] == ['orchestration', 'send'] for c in self.recorded_calls()))
 
     def test_unknown_cli_setting_is_not_silently_discarded(self):
         result = self.launch('--extension', 'some-extension')
@@ -162,8 +161,32 @@ else:
         self.assertEqual(self.record.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.record / 'metadata.json').stat().st_mode & 0o777, 0o600)
         self.assertNotEqual(self.launch().returncode, 0)
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertEqual(sum(c[:2] == ['agent', 'launch'] for c in calls), 1)
+        self.assertEqual(sum(c[:2] == ['agent', 'launch'] for c in self.recorded_calls()), 1)
+
+    def test_secondmate_override_is_recorded_instead_of_home_pin(self):
+        (self.home / 'config/claude-account').write_text('/home-pin\n')
+        override = self.home / 'config/secondmate-accounts/test-seat/claude-account'
+        override.parent.mkdir(parents=True)
+        override.write_text('/seat-pin\n')
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        meta = json.loads((self.record / 'metadata.json').read_text())
+        self.assertEqual(meta['requested_account'], '/seat-pin')
+        self.assertEqual(meta['account'], 'unverified')
+
+    def test_pi_provider_restriction_is_refused_before_any_orca_call(self):
+        for scoped in (False, True):
+            with self.subTest(scoped=scoped):
+                pin = self.home / 'config/pi-account'
+                if scoped:
+                    pin = self.home / 'config/secondmate-accounts/test-seat/pi-account'
+                    pin.parent.mkdir(parents=True)
+                pin.write_text('/pi-login\nallowed-provider\n')
+                result = self.launch('--agent', 'pi', '--model', 'forbidden/model')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('pi-account provider allowlist', result.stderr)
+                self.assertIn('--backend tmux', result.stderr)
+                self.assertFalse(self.calls.exists())
 
 
 unittest.main()

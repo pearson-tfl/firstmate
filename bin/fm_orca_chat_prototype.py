@@ -21,12 +21,42 @@ class Refused(Exception):
     """An unsupported or unproved startup contract."""
 
 
+def requested_login(args):
+    # Reuse the canonical pin precedence/parser, but never resolve credentials
+    # or check a sign-in: the pin is evidence of a request, not applied startup.
+    script = r'''
+. "$1" || exit 1
+config=$(fm_worker_account_config "$2" "$3" "$4") || exit 1
+file=$(fm_worker_account_file "$2") || exit 3
+token=$(fm_worker_account_read "$2" "$config/$file")
+rc=$?
+[ "$rc" != 3 ] || exit 3
+[ "$rc" = 0 ] || { printf 'error: invalid account setting %s/%s\n' "$config" "$file" >&2; exit 1; }
+printf '%s' "$token"
+'''
+    result = subprocess.run(['bash', '-c', script, 'pin-evidence',
+                             str(Path(__file__).with_name('fm-worker-account-lib.sh')),
+                             args.agent, str(args.home / 'config'),
+                             args.id if args.kind == 'secondmate' else ''],
+                            capture_output=True, text=True, timeout=15)
+    if result.returncode == 3:
+        return None
+    if result.returncode:
+        raise Refused(result.stderr.strip() or 'cannot read requested account setting')
+    declared, _, providers = result.stdout.partition('\t')
+    if providers:
+        raise Refused('cannot honour config/pi-account provider allowlist in Orca-owned Chat startup; '
+                      'use fm-spawn.sh with --backend tmux instead')
+    return declared
+
+
 def preflight(args):
     config = args.home / 'config'
     for name in ('launch-env-allowlist', 'launch-env-vault', 'launch-env-tmux-session',
                  'claude-permission-mode', 'codex-permission-mode', 'codex-approval-mode',
                  'worker-tmux-dir', 'compact-adviser', 'crew-loadout', 'crew-workflows',
-                 'crew-exclude-tools', 'loadout-command', 'lavish-axi-host', 'trace-context'):
+                 'crew-exclude-tools', 'loadout-command', 'lavish-axi-host', 'trace-context',
+                 'account-rules'):
         path = config / name
         if path.exists() or path.is_symlink():
             raise Refused(f'cannot honour config/{name} in Orca-owned Chat startup; '
@@ -57,6 +87,7 @@ def preflight(args):
     args.prompt = args.brief.read_text()
     if not args.prompt.strip():
         raise Refused('--brief must not be empty')
+    args.requested_account = requested_login(args)
 
 
 def write_json(path, value):
@@ -73,25 +104,25 @@ class Launch:
         self.args = args
 
     def call(self, *command):
-        side_effect = command[:2] in (('agent', 'launch'), ('orchestration', 'send'))
-        evidence = 'launch-response.json' if command[:2] == ('agent', 'launch') else 'mail-response.json'
+        evidence = {('agent', 'launch'): 'launch-response.json',
+                    ('orchestration', 'send'): 'mail-response.json'}.get(command[:2])
         try:
             reply = subprocess.run([self.args.orca_cli, *command, '--json'],
                                    cwd=self.args.workspace, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired as error:
-            if side_effect:
+            if evidence:
                 def text(value):
                     return value.decode(errors='replace') if isinstance(value, bytes) else value
                 write_json(self.args.record / evidence,
                            {'timeout': True, 'stdout': text(error.stdout), 'stderr': text(error.stderr)})
             raise Refused(f'Orca {command[0]} {command[1]} timed out; do not retry as a fresh launch') from error
-        if side_effect:
+        if evidence:
             write_json(self.args.record / evidence,
                        {'exit': reply.returncode, 'stdout': reply.stdout, 'stderr': reply.stderr})
         if reply.returncode:
             raise Refused(f'Orca {command[0]} {command[1]} failed; outcome may be unknown')
         data = json.loads(reply.stdout)
-        if data.get('ok') is not True or not isinstance(data.get('result'), dict):
+        if not isinstance(data, dict) or data.get('ok') is not True or not isinstance(data.get('result'), dict):
             raise Refused(f'Orca {command[0]} {command[1]} did not return an accepted result')
         return data
 
@@ -100,7 +131,10 @@ class Launch:
         # email, tokens, config roots or a requested pin into the account field.
         try:
             reply = self.call('account', 'list')['result']
-            value = reply.get(self.args.agent, {}).get('activeAccountId')
+            provider = reply.get(self.args.agent)
+            if not isinstance(provider, dict):
+                return 'unknown'
+            value = provider.get('activeAccountId')
             return value if isinstance(value, str) and value else 'unknown'
         except (Refused, OSError, ValueError, subprocess.SubprocessError):
             return 'unknown'
@@ -112,8 +146,6 @@ class Launch:
         worktree_id = worktree.get('id')
         if worktree.get('path') != str(args.workspace) or not isinstance(worktree_id, str) or not worktree_id:
             raise Refused('Orca did not resolve the exact requested workspace; nothing launched')
-        requested = args.home / 'config' / (args.agent + '-account')
-        requested_account = requested.read_text().strip() if requested.exists() else None
         before = self.host_selection()
         # Reserve durable recovery evidence BEFORE any launch. An existing
         # directory, even an empty or failed one, refuses rather than duplicates.
@@ -121,7 +153,7 @@ class Launch:
         request = {'schema': 'fm-orca-chat-prototype.v1', 'id': args.id, 'kind': args.kind,
                    'workspace': str(args.workspace), 'orca_worktree_id': worktree_id,
                    'agent': args.agent, 'model_requested': args.model, 'effort_requested': args.effort,
-                   'requested_account': requested_account, 'host_selection_before': before,
+                   'requested_account': args.requested_account, 'host_selection_before': before,
                    'created_at': datetime.now(timezone.utc).isoformat(), 'state': 'launch-intent'}
         write_json(args.record / 'request.json', request)
         command = ['agent', 'launch', '--agent', args.agent, '--worktree', 'id:' + worktree_id,
