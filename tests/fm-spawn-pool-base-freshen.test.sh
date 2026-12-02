@@ -1425,6 +1425,86 @@ test_opt_in_still_refuses_an_unclean_slot_first() {
   pass "with the opt-in an unclean slot is still refused, untouched, before any base is chosen"
 }
 
+test_archive_leftovers_excludes_node_packages() {
+  local dir wt archive nested_head packages
+  dir="$TMP_ROOT/archive-node-packages"
+  wt="$dir/copy"
+  mkdir -p "$wt/node_modules/pkg" "$wt/.ignored/run/node_modules/pkg" \
+    "$wt/.ignored/run/with space/node_modules/pkg" \
+    "$wt/.ignored/run/nested-repo" "$dir/outside/node_modules/pkg" || fail "cannot create archive fixture"
+  git init --quiet -b main "$wt" || fail "cannot initialize archive fixture"
+  printf '.ignored/\nnode_modules/\n' > "$wt/.gitignore"
+  git -C "$wt" add .gitignore || fail "cannot stage fixture ignore rules"
+  git -C "$wt" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit -qm initial || fail "cannot commit archive fixture"
+  printf 'rebuildable direct\n' > "$wt/node_modules/pkg/index.js"
+  printf 'rebuildable nested\n' > "$wt/.ignored/run/node_modules/pkg/index.js"
+  printf 'deep package\n' > "$wt/.ignored/run/with space/node_modules/pkg/index.js"
+  printf 'outside package\n' > "$dir/outside/node_modules/pkg/index.js"
+  ln -s "$dir/outside" "$wt/.ignored/run/linked" || fail "cannot create symlink fixture"
+  printf 'not a directory\n' > "$wt/.ignored/run/with space/node_modules.txt"
+  printf 'irreplaceable run log\n' > "$wt/.ignored/run/calls.log"
+  printf 'ordinary untracked note\n' > "$wt/notes.txt"
+  git init --quiet -b main "$wt/.ignored/run/nested-repo" || fail "cannot initialize nested repo"
+  printf 'nested source\n' > "$wt/.ignored/run/nested-repo/source.txt"
+  git -C "$wt/.ignored/run/nested-repo" add source.txt || fail "cannot stage nested source"
+  git -C "$wt/.ignored/run/nested-repo" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit -qm nested-history || fail "cannot commit nested history"
+  nested_head=$(git -C "$wt/.ignored/run/nested-repo" rev-parse HEAD) || fail "cannot read nested history"
+
+  archive=$(FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1/bin/fm-wake-lib.sh" || exit 1
+    fm_worktree_archive_leftovers "$2" "$3" archive-fixture handout
+  ' _ "$ROOT" "$wt" "$dir/archive") || fail "archive helper failed"
+  assert_grep 'irreplaceable run log' "$archive/files/.ignored/run/calls.log" "ignored sibling was not preserved"
+  assert_grep 'ordinary untracked note' "$archive/files/notes.txt" "ordinary leftover was not preserved"
+  assert_grep 'not a directory' "$archive/files/.ignored/run/with space/node_modules.txt" "non-package sibling changed"
+  [ -L "$archive/files/.ignored/run/linked" ] || fail "leftover symlink was not archived"
+  assert_grep 'outside package' "$dir/outside/node_modules/pkg/index.js" "cleanup followed a symlink"
+  [ "$(git -C "$archive/files/.ignored/run/nested-repo" rev-parse HEAD)" = "$nested_head" ] \
+    || fail "nested repository history changed"
+  git -C "$archive/files/.ignored/run/nested-repo" fsck --no-dangling >/dev/null 2>&1 \
+    || fail "nested repository history is incomplete"
+  assert_grep 'nested source' "$archive/files/.ignored/run/nested-repo/source.txt" "nested source was not preserved"
+  assert_grep 'task=archive-fixture' "$archive/origin" "archive lost its task"
+  assert_grep 'stage=handout' "$archive/origin" "archive lost its stage"
+  [ -z "$(git -C "$wt" ls-files --others --directory)" ] || fail "next holder inherited leftovers"
+  [ -f "$wt/.gitignore" ] || fail "tracked content was removed"
+  packages=$(find "$archive/files" -type d -name node_modules) || fail "cannot inspect archive"
+  [ -z "$packages" ] || fail "rebuildable package directories were archived: $packages"
+  pass "archive seam drops direct and nested Node packages but preserves siblings and nested Git history"
+}
+
+test_archive_leftovers_only_packages() {
+  local dir wt archive tracked_head
+  dir="$TMP_ROOT/archive-only-packages"
+  wt="$dir/copy"
+  mkdir -p "$wt/node_modules/pkg" "$wt/vendor/node_modules" || fail "cannot create package-only fixture"
+  git init --quiet -b main "$wt" || fail "cannot initialize package-only fixture"
+  printf 'tracked dependency\n' > "$wt/vendor/node_modules/tracked.txt"
+  git -C "$wt" add vendor/node_modules/tracked.txt || fail "cannot stage tracked dependency"
+  git -C "$wt" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit -qm initial || fail "cannot commit tracked dependency"
+  tracked_head=$(git -C "$wt" rev-parse HEAD) || fail "cannot read tracked fixture head"
+  printf 'untracked dependency\n' > "$wt/vendor/node_modules/untracked.txt"
+  printf 'rebuildable\n' > "$wt/node_modules/pkg/index.js"
+  archive=$(FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1/bin/fm-wake-lib.sh" || exit 1
+    fm_worktree_archive_leftovers "$2" "$3" archive-fixture return
+    fm_worktree_archive_leftovers "$2" "$3" archive-fixture return
+  ' _ "$ROOT" "$wt" "$dir/archive") || fail "package-only cleanup or clean retry failed"
+  [ -z "$archive" ] || fail "package-only cleanup created an archive: $archive"
+  [ ! -e "$dir/archive" ] || fail "package-only cleanup created empty archive storage"
+  [ ! -e "$wt/node_modules" ] || fail "direct package directory remained in the copy"
+  [ ! -e "$wt/vendor/node_modules/untracked.txt" ] || fail "partly tracked package directory kept an untracked entry"
+  assert_grep 'tracked dependency' "$wt/vendor/node_modules/tracked.txt" "tracked package content was removed"
+  [ "$(git -C "$wt" rev-parse HEAD)" = "$tracked_head" ] || fail "cleanup moved the fixture head"
+  [ -z "$(git -C "$wt" status --porcelain --untracked-files=all)" ] || fail "package cleanup left a dirty copy"
+  pass "package-only leftovers need no archive and clean retries preserve tracked dependencies"
+}
+
+test_archive_leftovers_excludes_node_packages
+test_archive_leftovers_only_packages
 test_remote_seeded_home_spawns_from_treehouse_pool
 test_pool_slot_claim_follows_the_spawn_outcome
 test_spawn_refuses_a_slot_another_open_record_names

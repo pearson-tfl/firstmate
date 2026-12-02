@@ -1884,10 +1884,12 @@ fm_treehouse_pool_slot() {  # <project-dir> <worktree>
 # Move every untracked and ignored path out of a task copy into a fresh
 # directory under <archive-root>, keeping relative paths, so scratch that a
 # .gitignore hides from `git status` is neither handed to the copy's next holder
-# nor deleted. Each archive holds files/ plus an origin record naming the copy,
+# nor deleted, except rebuildable node_modules directories, which are removed
+# instead (including beneath ignored parents). Nested Git history is preserved.
+# Each archive holds files/ plus an origin record naming the copy,
 # task, stage, and time. Prints the archive directory when anything moved and
-# nothing when the copy had no leftovers; returns 1, leaving what has not yet
-# moved in place, when the copy cannot be listed or a path cannot be moved.
+# nothing when no files needed archiving; returns 1, leaving what has not yet
+# moved in place, when listing, package removal, or a move fails.
 fm_worktree_archive_leftovers() {  # <worktree> <archive-root> <task-id> <stage>
   local wt=$1 root=$2 id=$3 stage=$4 list rel dest archive='' rc=0
   list=$(mktemp "${TMPDIR:-/tmp}/fm-leftovers.XXXXXX") || return 1
@@ -1900,6 +1902,23 @@ fm_worktree_archive_leftovers() {  # <worktree> <archive-root> <task-id> <stage>
   while IFS= read -r -d '' rel; do
     rel=${rel%/}
     [ -n "$rel" ] || continue
+    # ls-files can expose individual leftovers beneath a partly tracked package
+    # directory. Remove only those leftovers, never its tracked contents.
+    case "$rel" in
+      node_modules/*|*/node_modules/*)
+        if ! rm -rf -- "${wt:?}/${rel:?}"; then rc=1; break; fi
+        continue
+        ;;
+    esac
+    # A collapsed ignored parent may hide packages alongside irreplaceable
+    # files or nested repositories. Prune packages without following symlinks
+    # or descending into Git's own history storage.
+    if ! find "$wt/$rel" -name .git -prune -o \
+      -type d -name node_modules -prune -exec rm -rf -- {} +; then
+      rc=1
+      break
+    fi
+    [ -e "$wt/$rel" ] || [ -L "$wt/$rel" ] || continue
     if [ -z "$archive" ]; then
       if ! mkdir -p "$root" \
         || ! archive=$(mktemp -d "$root/$(date -u +%Y%m%dT%H%M%SZ)-$id-$stage.XXXXXX") \

@@ -88,10 +88,11 @@
 # git repository or an ignored file, so the pool slot would hand them on.
 # Before that return, teardown moves every untracked and ignored path in the
 # copy - nested repositories included - into data/slot-archive/ under this home
-# (bin/fm-wake-lib.sh's fm_worktree_archive_leftovers), and a forced secondmate
-# teardown does the same in each child copy it returns. Nothing is deleted. A
-# ship teardown without --force still refuses untracked entries outside the
-# .claude/ allowance first, so only that allowance and ignored content move.
+# (bin/fm-wake-lib.sh's fm_worktree_archive_leftovers, which owns the rebuildable
+# package exception), and a forced secondmate teardown does the same in each
+# child copy it returns. A ship teardown without --force still refuses untracked
+# entries outside the .claude/ allowance first, so only that allowance and
+# ignored content move.
 # After a return that succeeds, teardown reads `git status --porcelain --untracked-files=all --ignored`.
 # Any remaining output, a status read that fails, or a copy that is missing or
 # no longer a readable worktree is reported at once with the lost pool slot and
