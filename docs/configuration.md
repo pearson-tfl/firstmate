@@ -1633,7 +1633,10 @@ Other runners keep their own pins.
 Each line is blank, a `#` comment, `forbid <num>...`, or `project <name> <num>...`, where the numbers are cswap account numbers and `<name>` is the project directory's own name (for a secondmate, its home directory's name), compared without regard to case.
 For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and keep that project's workers on accounts 5 and 4.
 A project with no line chooses from every account, and a forbid always wins.
-Among the allowed accounts the one with the lowest current usage wins, an account at its limit is skipped, and an account whose usage cswap cannot report ranks last.
+Among the allowed accounts the one with the lowest current usage wins.
+A login over 95% on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
+When live usage is unreadable, last-good usage from that same list skips those excluded logins and ranks the rest after any live reading.
+An account with neither live nor last-good usage still ranks last.
 
 Valid rules edits apply at the next launch without terminal approval.
 Malformed or unreadable rules still refuse the launch, even when the lane has an account-move override.

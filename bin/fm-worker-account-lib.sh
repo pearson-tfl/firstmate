@@ -494,13 +494,23 @@ fm_account_rules_pick() {
     | [ .accounts[]
         | select((.number | IN($no[])) | not)
         | select(($only | length) == 0 or (.number | IN($only[])))
-        | { n: .number,
-            u: (if .usageStatus == "ok"
-                then ([.usage.fiveHour.pct?, .usage.sevenDay.pct?] | map(select(type == "number")) | max)
-                else null end) }
-        | .rank = (.u // 1000)
-        | select(.rank < 100 or .u == null) ]
-    | sort_by(.rank, .n) | .[0].n // empty' 2>/dev/null) || {
+        | . as $a
+        | (if $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
+        | ([ $src.fiveHour.pct?, $src.sevenDay.pct? ] | map(select(type == "number"))) as $windows
+        | ($windows | max) as $wmax
+        | (if ($src.spend.pct? | type) == "number" then $src.spend.pct else null end) as $spend
+        | {
+            n: $a.number,
+            live: ($a.usageStatus == "ok"),
+            u: $wmax,
+            skip: (
+              ($wmax != null and $wmax > 95)
+              or ($spend != null and $spend >= 100)
+            )
+          }
+        | select(.skip | not)
+        | .tier = (if .live then 0 elif .u != null then 1 else 2 end) ]
+    | sort_by([.tier, (.u // 1000), .n]) | .[0].n // empty' 2>/dev/null) || {
     echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
     return 1
   }

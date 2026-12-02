@@ -217,6 +217,58 @@ test_no_headroom_refuses_and_unmeasured_ranks_last() {
   pass "no headroom refuses, and an account cswap cannot measure ranks last"
 }
 
+# 2026-12-02 04:56Z: cswap 429s every usage read. Login 1's last-good weekly is
+# 100% (and spend-stopped); login 7 still has last-good room. The picker must
+# not fall through to account-number order and launch on 1.
+test_a_429_usage_read_does_not_pick_a_last_good_full_login() {
+  local out rc id=rules-429
+  new_case four29
+  fm_test_cswap_accounts "$CASE" 1 1:0:0 7:0:0
+  cat > "$CASE/cswap-list.json" <<'JSON'
+{"schemaVersion":1,"activeAccountNumber":1,"accounts":[
+  {"number":1,"email":"a1@example.test","active":true,"usageStatus":"unavailable","usage":null,
+   "usageError":"http-429","lastGoodUsage":{"fiveHour":{"pct":10},"sevenDay":{"pct":100},"spend":{"pct":100,"used":20,"limit":20,"currency":"USD"}}},
+  {"number":7,"email":"a7@example.test","active":false,"usageStatus":"unavailable","usage":null,
+   "usageError":"http-429","lastGoodUsage":{"fiveHour":{"pct":5},"sevenDay":{"pct":40}}}
+]}
+JSON
+  write_rules 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a 429 usage read with another last-good account in room should launch: $out"
+  assert_contains "$out" "account=cswap:7" "a last-good-full login 1 must not win the 429 tie-break"
+  pass "a 429 usage read does not pick a last-good-full login when another has room"
+}
+
+test_over_95_percent_is_skipped_even_when_it_is_the_least_used() {
+  local out rc id=rules-95
+  new_case over95
+  fm_test_cswap_accounts "$CASE" 1 1:10:96 2:10:99
+  write_rules 'forbid 3'
+  out=$(spawn_ship "$id" 2>&1); rc=$?
+  expect_code 1 "$rc" "every allowed account over 95% should refuse: $out"
+  assert_refused_before_launch "$id" "$out" "allows no cswap account with headroom"
+  pass "a login over 95% is skipped even when it is the least used"
+}
+
+test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower() {
+  local out rc id=rules-spend
+  new_case spend
+  fm_test_cswap_accounts "$CASE" 1 1:0:0 7:0:0
+  cat > "$CASE/cswap-list.json" <<'JSON'
+{"schemaVersion":1,"activeAccountNumber":1,"accounts":[
+  {"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok",
+   "usage":{"fiveHour":{"pct":5},"sevenDay":{"pct":10},"spend":{"pct":100,"used":20,"limit":20,"currency":"USD"}}},
+  {"number":7,"email":"a7@example.test","active":false,"usageStatus":"ok",
+   "usage":{"fiveHour":{"pct":20},"sevenDay":{"pct":40}}}
+]}
+JSON
+  write_rules 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a spend-stopped login with lower windows should not be chosen: $out"
+  assert_contains "$out" "account=cswap:7" "the organisation spend limit must skip login 1"
+  pass "an org spend limit skips that login even when its session and weekly windows are lower"
+}
+
 test_the_default_login_account_launches_on_the_default_login() {
   local out rc id=rules-default
   new_case default-login
@@ -265,6 +317,9 @@ test_the_per_home_claude_setting_is_refused_under_rules
 test_rules_apply_without_terminal_approval
 test_malformed_rules_refuse
 test_no_headroom_refuses_and_unmeasured_ranks_last
+test_a_429_usage_read_does_not_pick_a_last_good_full_login
+test_over_95_percent_is_skipped_even_when_it_is_the_least_used
+test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower
 test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn
 
