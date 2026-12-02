@@ -60,10 +60,12 @@ _fm_orca_claude_pin() {
     case "$_fm_orca_claude_pin_root" in
     /*)
       export CLAUDE_CONFIG_DIR="$_fm_orca_claude_pin_root"
+      _fm_orca_claude_guard_profile=$_fm_orca_claude_pin_root
       unset ORCA_CLAUDE_PROFILE_POINTER ORCA_CLAUDE_INJECTED_CONFIG_DIR
       break
       ;;
     default)
+      _fm_orca_claude_guard_profile=$HOME/.claude
       unset CLAUDE_CONFIG_DIR ORCA_CLAUDE_PROFILE_POINTER ORCA_CLAUDE_INJECTED_CONFIG_DIR
       break
       ;;
@@ -77,3 +79,19 @@ _fm_orca_claude_pin() {
 
 _fm_orca_claude_pin
 unset -f _fm_orca_claude_pin
+
+if [ -n "${ORCA_TERMINAL_HANDLE-}" ]; then
+  claude() {
+    # Metadata calls do not start a session or spend tokens.
+    case "$*" in
+      --version|auth\ status) command claude "$@"; return $? ;;
+    esac
+    if [ -n "${_fm_orca_claude_guard_profile:-${CLAUDE_CONFIG_DIR-}}" ]; then
+      command python3 "${FM_CLAUDE_LOGIN_GUARD:-$HOME/Code/Agent-Harness-Reconfig/ops/account-swap/best-login.py}" \
+        --profile "${_fm_orca_claude_guard_profile:-$CLAUDE_CONFIG_DIR}" --exec -- claude "$@"
+    else
+      command python3 "${FM_CLAUDE_LOGIN_GUARD:-$HOME/Code/Agent-Harness-Reconfig/ops/account-swap/best-login.py}" \
+        --exec -- claude "$@"
+    fi
+  }
+fi

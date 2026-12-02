@@ -286,6 +286,8 @@ fm_worker_account_check() {
   done
   case "$harness" in
   claude)
+    python3 "${FM_CLAUDE_LOGIN_GUARD:-$HOME/Code/Agent-Harness-Reconfig/ops/account-swap/best-login.py}" \
+      --profile "${root:-$HOME/.claude}" >/dev/null || return 1
     [ -z "$root" ] || clean+=("CLAUDE_CONFIG_DIR=$root")
     if fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" \
       "$executable" auth status >/dev/null 2>&1 </dev/null; then
@@ -339,6 +341,10 @@ fm_worker_account_check() {
 # agent.
 fm_worker_account_select() {
   local harness=$1 config=$2 model=$3 executable=$4 raw=${5:-} mate=${6:-} project=${7:-} account=${8:-}
+  if [ "$harness" = claude ] && [ -n "$raw" ]; then
+    echo 'error: raw Claude launches cannot enforce the login guard; use a canonical Claude launch or Codex/Pi' >&2
+    return 1
+  fi
   local selection declared root providers word provider='' selected_config setting
   selected_config=$(fm_worker_account_config "$harness" "$config" "$mate") || return 1
   setting="config/$(fm_worker_account_file "$harness")"
@@ -468,47 +474,10 @@ fm_account_rules_parse() {
 # Prints the cswap account number the valid rules choose for the project.
 # On refusal prints one error and returns 1.
 fm_account_rules_pick() {
-  local config=$1 project=$2 rules forbidden='' allowed='' list picked line name want
-  rules=$(fm_account_rules_parse "$config/account-rules") || return 1
-  want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
-  while IFS= read -r line; do
-    case "$line" in
-    "forbid "*) forbidden="$forbidden ${line#forbid }" ;;
-    "project "*)
-      name=${line#project }
-      name=${name%% *}
-      [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" != "$want" ] ||
-        allowed=${line#"project $name "}
-      ;;
-    esac
-  done <<<"$rules"
-  list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || {
-    echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
-    return 1
-  }
-  picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" '
-    if .schemaVersion != 1 then error("schema") else . end
-    | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
-    | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
-    | [ .accounts[]
-        | select((.number | IN($no[])) | not)
-        | select(($only | length) == 0 or (.number | IN($only[])))
-        | { n: .number,
-            u: (if .usageStatus == "ok"
-                then ([.usage.fiveHour.pct?, .usage.sevenDay.pct?] | map(select(type == "number")) | max)
-                else null end) }
-        | .rank = (.u // 1000)
-        | select(.rank < 100 or .u == null) ]
-    | sort_by(.rank, .n) | .[0].n // empty' 2>/dev/null) || {
-    echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
-    return 1
-  }
-  if [ -z "$picked" ]; then
-    echo "error: config/account-rules allows no cswap account with headroom for project '$project' (forbidden:${forbidden:- none}; allowed: ${allowed:-every account})" >&2
-    return 1
-  fi
-  printf '%s\n' "$picked"
+  local config=$1 project=$2
+  fm_account_rules_parse "$config/account-rules" >/dev/null || return 1
+  python3 "${FM_CLAUDE_LOGIN_GUARD:-$HOME/Code/Agent-Harness-Reconfig/ops/account-swap/best-login.py}" \
+    --rules "$config/account-rules" --project "$project"
 }
 
 # fm_account_rules_profile <num> <claude-executable>
