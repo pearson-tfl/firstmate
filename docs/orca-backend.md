@@ -207,6 +207,20 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
 - Only the verified terminal-handle and worktree result fields are accepted; speculative response shapes are rejected (fake Orca).
 - Orca's linked worktree has the shape the spawn-time Claude workspace-trust check in `bin/fm-claude-trust.sh` requires, and every Claude worker launched on Orca has passed that check (real Orca).
 
+## Isolated Chat startup prototype
+
+`bin/fm-orca-chat-prototype.sh --help` exposes an opt-in launch-policy experiment for an existing isolated worker copy or a secondmate home.
+It is separate from `fm-spawn.sh`: ordinary dispatch and its terminal fallback remain unchanged pending the launch-policy decision and native Chat verification.
+The script header owns its arguments and recovery-record format; `tests/fm-orca-chat-prototype.test.sh` exercises the executable boundary without launching real agents.
+
+The prototype asks Orca for Chat explicitly and accepts only a structured Chat receipt matching the requested workspace and session identity.
+It launches without task text, persists the receipt, then mails the task only after that identity is recorded, so an unexpected terminal fallback receives no assigned work.
+Unsupported declared launch settings are refused by name before contacting Orca, without changing pins or application settings.
+The requested account pin and host account selection are recorded separately from per-session authentication: the latter remains explicitly unverified rather than claiming the requested pin was applied.
+No environment bridge is claimed.
+A retained record prevents fresh retries after an uncertain launch; this experiment supplies no automatic chat closure, interruption, continuity migration, or production supervision integration.
+These are portable prototype guarantees, not evidence that a real Chat launch or login move has passed.
+
 ## Regression entry points
 
 ```sh
