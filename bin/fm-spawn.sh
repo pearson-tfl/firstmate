@@ -3195,13 +3195,9 @@ launch_template() {
   # session-start digest, and cd/arm seatbelts are exactly those project hooks
   # (docs/turnend-guard.md, docs/sessionstart-nudge.md, docs/cd-guard.md), so the
   # secondmate launch deliberately keeps hooks on but shares this approval posture.
-  # Orca seats also keep hooks on, including restore/relaunch: their saved
-  # resume command must never inherit --disable hooks.
   codex)
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
-    elif [ "$BACKEND" = orca ]; then
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     else
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ -c features.hooks=false -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     fi
