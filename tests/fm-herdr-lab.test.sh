@@ -36,14 +36,15 @@ lab_state=absent
 
 case "$1 ${2:-}" in
   "session list")
-    if [ "$lab_state" = absent ] || [ "$lab_state" = deleted ]; then
-      jq -nc --arg socket "$default_socket" '{sessions:[{default:true,name:"default",running:true,socket_path:$socket}]}'
+    if [ -f "$state/fleet.json" ]; then
+      fleet=$(cat "$state/fleet.json")
     else
-      running=false
-      [ "$lab_state" = running ] && running=true
-      jq -nc --arg socket "$default_socket" --arg name "$session" --argjson running "$running" \
-        '{sessions:[{default:true,name:"default",running:true,socket_path:$socket},{default:false,name:$name,running:$running,socket_path:("/tmp/" + $name + ".sock")}]}'
+      fleet=$(jq -nc --arg socket "$default_socket" '[{default:true,name:"default",running:true,socket_path:$socket}]')
     fi
+    running=false
+    [ "$lab_state" = running ] && running=true
+    jq -nc --argjson fleet "$fleet" --arg name "$session" --arg state "$lab_state" --argjson running "$running" \
+      '{sessions:($fleet + (if $state == "absent" or $state == "deleted" then [] else [{default:false,name:$name,running:$running,socket_path:("/tmp/" + $name + ".sock")}] end))}'
     ;;
   "server --session")
     if [ "${FM_FAKE_HERDR_SERVER_DELAY:-0}" != 0 ]; then
@@ -164,6 +165,75 @@ test_provision_run_and_guarded_teardown() {
   sed -n "$((delete_line - 1))p" "$FAKE_LOG" | grep -F "session list --json --session $name" >/dev/null \
     || fail "delete was not immediately preceded by a fresh refuse-default session list"
   pass "fm-herdr-lab: provisioning, scoped calls, guarded teardown, and fleet tripwire are deterministic"
+}
+
+test_remote_fleet_can_provision_and_teardown() {
+  local name="fm-lab-remote-fleet-$$"
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":true,"socket_path":"/tmp/fm-remote.sock"},{"name":"fm-lab-other","default":false,"running":true,"socket_path":"/tmp/other.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "a running remote fleet with stopped default must allow provision"
+  jq -e '. == [{name:"default",default:true,running:false,socket_path:"/tmp/default.sock"},{name:"fm-remote",default:false,running:true,socket_path:"/tmp/fm-remote.sock"}]' \
+    "$TRIPWIRES/$name.fleet-state.json" >/dev/null || fail "tripwire must record all non-lab sessions, excluding other labs"
+  printf '%s\n' '[{"name":"fm-remote","default":false,"running":true,"socket_path":"/tmp/fm-remote.sock"},{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" stop "$name" >/dev/null || fail "unchanged remote fleet must pass guarded stop despite list reordering and another lab disappearing"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "unchanged remote fleet must allow re-provision"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "unchanged remote fleet must pass teardown"
+  assert_absent "$TRIPWIRES/$name.fleet-state.json" "successful remote-fleet teardown left its tripwire"
+  rm -f "$FAKE_STATE/fleet.json"
+  pass "fm-herdr-lab: a running non-default fleet with stopped default is protected through teardown"
+}
+
+test_stopped_remote_fleet_trips_after_stop() {
+  local name="fm-lab-remote-stop-$$" status=0
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":true,"socket_path":"/tmp/fm-remote.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "remote-stop fixture provision failed"
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":false,"socket_path":"/tmp/fm-remote.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" stop "$name" >/dev/null 2>&1 || status=$?
+  expect_code 1 "$status" "stopped remote fleet must fail the guarded stop tripwire"
+  [ "$(cat "$FAKE_STATE/$name")" = stopped ] || fail "stop tripwire was not verified after stopping the lab"
+  assert_present "$TRIPWIRES/$name.fleet-state.json" "failed stop tripwire discarded its evidence"
+  rm -f "$FAKE_STATE/fleet.json"
+  pass "fm-herdr-lab: guarded stop detects a stopped non-default fleet and retains evidence"
+}
+
+test_stopped_remote_fleet_trips_after_teardown() {
+  local name="fm-lab-remote-teardown-$$" status=0
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":true,"socket_path":"/tmp/fm-remote.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "remote-teardown fixture provision failed"
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":false,"socket_path":"/tmp/fm-remote.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" >/dev/null 2>&1 || status=$?
+  expect_code 1 "$status" "stopped remote fleet must fail teardown"
+  assert_present "$TRIPWIRES/$name.fleet-state.json" "failed remote teardown discarded its evidence"
+  rm -f "$FAKE_STATE/fleet.json"
+  pass "fm-herdr-lab: teardown detects a stopped non-default fleet"
+}
+
+test_no_running_non_lab_session_refuses_provision() {
+  local name="fm-lab-no-fleet-$$" status=0
+  printf '%s\n' '[{"name":"default","default":true,"running":false,"socket_path":"/tmp/default.sock"},{"name":"fm-lab-other","default":false,"running":true,"socket_path":"/tmp/other.sock"}]' > "$FAKE_STATE/fleet.json"
+  run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" >/dev/null 2>&1 || status=$?
+  expect_code 1 "$status" "a running lab must not substitute for a running fleet"
+  assert_absent "$FAKE_STATE/$name" "provision started a lab without a running fleet"
+  assert_absent "$TRIPWIRES/$name.fleet-state.json" "refused provision left an ownership tripwire"
+  rm -f "$FAKE_STATE/fleet.json"
+  pass "fm-herdr-lab: provision requires a running non-lab session"
+}
+
+test_non_lab_set_changes_trip_teardown() {
+  local name mutation status out
+  local fleet='[{"name":"default","default":true,"running":true,"socket_path":"/tmp/default.sock"},{"name":"fm-remote","default":false,"running":false,"socket_path":"/tmp/fm-remote.sock"}]'
+  for mutation in '.[1].name = "renamed"' '.[1].default = true' '.[1].running = true' '.[1].socket_path = "/changed.sock"' 'del(.[1])' '. + [{name:"new-fleet",default:false,running:false,socket_path:"/tmp/new.sock"}]'; do
+    name=$(fm_herdr_lab_name set-change)
+    printf '%s\n' "$fleet" > "$FAKE_STATE/fleet.json"
+    run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "set-change fixture provision failed"
+    printf '%s\n' "$fleet" | jq "$mutation" > "$FAKE_STATE/fleet.json" || fail "could not change fleet fixture"
+    status=0
+    out=$(run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" 2>&1) || status=$?
+    expect_code 1 "$status" "any change to non-lab identities, flags, sockets or membership must fail teardown: $mutation"
+    assert_contains "$out" "FLEET-STATE TRIPWIRE FAILED" "changed fleet was not reported as a hard tripwire failure"
+    assert_present "$TRIPWIRES/$name.fleet-state.json" "changed fleet discarded its evidence"
+  done
+  rm -f "$FAKE_STATE/fleet.json"
+  pass "fm-herdr-lab: every non-lab session field and membership is protected, including stopped sessions"
 }
 
 test_run_scopes_session_before_double_dash() {
@@ -536,6 +606,11 @@ test_viewer_launcher_refuses_unsafe_arguments() {
 
 test_refuses_unsafe_names
 test_provision_run_and_guarded_teardown
+test_remote_fleet_can_provision_and_teardown
+test_stopped_remote_fleet_trips_after_stop
+test_stopped_remote_fleet_trips_after_teardown
+test_no_running_non_lab_session_refuses_provision
+test_non_lab_set_changes_trip_teardown
 test_run_scopes_session_before_double_dash
 test_missing_tripwire_blocks_destruction
 test_changed_default_trips_after_teardown

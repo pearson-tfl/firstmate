@@ -711,10 +711,12 @@ test_herdr_lab_contract_is_explicit_and_complete() {
     "Herdr lab brief missing the per-call session option contract"
   assert_grep "direct \`herdr server stop\`" "$brief" \
     "Herdr lab brief missing the forbidden server-global command list"
-  assert_grep "records the live default session before provisioning" "$brief" \
-    "Herdr lab brief missing the before tripwire"
-  assert_grep "verifies the identical fleet state after teardown" "$brief" \
+  assert_grep "records every non-\`fm-lab-*\` session before provisioning" "$brief" \
+    "Herdr lab brief missing the non-lab fleet tripwire"
+  assert_grep "verifies the identical fleet state after stop and teardown" "$brief" \
     "Herdr lab brief missing the after tripwire"
+  assert_grep "No running non-lab session, or any change to the recorded session set" "$brief" \
+    "Herdr lab brief missing the fleet-state failure rule"
   assert_no_grep "Herdr lifecycle declaration - NOT ENABLED" "$brief" \
     "Herdr lab brief retained the unguarded declaration"
   pass "fm-brief.sh: --herdr-lab emits the complete hard safety contract"
