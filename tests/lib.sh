@@ -52,6 +52,10 @@ export FM_GATE_REFUSE_BYPASS=1
 # FM_TEST_HARNESS harness pin). Normal primary launches do not arm it, so a
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
+# Synthetic harnesses produce no native launch receipt unless a case supplies
+# one. Still inspect immediately, but do not wait 30s for an absent real agent.
+# Live launch-readback guards explicitly restore a bounded readiness wait.
+export FM_LAUNCH_VERIFY_TIMEOUT=${FM_LAUNCH_VERIFY_TIMEOUT:-0}
 
 # bin/backends/orca.sh falls back to the CLI a paired Orca server leaves in
 # ~/.orca/cli/bin; on such a host a case that hides `orca` from PATH would

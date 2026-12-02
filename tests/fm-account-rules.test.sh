@@ -339,6 +339,130 @@ test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn()
   pass "a project rule binds a secondmate by its home folder on spawn and respawn"
 }
 
+test_launch_readback_rejects_the_served_root_not_the_requested_root() {
+  local out rc receipt
+  new_case launch-readback
+  receipt="$CASE/readback.json"
+  # A native hook runs in the worker's environment, not the launcher's.
+  printf '{"session_id":"live-session","cwd":"%s","transcript_path":"%s"}\n' "$WT" "$CASE/transcript.jsonl" |
+    CLAUDE_CONFIG_DIR="$CASE/orca-account-4" python3 "$ROOT_DIR/bin/fm-launch-verify.py" record-claude "$receipt" incarnation-1 || fail 'record the served root'
+  out=$(python3 "$ROOT_DIR/bin/fm-launch-verify.py" verify --receipt "$receipt" --generation incarnation-1 \
+    --harness claude --worktree "$WT" --session live-session --task wrong-root \
+    --account cswap:2 --expect-root "$CASE/sessions/2" --model opus --effort high --timeout 0 2>&1); rc=$?
+  expect_code 1 "$rc" "a wrong served root must be a mismatch even before the first model response: $out"
+  assert_contains "$out" "LAUNCH MISMATCH wrong-root: asked account=2 model=opus; served account-root=$CASE/orca-account-4 model=unknown." 'show requested and served roots'
+  pass 'launch readback rejects a wrong served root before any assistant response'
+}
+
+# A fake Orca pane executes the real staged launch. The fake native Claude
+# then emits SessionStart using its served environment, independently of argv.
+# Orca's listing and terminal lifetime model the existing fm-control exit path.
+test_orca_launch_readback_stops_a_mismatched_worker() {
+  local out rc id=readback-orca
+  new_case orca-readback
+  fm_test_cswap_accounts "$CASE" 1 1:80:80 2:10:10 4:90:90
+  write_rules 'project demo 2'
+  fm_test_claude_launch_readback "$FAKEBIN"
+  cat > "$FAKEBIN/orca" <<'PY'
+#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+case = pathlib.Path(os.environ['FM_READBACK_CASE'])
+wt = os.environ['FM_READBACK_WT']
+a = sys.argv[1:]
+cmd = ' '.join(a[:2])
+result = {}
+alive = (case / 'agent-alive').exists()
+stopped = (case / 'agent-stopped').exists()
+if a[0] == 'status':
+    result = {'runtime': {'reachable': True, 'state': 'ready'}}
+elif a[0] == 'repo':
+    result = {'repo': {'id': 'repo-readback'}}
+elif cmd == 'worktree create':
+    result = {'worktree': {'id': 'wt-readback::' + wt, 'path': wt}, 'terminal': {'handle': 'term-readback'}}
+elif cmd == 'terminal show':
+    result = {'terminal': {'handle': 'term-readback', 'worktreeId': 'wt-readback::' + wt, 'tabId': 'tab-1', 'leafId': 'leaf-1'}}
+elif cmd == 'terminal list':
+    result = {'terminals': [{'handle': 'term-readback', 'worktreeId': 'wt-readback::' + wt}]}
+elif cmd == 'agent list':
+    result = {'agents': [{'kind': 'terminal', 'agent': 'claude', 'state': 'done', 'paneKey': 'tab-1:leaf-1', 'updatedAt': 1}] if alive and not stopped else []}
+elif cmd == 'terminal read':
+    rows = ['❯ '] if alive else ['➜  wt git:(task)']
+    result = {'terminal': {'status': 'exited' if stopped else 'running', 'source': 'screen', 'tail': rows}}
+elif cmd == 'terminal send':
+    text = a[a.index('--text') + 1] if '--text' in a else ''
+    if text.startswith(". '"):
+        subprocess.run(['bash', '-c', text], cwd=wt, check=True, stdout=subprocess.DEVNULL)
+    elif text == '/exit':
+        (case / 'agent-stopped').touch()
+elif cmd == 'terminal wait':
+    if not stopped: sys.exit(1)
+    result = {'terminal': {'status': 'exited'}}
+else:
+    print('unexpected fake Orca command ' + repr(a), file=sys.stderr)
+    sys.exit(1)
+print(json.dumps({'ok': True, 'result': result}))
+PY
+  chmod +x "$FAKEBIN/claude" "$FAKEBIN/orca"
+  ln -s orca "$FAKEBIN/orca-ide"
+  out=$(FM_READBACK_CASE="$CASE" FM_READBACK_WT="$WT" FM_READBACK_SERVED_ROOT="$CASE/orca-account-4" \
+    spawn_ship "$id" --backend orca --model opus --effort high 2>&1); rc=$?
+  expect_code 1 "$rc" "a proven mismatch must refuse a successful spawn: $out"
+  assert_contains "$out" "LAUNCH MISMATCH $id: asked account=2 model=opus; served account-root=$CASE/orca-account-4 model=unknown." 'the served root must come from the fake native hook'
+  [ -f "$CASE/agent-alive" ] || fail 'case must actually launch its synthetic native agent'
+  [ -f "$CASE/agent-stopped" ] || fail "mismatched worker must be stopped through fm-control: $out"
+  [ -f "$HOME_DIR/state/$id.meta" ] && [ -d "$WT" ] || fail 'mismatch must preserve the task and work'
+  assert_not_contains "$out" "spawned $id" 'a mismatch must not report a successful spawn'
+  pass 'Orca pane config-root mismatch is printed and its launched worker stops without deleting work'
+}
+
+test_readback_models_effort_and_incomplete_evidence() {
+  local out rc harness model effort want case_name
+  new_case readback-matrix
+  # Public verifier inputs, including resumed-session history, no source-byte assertions.
+  for case_name in match model effort synthetic old stale cwd session malformed pi omp unsupported; do
+    python3 - "$CASE" "$WT" "$case_name" <<'PY'
+import datetime, json, pathlib, sys, time
+case, wt, name = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+at = time.time()
+r = dict(generation='current', harness='claude', at=at, cwd=wt, session='current-session', root=str(case / 'root'), transcript=str(case / 'native.jsonl'))
+row = dict(type='assistant', sessionId='current-session', timestamp=datetime.datetime.fromtimestamp(at + 1, datetime.timezone.utc).isoformat(), message={'model': 'claude-opus-4-6'}, effort='high')
+if name == 'model': row['message']['model'] = 'claude-sonnet-4-6'
+if name == 'effort': row['effort'] = 'low'
+if name == 'synthetic': row['message']['model'] = '<synthetic>'
+if name == 'old': row['timestamp'] = '2020-01-01T00:00:00Z'
+if name == 'stale': r['generation'] = 'previous'
+if name == 'cwd': r['cwd'] = '/different-task'
+if name == 'session': r['session'] = 'different-session'
+if name in ('pi', 'omp'): r.update(harness=name, model='openai/wrong-model')
+(case / 'readback.json').write_text('{' if name == 'malformed' else json.dumps(r))
+# First record in a resumed transcript is deliberately wrong and old.
+old = dict(row, timestamp='2020-01-01T00:00:00Z', message={'model': 'claude-haiku-4-5'})
+(case / 'native.jsonl').write_text(json.dumps(old) + '\n' + json.dumps(row) + '\n')
+PY
+    harness=claude model=opus effort=high want=2
+    case "$case_name" in
+      match) want=0 ;;
+      model|effort) want=1 ;;
+      pi|omp) harness=$case_name; model=openai/right-model; effort=; want=1 ;;
+      unsupported) harness=codex ;;
+    esac
+    out=$(python3 "$ROOT_DIR/bin/fm-launch-verify.py" verify --receipt "$CASE/readback.json" --generation current \
+      --harness "$harness" --worktree "$WT" --session current-session --task "$case_name" \
+      --expect-root "$CASE/root" --model "$model" --effort "$effort" --timeout 0 2>&1); rc=$?
+    expect_code "$want" "$rc" "native readback $case_name: $out"
+    case "$want" in
+      0) assert_contains "$out" 'LAUNCH VERIFIED' 'matching evidence verifies' ;;
+      1) assert_contains "$out" 'LAUNCH MISMATCH' 'only contradictory evidence mismatches' ;;
+      2) assert_contains "$out" 'LAUNCH UNVERIFIED' 'missing evidence is neither pass nor mismatch' ;;
+    esac
+  done
+  pass 'readback verifies current native axes; mismatches model/effort; refuses stale, synthetic and unsupported evidence'
+}
+
+test_launch_readback_rejects_the_served_root_not_the_requested_root
+test_readback_models_effort_and_incomplete_evidence
+test_orca_launch_readback_stops_a_mismatched_worker
+
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
 test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
 test_a_project_rule_limits_the_choice_to_its_accounts

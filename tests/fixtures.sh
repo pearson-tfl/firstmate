@@ -499,6 +499,34 @@ SH
   chmod +x "$fakebin/claude" "$fakebin/cswap"
 }
 
+# fm_test_claude_launch_readback <fakebin>
+# Preserve the account fixture's auth interface; a launch instead runs the
+# generated native SessionStart hook with an independently served config root.
+# Callers supply FM_READBACK_CASE, FM_READBACK_WT and FM_READBACK_SERVED_ROOT.
+fm_test_claude_launch_readback() {
+  local fakebin=$1
+  mv "$fakebin/claude" "$fakebin/claude-account-fixture"
+  cat > "$fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = auth ]; then exec "$(dirname "$0")/claude-account-fixture" "$@"; fi
+python3 - "$@" <<'PY'
+import json, os, pathlib, subprocess, sys
+case = pathlib.Path(os.environ['FM_READBACK_CASE'])
+wt = os.environ['FM_READBACK_WT']
+args = sys.argv[1:]
+session = args[args.index('--session-id') + 1]
+os.environ['CLAUDE_CONFIG_DIR'] = os.environ['FM_READBACK_SERVED_ROOT']
+hooks = json.loads((pathlib.Path(wt) / '.claude/settings.local.json').read_text())['hooks']['SessionStart']
+event = json.dumps(dict(session_id=session, cwd=wt, transcript_path=str(case / 'native.jsonl')))
+for group in hooks:
+    for hook in group['hooks']:
+        subprocess.run(hook['command'], shell=True, input=event, text=True, check=True)
+(case / 'agent-alive').touch()
+PY
+SH
+  chmod +x "$fakebin/claude"
+}
+
 # fm_test_cswap_accounts <case-dir> <active> <num:fiveHour:sevenDay>...
 # Writes the fake account list; a usage field of - is omitted, and a whole
 # spec of <num>:error marks that account's usage unavailable.

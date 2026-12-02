@@ -95,6 +95,9 @@ case "${1:-}" in
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'fm-skill-opener.sh'*'encode'* | *'Firstmate operational input waiting: read'* | *'--resume '*)
+          if [ "${FM_FAKE_EXEC_LAUNCH:-0}" = 1 ]; then
+            bash -c "$payload" > "$D/native-output" 2>&1 || exit 1
+          fi
           cat "$D/becomes" > "$D/command"
           [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
           ;;
@@ -3676,6 +3679,29 @@ test_ambiguous_stop_refuses_with_nonzero_status() {
   pass "ambiguous stop: exit and relaunch return nonzero and preserve the agent's instructions"
 }
 test_ambiguous_stop_refuses_with_nonzero_status
+
+test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock() {
+  local dir out rc id=readback-relaunch
+  dir=$(new_case readback-relaunch "$id")
+  add_ship_task "$dir" "$id"
+  fm_fake_exit0 "$dir/fakebin" claude
+  mkdir -p "$dir/requested-root" "$dir/home/config"
+  printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
+  fm_test_claude_launch_readback "$dir/fakebin"
+  # A real launch hook receipt proves the new worker's wrong root. The
+  # relaunch transaction must stop it without nesting another control lock.
+  out=$(FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$dir/wt" \
+    FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
+    run_control "$dir" "$id" relaunch --note 'Continue the existing task.' --model opus 2>&1); rc=$?
+  expect_code 1 "$rc" "a mismatched replacement must fail its relaunch: $out"
+  assert_contains "$out" "LAUNCH MISMATCH $id" 'mismatch must survive the parent spawn output redirection'
+  [ -f "$dir/agent-alive" ] || fail "replacement must actually execute its native hook: $out"
+  [ "$(cat "$dir/fake/command")" = zsh ] || fail "mismatched replacement was not stopped: $out"
+  [ -f "$dir/home/state/$id.meta" ] && [ -d "$dir/wt" ] || fail 'failed relaunch preserves work'
+  assert_not_contains "$out" 'another lifecycle action' 'parent must not race its own control lock'
+  pass 'relaunch stops its mismatched replacement under the parent-owned control lock'
+}
+test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock
 
 test_missing_worktree_refuses_before_stopping_anything
 test_missing_instructions_refuse_before_stopping_anything

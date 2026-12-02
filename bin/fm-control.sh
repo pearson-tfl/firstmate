@@ -1582,8 +1582,21 @@ do_relaunch() {
       die "the replacement agent for $ID was launched, but task $ID's republished record no longer passes endpoint validation (the refusal above names the row), so this transaction cannot say which endpoint to confirm it on; reconcile $META before any further control action"
     fi
   else
+    spawn_result=$?
     [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
       || RELAUNCH_META_PUBLISHED=1
+    # fm-spawn reserves 76 for a proven launch mismatch. This transaction
+    # already owns the control lock, so it stops its replacement itself using
+    # the ordinary verified exit path, never a competing nested fm-control.
+    if [ "$spawn_result" -eq 76 ] && [ "$RELAUNCH_META_PUBLISHED" = 1 ]; then
+      fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
+        || die "mismatched replacement endpoint could not be validated; inspect $META"
+      T=$FM_BACKEND_VALIDATED_TARGET
+      HARNESS=$(fm_control_harness_family "$TARGET_HARNESS") || exit 1
+      # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
+      FM_COMPOSER_HARNESS=$HARNESS
+      do_exit || die "mismatched replacement for $ID could not be proven stopped"
+    fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
   fi
 

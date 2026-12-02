@@ -583,6 +583,11 @@
 #   bin/fm-orca-claude-pin.sh: the root, or `default` when the pin is the
 #   ordinary ~/.claude login, which the snippet keeps by unsetting the variable.
 #   bin/fm-worker-account-lib.sh owns parsing, the check, and the shed list.
+# Launch readback: bin/fm-launch-verify.py owns native evidence and coverage.
+# After delivery, wait up to FM_LAUNCH_VERIFY_TIMEOUT seconds (default 30) for
+# the task's generation-bound readback. Missing or unsupported evidence prints
+# LAUNCH UNVERIFIED, never a pass. A proven mismatch prints LAUNCH MISMATCH,
+# stops the worker through fm-control exit, and fails while preserving its work.
 # Account rules (config/account-rules): when present, a Claude launch chooses
 #   its cswap account through the same seam instead of config/claude-account,
 #   records account=cswap:<num>, and appends one data/account-switches.log
@@ -7038,11 +7043,12 @@ BUSY_GEN=
     # Worker tmux stand-in, Claude's second leg (config/worker-tmux-dir): the
     # Bash tool rebuilds PATH from the login-shell snapshot, dropping the launch
     # export, but sources CLAUDE_ENV_FILE after it, so SessionStart re-prepends.
-    session_start_entry=
+    session_start_cmd="python3 $(shell_quote "$FM_ROOT/bin/fm-launch-verify.py") record-claude $(shell_quote "$STATE_REAL/$ID.launch-readback.json") $(shell_quote "$BUSY_GEN")"
     if [ -n "$WORKER_TMUX_DIR" ]; then
-      j_session_start=$(json_escape "[ -z \"\${CLAUDE_ENV_FILE:-}\" ] || printf '%s\\n' $(shell_quote "$WORKER_TMUX_PATH_EXPORT") >> \"\$CLAUDE_ENV_FILE\"")
-      session_start_entry="\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_session_start\"}]}],"
+      session_start_cmd="$session_start_cmd; [ -z \"\${CLAUDE_ENV_FILE:-}\" ] || printf '%s\\n' $(shell_quote "$WORKER_TMUX_PATH_EXPORT") >> \"\$CLAUDE_ENV_FILE\""
     fi
+    j_session_start=$(json_escape "$session_start_cmd")
+    session_start_entry="\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_session_start\"}]}],"
     hooks_json="\"hooks\":{${session_start_entry}\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
     if [ "$KIND" = secondmate ]; then
       # disableAgentView keeps a seat in its pane (docs/configuration.md owns why).
@@ -7354,7 +7360,7 @@ EOF
 // tool calls) and stays a wake NOTIFICATION touch for the watcher, never
 // current-state truth.
 import { execFile } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync, renameSync } from "node:fs";
 const notifyTurnEnd = $busy_notify_turnend;
 const excludeTools = "$EXCLUDE_TOOLS".split(",").filter(Boolean);
 const excludeFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$CONFIG/crew-exclude-tools");
@@ -7367,6 +7373,15 @@ const busyEvent = (state: string, event: string) =>
     ], () => resolve());
   });
 export default function (pi: any) {
+  pi.on("session_start", (_event: any, ctx: any) => {
+    const file = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL/$ID.launch-readback.json");
+    const receipt = { generation: "$BUSY_GEN", harness: "$HARNESS", cwd: ctx.cwd,
+      session: ctx.sessionManager.getSessionId(),
+      root: process.env.PI_CODING_AGENT_DIR || process.env.HOME + "/.pi/agent",
+      model: ctx.model ? ctx.model.provider + "/" + ctx.model.id : null };
+    writeFileSync(file + ".tmp", JSON.stringify(receipt), { mode: 0o600 });
+    renameSync(file + ".tmp", file);
+  });
   let checkedExclusions = false;
   pi.on("agent_start", async () => {
     await busyEvent("busy", "agent-start");
@@ -7422,6 +7437,7 @@ EOF
 // inner turn boundary and stays a wake NOTIFICATION touch for the watcher,
 // never current-state truth.
 import { execFile } from "node:child_process";
+import { writeFileSync, renameSync } from "node:fs";
 const notifyTurnEnd = $busy_notify_turnend;
 const busyEvent = (state: string, event: string) =>
   new Promise<void>((resolve) => {
@@ -7431,6 +7447,14 @@ const busyEvent = (state: string, event: string) =>
     ], () => resolve());
   });
 export default function (pi: any) {
+  pi.on("session_start", (_event: any, ctx: any) => {
+    const file = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL/$ID.launch-readback.json");
+    const receipt = { generation: "$BUSY_GEN", harness: "omp", cwd: ctx.cwd,
+      session: ctx.sessionManager.getSessionId(),
+      model: ctx.model ? ctx.model.provider + "/" + ctx.model.id : null };
+    writeFileSync(file + ".tmp", JSON.stringify(receipt), { mode: 0o600 });
+    renameSync(file + ".tmp", file);
+  });
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
   pi.on("agent_end", (event: any) => {
     if (event && event.willContinue === true) return;
@@ -8757,6 +8781,38 @@ SPAWN_META_LOCK_HELD=0
 if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   echo "error: the launch brief for $ID may already have been delivered to T3 thread $T: its outcome is unproven (a lost reply or a T3 error that can follow a commit). The task record is kept; inspect the thread in T3 Code, and if the brief is absent resend only the identical brief text, which reuses its request id within the hour" >&2
   exit 1
+fi
+
+# Metadata is committed and unlocked before lifecycle control: exit takes its
+# own locks and must retain the failed task and all work for recovery.
+VERIFY_HARNESS=$HARNESS
+[ "$RAW_LAUNCH" -eq 0 ] && [ "$BACKEND" != t3code ] || VERIFY_HARNESS=unsupported
+VERIFY_ROOT=
+[ -z "$WORKER_ACCOUNT" ] || VERIFY_ROOT=$WORKER_ACCOUNT_ROOT
+if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ] && [ -z "$VERIFY_ROOT" ]; then
+  VERIFY_ROOT="$HOME/.claude"
+fi
+VERIFY_RESULT=0
+python3 "$SCRIPT_DIR/fm-launch-verify.py" verify \
+  --receipt "$STATE_REAL/$ID.launch-readback.json" --generation "$BUSY_GEN" \
+  --harness "$VERIFY_HARNESS" --worktree "$WT" --session "$AGENT_SESSION_ID" \
+  --task "$ID" --account "$WORKER_ACCOUNT_DECLARED" --expect-root "$VERIFY_ROOT" \
+  --model "$MODEL" --effort "$EFFORT" --timeout "${FM_LAUNCH_VERIFY_TIMEOUT:-30}" || VERIFY_RESULT=$?
+if [ "$VERIFY_RESULT" -eq 1 ]; then
+  printf '%s\n' "$(status_stamp_line 'failed [source=firstmate]: LAUNCH MISMATCH; stopping the mismatched worker, work preserved')" >>"$STATE/$ID.status"
+  # A relaunch's parent owns its control lock. Exit 76 hands stopping back to
+  # that exact transaction rather than racing it with a nested control call.
+  [ "$SPAWN_CONTROL_PARENT" != 1 ] || exit 76
+  if [ "$SPAWN_CONTROL_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$SPAWN_CONTROL_LOCK"
+    SPAWN_CONTROL_LOCK_HELD=0
+  fi
+  if ! FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" exit; then
+    echo "error: mismatched worker $ID could not be proven stopped; inspect its recorded endpoint" >&2
+  fi
+  exit 1
+elif [ "$VERIFY_RESULT" -ne 0 ] && [ "$VERIFY_RESULT" -ne 2 ]; then
+  echo "LAUNCH UNVERIFIED $ID: readback tool failed (exit $VERIFY_RESULT)" >&2
 fi
 
 SPAWN_DELIVERY=
