@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fm-captain-board.sh - prove which captain-held tasks are open on the
-# captain's Notion board, so bin/fm-session-start.sh can leave them out.
+# captain's Notion board; bin/fm-hold-posted.py owns dual-post omission.
 #
 # Usage: fm-captain-board.sh <config-file> [pairs-file]
 #

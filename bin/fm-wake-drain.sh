@@ -16,6 +16,9 @@
 # locked drain rotates such leftovers away before doing anything else.
 # FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive whole-second wait for
 # presentation-path locks (default 10); queue mutation locks remain blocking.
+# --render-open-decisions folds and renders only decisions read-only, without
+# consuming wakes, taking presentation locks, or advancing any cursor.
+# bin/fm-hold-posted.py owns presentation omission for dual-posted holds.
 set -u
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
@@ -222,8 +225,13 @@ presented_max_row() { # <rows-file>
   fi
 }
 
+RENDER_OPEN_DECISIONS=0
 case "${1:-}" in
   '') ;;
+  --render-open-decisions)
+    [ "$#" -eq 1 ] || exit 2
+    RENDER_OPEN_DECISIONS=1
+    ;;
   --ack-through)
     ACK_THROUGH=${2:-}
     case "$ACK_THROUGH" in ''|*[!0-9]*) echo "wake drain: invalid acknowledgement sequence" >&2; exit 2 ;; esac
@@ -236,7 +244,7 @@ case "${1:-}" in
   *) echo "usage: fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION]" >&2; exit 2 ;;
 esac
 
-[ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
+[ "$RENDER_OPEN_DECISIONS" -eq 1 ] || [ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
 
 # Defense in depth for the supervision chain: this script runs at the top of
 # every wake-handling and recovery turn, so assert supervision health here too. A
@@ -474,12 +482,20 @@ print_open_decisions_section() {
   local snapshot=${1:-} open task key verb note line item_bytes=220 global_bytes=4000
   local output='' used=0 shown=0 omitted=0 bytes
 
-  if [ -n "$snapshot" ]; then
+  if [ "$RENDER_OPEN_DECISIONS" -eq 1 ]; then
+    open=$(scan_open_decisions "$STATE") || return 1
+  elif [ -n "$snapshot" ]; then
     open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
   else
     open=$(scan_open_decisions_incremental "$STATE") || return 1
   fi
   [ -n "$open" ] || return 0
+  # Never change the underlying fold: answers and board pickup retain all keys.
+  local filtered
+  if filtered=$(printf '%s\n' "$open" | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    python3 "$SCRIPT_DIR/fm-hold-posted.py" filter-open); then
+    open=$filtered
+  fi
 
   while IFS=$(printf '\t') read -r task key verb note; do
     [ -n "$task" ] || continue
@@ -828,6 +844,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [ "$RENDER_OPEN_DECISIONS" -eq 1 ]; then
+  print_open_decisions_section
+  exit $?
+fi
 
 if [ -n "$ACK_THROUGH" ]; then
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"

@@ -2690,9 +2690,9 @@ EOF
   }
   for mode in ordinary --reemit; do
     if [ "$mode" = ordinary ]; then out=$(run_board); else out=$(run_board --reemit); fi
-    assert_not_contains "$out" "On the board" "$mode: a held item proven open on the board was still printed"
-    assert_not_contains "$out" "Master open" "$mode: a held item proven open on the Master board was still printed"
-    assert_contains "$out" "2 captain-held item(s) left out" "$mode: the left-out count is missing"
+    assert_contains "$out" "On the board" "$mode: a board-only hold without a Slack receipt was hidden"
+    assert_contains "$out" "Master open" "$mode: a Master-board-only hold without a Slack receipt was hidden"
+    assert_not_contains "$out" "captain-held item(s) left out" "$mode: board-only evidence was treated as dual posting"
     for kept in "Card done" "Card trashed" "Other list" "No link" "Parked with card" "Held queued work" \
       "Master done" "Read fails"; do
       assert_contains "$out" "$kept" "$mode: an item not proven on the board was left out ($kept)"
@@ -2703,18 +2703,13 @@ EOF
   for kept in "On the board" "Card done" "No link"; do
     assert_contains "$out" "$kept" "an unreachable board still left out a held item ($kept)"
   done
-  assert_contains "$out" "none is left out of the held group" "an unreachable board was not disclosed"
-  assert_contains "$out" "cannot read Notion data source" "the board failure diagnostic is missing"
+  assert_not_contains "$out" "captain-held item(s) left out" "an unreachable board hid a hold without a receipt"
   out=$(FM_FAKE_NTN_DOWN_DS=$master run_board)
   for kept in "On the board" "Master open"; do
     assert_contains "$out" "$kept" "an unreadable Master board still left out a held item ($kept)"
   done
-  assert_contains "$out" "cannot read Notion data source $master" "the Master board failure diagnostic is missing"
-  # No bound of its own: ten 2s reads outlast the old 15s default and still finish.
-  out=$(FM_FAKE_NTN_SLEEP=2 run_board)
-  assert_not_contains "$out" "On the board" "a slow board check did not run to completion"
-  assert_contains "$out" "2 captain-held item(s) left out" "a slow board check lost its left-out count"
-  pass "captain's board: only items proven open on the board or Master board leave the held listing; a failed page read keeps its item, an unreadable board keeps all, a slow one still finishes"
+  assert_not_contains "$out" "captain-held item(s) left out" "an unreadable Master board hid a hold without a receipt"
+  pass "board-only holds stay visible in ordinary and reemitted startup; dual-post receipt behavior has its own portable regression"
 }
 
 test_summary_fits_the_hook_output_preview() {

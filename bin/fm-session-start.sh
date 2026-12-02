@@ -253,14 +253,11 @@
 #             orphan logs, and all safety, wake, supervision and memory output
 #             remain in full.
 #
-# CAPTAIN'S BOARD. With config/captain-board present (both modes, tasks-axi
-# backlogs only), a captain-held item whose title or hold reason cites a card
-# that bin/fm-captain-board.sh confirms open on the captain's board or the
-# Master board, read live now, is left out of the held group; one line counts
-# what was left out. That check is the digest's one synchronous network read:
-# opt-in, and run to completion with no bound of its own. A check that fails
-# or proves nothing leaves no held item out (the held cap still applies), and
-# in-flight rows are never left out. Without the file the output is unchanged.
+# CAPTAIN'S BOARD. bin/fm-hold-posted.py owns which dual-posted holds may leave
+# the held group and its summary count; in-flight work still prints normally.
+# --render-backlog prints only this read-only section and its summary, without
+# acquiring ownership, draining wakes, or writing a digest/cursor. Board reads
+# use the existing config/captain-board contract.
 #
 #   --source  The native session-open source, supplied only by
 #             fm-sessionstart-run.sh. A genuine `startup` that owns the active
@@ -285,9 +282,14 @@ COMPLETION_FILE="$STATE/.session-start-complete"
 AGENTS_BASELINE_FILE="$STATE/.session-start-agents-baseline"
 
 REEMIT=0
+RENDER_BACKLOG=0
 SESSION_SOURCE=
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --render-backlog)
+      RENDER_BACKLOG=1
+      shift
+      ;;
     --reemit)
       REEMIT=1
       shift
@@ -328,7 +330,7 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
-if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
+if [ "$RENDER_BACKLOG" -eq 0 ] && [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
   SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
   # A non-positive or non-numeric budget is not a budget (`timeout 0` disables
   # the deadline outright), so an unusable value falls back to the default
@@ -542,7 +544,9 @@ print_backlog_manual_compact() {
   local path=$1 reason=$2
   printf 'compact backlog listing (%s; done rows omitted; every in-flight and blocked title line kept; held bounded to %s; other queued bounded to %s; indented task bodies omitted)\n' \
     "$reason" "$HELD_LIMIT" "$QUEUED_LIMIT"
-  awk -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
+  check_captain_board "$path"
+  awk -v ids="$BOARD_PROVEN" -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
+    BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
     function state_for_heading(line, heading) {
       heading = line
       sub(/^##[[:space:]]+/, "", heading)
@@ -561,6 +565,8 @@ print_backlog_manual_compact() {
     state == "in_flight" && /^[-*][[:space:]]+/ { in_flight++; print $0; next }
     state == "done" && /^[-*][[:space:]]+/ { done_total++; next }
     state == "queued" && /^[-*][[:space:]]+/ {
+      id = $0; sub(/^[-*][[:space:]]+(\[.\][[:space:]]+)?/, "", id); sub(/[[:space:]].*/, "", id)
+      if (id in drop) next
       queued_total++
       # Blocked first: a row both blocked and held is never cut by the held cap.
       if ($0 ~ /blocked-by:/) { gated++; print $0; next }
@@ -655,37 +661,11 @@ print_deduped_held() {
   '
 }
 
-# "<id><TAB><url>" for each URL in a captain-held row's title or decoded hold
-# reason, read from a tasks-axi listing by its header's column names.
-captain_held_urls() {
-  fm_hold_reason_decode_stream | perl -CS -MJSON::PP -ne '
-    if (/^tasks\[\d+\]\{([^}]*)\}:/) { my @n = split /,/, $1; %c = map { $n[$_] => $_ } 0 .. $#n; next }
-    next unless %c && /^  (.*)$/;
-    my @f = map { /^"/ ? JSON::PP->new->allow_nonref->decode($_) : $_ } $1 =~ /("(?:[^"\\]|\\.)*"|[^,]+)/g;
-    next unless ($f[$c{hold_kind}] // "") eq "captain";
-    print "$f[$c{id}]\t$_\n" for (join " ", @f[$c{title}, $c{hold_reason}]) =~ m{https?://[^\s"<>()]+}g;
-  '
-}
-
-# Sets BOARD_PROVEN (newline-separated ids) and BOARD_NOTE for the held group.
+# fm-hold-posted.py owns dual-post receipts and their live board proof.
 check_captain_board() {
-  local path=$1 listing dir msg
-  BOARD_PROVEN='' BOARD_NOTE=''
-  [ -f "$CONFIG/captain-board" ] || return 0
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-captain-board.XXXXXX") || dir=
-  if [ -n "$dir" ] \
-    && listing=$(tasks-axi list --file "$path" --state held --fields hold_kind,hold_reason 2>"$dir/err") \
-    && printf '%s\n' "$listing" | captain_held_urls > "$dir/pairs" \
-    && BOARD_PROVEN=$("$SCRIPT_DIR/fm-captain-board.sh" "$CONFIG/captain-board" "$dir/pairs" 2>>"$dir/err"); then
-    # A proven result is counted by omit_board_proven, which sees what it drops.
-    [ -n "$BOARD_PROVEN" ] \
-      || BOARD_NOTE="(captain's board checked live now: no captain-held item cites an open card, so none is left out of the held group)"
-  else
-    BOARD_PROVEN=
-    msg=$(head -n 1 "$dir/err" 2>/dev/null)
-    BOARD_NOTE="(captain's board check failed: ${msg:-no diagnostic}; none is left out of the held group)"
-  fi
-  [ -z "$dir" ] || rm -rf "$dir"
+  BOARD_NOTE=''
+  BOARD_PROVEN=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    python3 "$SCRIPT_DIR/fm-hold-posted.py" proven) || BOARD_PROVEN=''
 }
 
 # Drop listing rows whose id (first field) is in BOARD_PROVEN, then count them.
@@ -695,7 +675,7 @@ omit_board_proven() {
     BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
     /^  / { id = $0; sub(/^  /, "", id); sub(/,.*/, "", id); if (id in drop) { left++; next } }
     { print }
-    END { printf "(%d captain-held item(s) left out: each cites a card open on the captain'"'"'s board, checked live now; bin/fm-tasks-axi.sh list --state held lists every held item)\n", left }
+    END { printf "(%d captain-held item(s) left out: Slack receipt matches the current hold and its card is open on the board; bin/fm-tasks-axi.sh list --state held lists every held item)\n", left }
   '
 }
 
@@ -714,7 +694,7 @@ print_backlog_tasks_axi_compact() {
     BACKLOG_SUMMARY=$(
       printf 'in flight: %s; held: %s (bin/fm-tasks-axi.sh list --state held); blocked queued: %s; ready queued: %s' \
         "$(printf '%s\n' "$in_flight" | strip_axi_help | axi_row_ids | cap_words 30)" \
-        "$(print_deduped_held "$in_flight" "$held" | axi_row_count)" \
+        "$(print_deduped_held "$in_flight" "$held" | omit_board_proven | axi_row_count)" \
         "$(printf '%s\n' "$blocked" | strip_axi_help | axi_row_count)" \
         "$(printf '%s\n' "$ready" | awk '/^help\[/ { exit } /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { n++; next } { r = 0 } END { print n + 0 }')"
     )
@@ -930,6 +910,14 @@ EOF
 AGENTS_START_HASH=
 if [ "$REEMIT" -eq 0 ] && [ "$SESSION_SOURCE" = startup ]; then
   AGENTS_START_HASH=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
+fi
+
+# Read-only rendering seam: no fleet ownership, queue drain, bootstrap, or
+# digest/cursor writes. Used to verify the actual renderer over an existing home.
+if [ "$RENDER_BACKLOG" -eq 1 ]; then
+  print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
+  printf 'BACKLOG SUMMARY: %s\n' "$BACKLOG_SUMMARY"
+  exit 0
 fi
 
 # --- 1. lock -----------------------------------------------------------
