@@ -2615,6 +2615,27 @@ This proves the native process/environment identity surface only, not recovery o
 The portable `tests/fm-orca-agent-check.test.sh` additionally separates the exact handle from another pane, a mismatched session and a dead process, and drives the owner resume API against a synthetic Orca listing to prove rebind without another start.
 The existing Orca adapter and account-rules suites cover restored-shell adoption, retained Codex hooks, account fallback and scoped trust through their executable interfaces.
 
+Restored-shell adoption was additionally verified on 2026-12-02 on macOS with zsh 5.9 (arm64-apple-darwin26.0) and system Bash 3.2.57(1)-release:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh tests/fm-backend-orca-live-safety.test.sh
+```
+
+The shell fixture executes the nonce in a real PTY login shell; Orca's listing and screen transport are synthetic.
+It accepts a restored prompt after a trust refusal and repeated rejected doorbells, while wrong tty/cwd, a second shell, foreground/background children, and missing or duplicated nonce responses refuse.
+Composer and non-prompt screens receive no probe; new-terminal screen-count, tmux and foreign-placement refusals remain covered by the safety suite.
+The adapter suite drives both spawn and owner resume without opening or closing a terminal, and owner resume confirms a real native test process on the exact recorded handle/session.
+Representative output:
+
+```text
+ok - real PTY login shell accepts idle history, refuses wrong tty/cwd, duplicate shells and background children
+ok - foreground child refuses kernel adoption
+ok - exact-handle nonce accepts historical prompt, refuses missing/duplicate nonce and wrong tty; no input to composer/program
+ok - spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal
+```
+
+These checks do not claim recovery of a production conversation.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.

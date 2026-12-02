@@ -862,7 +862,7 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
 }
 
 test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal() {
-  local id=orcaspawnz1-claude proj wt state data config out staged
+  local id=orcaspawnz1-claude proj wt state data config out staged session rc agent_pid
   proj="$TMP_ROOT/spawn-project-claude"; wt="$TMP_ROOT/spawn-wt-claude"
   state="$TMP_ROOT/spawn-state-claude"; data="$TMP_ROOT/spawn-data-claude"
   config="$TMP_ROOT/spawn-config-claude"
@@ -872,20 +872,44 @@ test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal() {
 printf '%s\n' "$*" >> "$FM_ORCA_LOG"
 case "$1 $2" in
   'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
-  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["➜  restored git:(task)"]}}}\n' ;;
+  'terminal read') python3 -c '
+import json, os
+from pathlib import Path
+p = Path(os.environ["FM_TEST_SHELL_CAPTURE"])
+rows = ["Folder trust refused"] + ["zsh: command not found: FIRSTMATE_INBOX"] * 3
+if p.exists(): rows += p.read_text().splitlines()
+rows += ["➜  restored git:(task)"]
+print(json.dumps({"ok": True, "result": {"terminal": {"status": "running", "source": "screen", "tail": rows}}}))
+' ;;
   'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$RESTORE_WORKSPACE" ;;
   'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_WORKSPACE" ;;
-  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
-  'terminal send') printf '{"ok":true}\n' ;;
+  'agent list')
+    if [ -n "${RESTORE_AGENT:-}" ] && [ -f "$RESTORE_AGENT.pid" ]; then
+      printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab-1:leaf-1","state":"idle"}]}}\n'
+    else
+      printf '{"ok":true,"result":{"agents":[]}}\n'
+    fi ;;
+  'terminal send')
+    case "${6:-}" in
+      "printf 'FMPROBE:"*) python3 "$RESTORE_TEST_ROOT/tests/orca-shell-fixture.py" --send-probe "$6" || exit 1 ;;
+      ". '"*)
+        if [ -n "${RESTORE_AGENT:-}" ]; then
+          ORCA_TERMINAL_HANDLE=term-spawn "$RESTORE_AGENT" --resume "$RESTORE_SESSION" >/dev/null 2>&1 &
+          printf '%s\n' "$!" > "$RESTORE_AGENT.pid"
+        fi ;;
+    esac
+    printf '{"ok":true}\n' ;;
   *) exit 1 ;;
 esac
 SH
   chmod +x "$FB/orca"
   printf 'Continue the recorded session.\n' > "$CASE_DIR/resume.md"
   out=$(HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
-    RESTORE_WORKSPACE="$wt" FM_ORCA_LOG="$LOG" FM_CONTROL_ORCA_RESTORE=term-spawn \
+    RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
+    FM_ORCA_LOG="$LOG" FM_CONTROL_ORCA_RESTORE=term-spawn \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    python3 "$ROOT/tests/orca-shell-fixture.py" term-spawn \
     "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --resume-session "$CASE_DIR/resume.md" 2>&1)
   expect_code 0 $? "resume should reuse the proven restored shell: $out"
   assert_grep 'terminal=term-spawn' "$state/$id.meta" 'adopted terminal must remain recorded'
@@ -894,7 +918,30 @@ SH
   [ -f "$staged" ] || fail "no staged resume was sent: $(cat "$LOG")"
   assert_grep --resume "$staged" 'the original Claude session must be resumed'
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
-  pass 'resume adopts the restored shell, keeps its handle and starts the exact session without another terminal'
+  session=$(awk -F= '$1=="agent_session_id" {print $2}' "$state/$id.meta")
+  [ -n "$session" ] || fail 'spawn must have fixed the native session'
+  cat > "$CASE_DIR/agent.c" <<'C'
+#include <unistd.h>
+int main(void) { sleep(120); return 0; }
+C
+  cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile owner-resume process fixture'
+  out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+    RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
+    RESTORE_AGENT="$CASE_DIR/claude" RESTORE_SESSION="$session" FM_ORCA_LOG="$LOG" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=3 \
+    python3 "$ROOT/tests/orca-shell-fixture.py" term-spawn \
+    "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
+  if [ -f "$CASE_DIR/claude.pid" ]; then
+    agent_pid=$(< "$CASE_DIR/claude.pid")
+    kill "$agent_pid" 2>/dev/null || true
+  fi
+  expect_code 0 "$rc" "owner resume must adopt historical shell and prove exact session: $out"
+  assert_contains "$out" "resumed $id" 'owner must confirm the resumed session'
+  if grep -Eq 'terminal (create|close)' "$LOG"; then fail 'owner resume must preserve the restored terminal'; fi
+  staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
+  rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
+  pass 'spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal'
 }
 
 # Real Orca worktree create opens a first untitled terminal and omits its

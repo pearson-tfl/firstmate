@@ -288,20 +288,60 @@ try {
 ' "$1" "$2"
 }
 
-# Local kernel postcondition, independent of Orca hook history and cwd.
-# This intentionally supports only the two verified native restore surfaces.
-fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id]
+# Agent proof uses exact kernel environment/session. Restored shell proof uses
+# a PID/tty nonce returned through the exact handle, then kernel foreground,
+# login argv, cwd and child/session facts (macOS system shells hide their env).
+fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id], or shell <pid> <tty> <path>
   python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" "$@"
 }
 
-# Both launch owners recheck immediately before adopting a restored shell.
+# A restored pane can have arbitrary history. Require an idle prompt at its
+# tail before a probe; do not relax the separate freshly-created-pane guard.
+fm_backend_orca_restore_prompt() {  # <screen>
+  local row last='' prompt_re='([$%#>] *$|^[[:space:]]*➜[[:space:]])'
+  while IFS= read -r row; do
+    case "$row" in *[![:space:]]*) last=$row ;; esac
+  done <<< "$1"
+  [ "$(fm_backend_orca_fresh_shell_verdict "$last")" = shell ] && [[ $last =~ $prompt_re ]]
+}
+
+# Both launch owners prove adoption separately. Only after unique placement,
+# no live agent and a prompt tail, send a read-only nonce through that handle.
+# Its returned PID/tty bind the kernel check without relying on hidden shell
+# environments, old log PIDs, cwd alone, or the number of historical rows.
 fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
-  local target verdict
+  local target verdict screen nonce probe out proof pid tty i
   target=$(fm_backend_orca_restore_target "$2" "$3") || return 1
   [ "$target" = "$1" ] || return 1
   verdict=$(fm_backend_orca_exact_agent_state "$1" "$4") || true
   [ "$verdict" = empty ] || return 1
-  fm_backend_orca_fresh_shell "$1" "$2"
+  [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
+  screen=$(fm_backend_orca_screen_read "$1" --logical) || return 1
+  fm_backend_orca_restore_prompt "$screen" || return 1
+  nonce=$(python3 -c 'import secrets; print(secrets.token_hex(12))') || return 1
+  probe="printf 'FMPROBE:$nonce:%s:%s\\n' \"\$\$\" \"\$(tty)\""
+  out=$(fm_backend_orca_cli terminal send --terminal "$1" --text "$probe" --enter --json) || return 1
+  printf '%s' "$out" | fm_backend_orca_json_ok || return 1
+  for ((i = 0; i < 25; i++)); do
+    [ "$i" -eq 0 ] || sleep 0.2
+    screen=$(fm_backend_orca_screen_read "$1" --logical) || continue
+    fm_backend_orca_restore_prompt "$screen" || continue
+    proof=$(printf '%s' "$screen" | node -e '
+const s = require("fs").readFileSync(0, "utf8");
+const re = new RegExp("^FMPROBE:" + process.argv[1] + ":([1-9][0-9]*):(/dev/[A-Za-z0-9_/-]+)$");
+const matches = s.split("\n").map(row => re.exec(row)).filter(Boolean);
+if (matches.length !== 1) process.exit(1);
+process.stdout.write(matches[0][1] + "\t" + matches[0][2]);
+' "$nonce") || continue
+    pid=${proof%%$'\t'*} tty=${proof#*$'\t'}
+    target=$(fm_backend_orca_restore_target "$2" "$3") || return 1
+    [ "$target" = "$1" ] || return 1
+    [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
+    verdict=$(fm_backend_orca_exact_agent_state "$1" shell "$pid" "$tty" "$3") || return 1
+    [ "$verdict" = shell ]
+    return
+  done
+  return 1
 }
 
 fm_backend_orca_terminal_create() {  # <worktree-id> <title>

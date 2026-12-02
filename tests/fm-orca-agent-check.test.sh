@@ -3,6 +3,82 @@
 # synthetic Orca listing; no live endpoint is sent input or modified.
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+check() { python3 "$ROOT/bin/fm-orca-agent-check.py" "$@"; }
+if [ "${1:-}" = --shell-proof ]; then
+  out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 0 "$rc" "real idle login shell: $out"
+  [ "$out" = shell ] || fail 'expected kernel shell verdict'
+  out=$(check term-shell shell "$FM_TEST_SHELL_PID" /dev/not-this-tty "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 2 "$rc" 'probe tty must match the kernel tty'
+  out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" /); rc=$?
+  expect_code 2 "$rc" 'probe shell must inhabit the recorded workspace'
+  # Expand the inner PTY fixture's PID/tty/cwd, not the outer shell's.
+  # shellcheck disable=SC2016
+  FM_TEST_SHELL_CWD="$FM_TEST_SHELL_CWD" python3 "$ROOT/tests/orca-shell-fixture.py" term-other \
+    bash -c 'python3 "$1/bin/fm-orca-agent-check.py" term-other shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"' _ "$ROOT" > /dev/null
+  expect_code 2 $? 'a second shell in the workspace must refuse'
+  python3 "$ROOT/tests/orca-shell-fixture.py" --send-command 'sleep 120 &' || fail 'start background child'
+  out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 2 "$rc" 'background child must refuse despite shell retaining foreground'
+  pass 'real PTY login shell accepts idle history, refuses wrong tty/cwd, duplicate shells and background children'
+  exit 0
+fi
+if [ "${1:-}" = --foreground-proof ]; then
+  python3 "$ROOT/tests/orca-shell-fixture.py" --send-foreground 'sleep 120' || fail 'start foreground child'
+  out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 2 "$rc" 'a foreground program must not count as an idle shell'
+  pass 'foreground child refuses kernel adoption'
+  exit 0
+fi
+if [ "${1:-}" = --restore-proof ]; then
+  mkdir -p "$FM_TEST_SHELL_CWD/fakebin"
+  export RESTORE_TEST_DIR="$FM_TEST_SHELL_CWD" RESTORE_TEST_ROOT="$ROOT"
+  cat > "$FM_TEST_SHELL_CWD/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$RESTORE_TEST_DIR/calls"
+case "$1 $2" in
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-shell","worktreeId":"wt-shell","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_TEST_DIR" ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt-shell","tabId":"tab","leafId":"leaf"}}}\n' ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  'terminal send')
+    [ "$RESTORE_TEST_MODE" = missing ] || python3 "$RESTORE_TEST_ROOT/tests/orca-shell-fixture.py" --send-probe "$6" || exit 1
+    printf '{"ok":true}\n' ;;
+  'terminal read') python3 -c '
+import json, os
+from pathlib import Path
+p = Path(os.environ["FM_TEST_SHELL_CAPTURE"])
+mode = os.environ["RESTORE_TEST_MODE"]
+rows = ["Old trust refusal"] + ["zsh: command not found: FIRSTMATE_INBOX"] * 4
+if p.exists():
+    proof = p.read_text().strip()
+    if mode == "wrong-tty": proof = proof.rsplit(":", 1)[0] + ":/dev/wrong-tty"
+    if mode == "duplicate-nonce": rows += [proof]
+    rows += [proof]
+rows += [{"composer": "❯ waiting", "program": "sleep 120"}.get(mode, "➜  restored git:(task)")]
+print(json.dumps({"ok":True,"result":{"terminal":{"source":"screen","tail":rows}}}))
+' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FM_TEST_SHELL_CWD/fakebin/orca-ide"
+  export PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH"
+  for mode in history wrong-tty missing duplicate-nonce composer program; do
+    export RESTORE_TEST_MODE=$mode
+    rm -f "$FM_TEST_SHELL_CAPTURE" "$FM_TEST_SHELL_CWD/calls"
+    out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_shell term-shell wt-shell "$2" claude' _ "$ROOT" "$FM_TEST_SHELL_CWD" 2>&1); rc=$?
+    if [ "$mode" = history ]; then
+      expect_code 0 "$rc" "restored historical screen must adopt: $out"
+    else
+      expect_code 1 "$rc" "$mode must refuse: $out"
+    fi
+    case "$mode" in
+      composer|program) if grep -q 'terminal send' "$FM_TEST_SHELL_CWD/calls"; then fail "$mode must not receive even a probe"; fi ;;
+    esac
+    if grep -Eq 'terminal (create|close)' "$FM_TEST_SHELL_CWD/calls"; then fail 'proof must not replace terminals'; fi
+  done
+  pass 'exact-handle nonce accepts historical prompt, refuses missing/duplicate nonce and wrong tty; no input to composer/program'
+  exit 0
+fi
 T=$(fm_test_tmproot fm-orca-agent-check)
 mkdir -p "$T"
 pid=
@@ -16,7 +92,6 @@ session=11111111-1111-4111-8111-111111111111
 ORCA_TERMINAL_HANDLE=term-exact "$T/claude" --resume "$session" &
 pid=$!
 sleep 0.1
-check() { python3 "$ROOT/bin/fm-orca-agent-check.py" "$@"; }
 out=$(check term-exact claude "$session"); rc=$?
 expect_code 0 "$rc" "exact handle/session must be live: $out"
 [ "$out" = alive ] || fail "live process: $out"
@@ -62,3 +137,7 @@ pid=
 out=$(check term-exact claude "$session"); rc=$?
 expect_code 1 "$rc" "a dead process must not count: $out"
 pass 'kernel liveness requires a live process on the exact handle/session; owner resume rebinds without starting a copy'
+python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real PTY shell proof'
+FM_TEST_SHELL=/bin/bash python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real bash login shell proof'
+python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --foreground-proof || fail 'foreground refusal proof'
+python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --restore-proof || fail 'exact-handle nonce proof'

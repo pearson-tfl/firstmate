@@ -129,7 +129,9 @@
 #              process on that exact handle/session is already resumed: rebind
 #              the record without starting another copy. A proven bare shell
 #              is resumed in place through the usual scoped trust preflight.
-#              An ambiguous pane inventory or identity refuses without typing.
+#              Ambiguous placement refuses without typing. A prompt-only
+#              identity probe may run before shell proof; it never resumes an
+#              agent unless the returned PID/tty pass the kernel check.
 #              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
 #              Every Claude Code, Pi, and pi-signed spawn fixes that session id
@@ -1455,7 +1457,7 @@ reconcile_orca_restore() {
     alive) ;;
     empty)
       fm_backend_orca_restore_shell "$candidate" "$worktree" "$WT" "$HARNESS" \
-        || die "restored pane for $ID is not a proven plain shell; no input was sent"
+        || die "restored pane for $ID is not a proven plain shell; no agent was resumed"
       ORCA_RESTORE_SHELL=$candidate
       ;;
     *) die "restored pane for $ID has an unverified or different live session; refusing to start another copy" ;;

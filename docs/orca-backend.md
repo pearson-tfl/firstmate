@@ -182,8 +182,9 @@ A terminal already exited reads as `endpoint-gone`, and the worktree with every 
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
 It accepts exactly one connected, non-orphaned local terminal in the recorded workspace; incomplete, ambiguous or foreign listings refuse without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
-A proven bare shell is reused in place through the normal launch and scoped workspace-trust preflight; no new terminal is opened (fake Orca).
-The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments and verdicts are owned by its header.
+A restored idle login shell can retain history; it is reused through the normal launch and scoped workspace-trust preflight without opening another terminal (real PTY shell, synthetic Orca).
+The exact-handle identity probe and kernel checks are owned by `fm_backend_orca_restore_shell` in `bin/backends/orca.sh`; a probe may run, but failed proof never resumes an agent.
+The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments, verdicts and `lsof` cwd dependency are owned by its header.
 When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
 `exit` still refuses a stale handle unless absence is proven (code).
 A refused relaunch closes the fresh terminal it opened and never the worktree (code).
