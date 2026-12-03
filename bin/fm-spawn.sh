@@ -11,9 +11,11 @@
 #   meta, which a relaunch keeps, and leaves the start-proof record in the
 #   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates); every
 #   relaunch of such a task restarts its proof window and leaves a fresh record.
-#   --mac-reason <words> and --needs-tool <lane-tool> (repeatable) feed worker-host
+#   --mac-reason '<category>: <why>' and --needs-tool <lane-tool> (repeatable) feed worker-host
 #   placement of a fresh ship or scout spawn on a Mac home, which records
 #   mac_reason= in the task's meta (docs/configuration.md "Dell-first placement").
+#   needs_tools= holds the space-separated declared tool names; a relaunch
+#   rechecks placement with those requirements and the recorded Mac reason.
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (AGENTS.md section 7); data/projects.md holds the captain's
@@ -1384,7 +1386,7 @@ if [ -n "$REQUIRED_SKILLS" ]; then
 fi
 if [ "$MAC_REASON_SET" -eq 1 ] || [ "${#NEEDS_TOOL_ARGS[@]}" -gt 0 ]; then
   [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] || {
-    echo "error: --mac-reason and --needs-tool apply only to a fresh ship or scout spawn; a relaunch keeps the task's recorded placement" >&2
+    echo "error: --mac-reason and --needs-tool apply only to a fresh ship or scout spawn; a relaunch revalidates the task's recorded Mac reason" >&2
     exit 1
   }
 fi
@@ -4570,17 +4572,25 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
-# Hetzner, Dell, then Mac placement (bin/fm-dell-first.py owns the decision), before anything
-# is made; a relaunch replaces a worker where its worktree and endpoint already are.
+# Worker-host placement (bin/fm-dell-first.py owns the decision) also covers
+# replacements, including harness switches. Revalidate their recorded reason
+# before launch wiring or task-record mutation; never move existing work here.
 # A missing brief is refused below without a worker-host read.
 SPAWN_MAC_REASON=
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] && [ "$(uname -s)" = Darwin ]; then
+if [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] && [ "$(uname -s)" = Darwin ]; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    MAC_REASON=$(fm_meta_get "$RELAUNCH_META" mac_reason)
+    read -r -a NEEDS_TOOL_ARGS <<< "$(fm_meta_get "$RELAUNCH_META" needs_tools)"
+  fi
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
     --log "$STATE/mac-placement.log")
+  [ "$RELAUNCH" -eq 0 ] || placement_args+=(--recorded-reason)
   for needs_tool in ${NEEDS_TOOL_ARGS[@]+"${NEEDS_TOOL_ARGS[@]}"}; do
     placement_args+=(--needs-tool "$needs_tool")
   done
-  SPAWN_MAC_REASON=$(python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}") || exit 1
+  placement_reason=$(python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}") || exit 1
+  # preserve_relaunch_meta keeps the original reason exactly once.
+  [ "$RELAUNCH" -eq 1 ] || SPAWN_MAC_REASON=$placement_reason
 fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   git -C "$PROJ_ABS" rev-parse --git-dir >/dev/null 2>&1 &&
@@ -7780,6 +7790,10 @@ preserve_relaunch_meta() {
   [ -z "$RELAUNCH_REQUIRED_SKILLS" ] || echo "required_skills_window=$(fm_required_skills_window_mark "$STATE/$ID.status")"
   # Why a Mac home started this worker on the Mac (bin/fm-dell-first.py); kept on relaunch.
   [ -z "$SPAWN_MAC_REASON" ] || echo "mac_reason=$SPAWN_MAC_REASON"
+  # Keep the original declared tool requirements for replacement placement.
+  if [ "$RELAUNCH" -eq 0 ] && [ "${#NEEDS_TOOL_ARGS[@]}" -gt 0 ]; then
+    printf 'needs_tools=%s\n' "$(printf '%s' "${NEEDS_TOOL_ARGS[*]}" | tr '[:space:]' ' ')"
+  fi
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
