@@ -160,6 +160,39 @@ hosts_probed() {
     fail "hosts probed: '$(tr '\n' ' ' < "$PROBE_LOG.hosts" 2>/dev/null)', wanted '$1'"
 }
 
+make_case non-resource-reason
+OUT=$(ship --mac-reason 'no Hetzner partner home')
+STATUS=$?
+refused 'identify a Mac-only resource'
+logged 'refused:'
+[ ! -e "$PROBE_LOG" ] || fail 'an invalid reason must refuse before remote probes'
+pass 'missing partner text cannot authorize a Mac worker'
+
+for reason in \
+  'vcse charter rule 4: workers launch on the Mac' \
+  'Hetzner refuses AHR changes (C8)' \
+  'no Dell partner' \
+  'no remote partner for this live Mac home' \
+  'AHR C8 requires local Mac config changes' \
+  'kbhetzner has no kb-collector clone' \
+  'launch-day critical path: the handoff moves it to another queue' \
+  'follow-up of the Mac-run task; remote partner did not pick up the handoff' \
+  'Neon via agy runs only on the Mac' \
+  'Mac-only work'; do
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  refused 'identify a Mac-only resource'
+done
+pass 'charters, C8, clone gaps, urgency and worker CLI preference are not Mac resources'
+
+make_case implicit-no-partner
+rm "$HOME_DIR/data/secondmates.md"
+OUT=$(ship)
+STATUS=$?
+refused 'no remote partner registered'
+[ ! -e "$PROBE_LOG" ] || fail 'no partner should need no host probes'
+pass 'a missing partner does not silently authorize a Mac worker'
+
 make_case fallback-order
 two_hosts
 # Simulate an older AHR module exposing the host probes but no host list.
@@ -261,9 +294,9 @@ printf '%s\n' "$LOW" > "$READING"
 printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
 OUT=$(ship)
 STATUS=$?
-launched_with 'hetzner-ax102 has no room: memory: low memory; Dell has no room: memory: low memory'
+refused 'hetzner-ax102 has no room: memory: low memory; Dell has no room: memory: low memory'
 hosts_probed 'hetzner-ax102 dell '
-pass 'the Mac starts only when every listed host has no room, naming each'
+pass 'full worker hosts defer ordinary work rather than silently starting on the Mac'
 
 make_case hetz-unreadable
 two_hosts
@@ -313,11 +346,12 @@ for kind in ship scout; do
     OUT=$(ship)
   fi
   STATUS=$?
-  launched_with 'no remote partner registered'
+  refused 'no remote partner registered'
+  assert_contains "$OUT" "$HOME_DIR" 'missing partner identifies the exact home'
   [ ! -e "$PROBE_LOG" ] || fail 'no partner should need no host probes'
-  logged 'mac: no remote partner registered$'
+  logged 'refused: no remote partner registered'
 done
-pass 'Mac ship and scout start locally when no remote partner is registered'
+pass 'Mac ship and scout without partners both refuse before launch'
 
 make_case malformed-registry
 printf '%s\n' '- broken - Partner. (host: hetzner-ax102; root: /r; home: /h; scope: all; projects: p)' \
@@ -341,9 +375,9 @@ make_case empty-registry
 printf '# No secondmates\n' > "$HOME_DIR/data/secondmates.md"
 OUT=$(ship)
 STATUS=$?
-launched_with 'no remote partner registered'
+refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'empty registry needs no host probes'
-pass 'a valid empty registry allows local placement'
+pass 'a valid empty registry does not authorize a Mac fallback'
 
 make_case room-child
 PARENT="$CASE_DIR/parent"
@@ -369,34 +403,53 @@ launched_with 'Mac-only files: ~/Documents/x'
 logged 'mac: Mac-only files: ~/Documents/x$'
 pass 'a written reason starts on the Mac, lands in meta as one line, and is logged'
 
+resource_case=0
+for reason in \
+  'the proof drives the Mac launchd job com.example.demo' \
+  'Orca browser screenshots from the signed-in GUI' \
+  'GUI proof needs /Applications/Obsidian.app on this Mac' \
+  'Mac-only config: ~/Library/Application Support/example' \
+  'reads the live Mac home files ~/Documents/private-input.json' \
+  'needs the Outlook mailbox login on this Mac' \
+  'samples this Mac own processes, CPU and swap' \
+  'C8 refuses AHR commits; the proof drives this Mac launchd job'; do
+  resource_case=$((resource_case + 1))
+  make_case "resource-$resource_case"
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  launched_with "$reason"
+  [ ! -e "$PROBE_LOG" ] || fail 'a Mac-only resource needs no remote probe'
+done
+pass 'genuine Mac resources remain usable and the exact stated reason is recorded'
+
 make_case low
 printf '%s\n' "$LOW" > "$READING"
 OUT=$(ship)
 STATUS=$?
-launched_with 'Dell has no room: memory: low memory'
-pass 'a Dell without room writes its own reason'
+refused 'Dell has no room: memory: low memory'
+pass 'a Dell without room is a blocker, not a Mac resource'
 
 make_case unreadable
 OUT=$(FM_TEST_SSH_FAILURE=1 ship)
 STATUS=$?
-launched_with 'Dell not readable: the Dell did not answer'
+refused 'Dell not readable: the Dell did not answer'
 assert_contains "$OUT" 'warning' 'an unreadable Dell warns'
-logged 'mac: Dell not readable: the Dell did not answer$'
-pass 'an unreadable Dell warns and starts on the Mac with mac_reason'
+logged 'refused: Dell not readable: the Dell did not answer'
+pass 'an unreadable Dell warns and refuses ordinary Mac work'
 
 make_case no-placement
 rm "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py"
 OUT=$(ship)
 STATUS=$?
-expect_code 0 "$STATUS" "missing placement.py still starts: $OUT"
-grep -q '^mac_reason=worker placement not readable: ' "$HOME_DIR/state/$ID.meta" || fail 'missing placement.py records no reason'
-pass 'a missing AHR placement probe warns and starts on the Mac'
+refused 'no AHR placement probe'
+logged 'refused: no AHR placement probe'
+pass 'a missing AHR placement probe refuses instead of authorizing the Mac'
 
 make_case tool-gap
 OUT=$(ship --needs-tool plaud)
 STATUS=$?
-launched_with 'tool missing on Dell: plaud'
-pass 'a tool the Dell lacks is written as the reason'
+refused 'tool missing on Dell: plaud'
+pass 'a remote tool gap alone does not authorize a Mac worker'
 
 make_case tool-present
 OUT=$(ship --needs-tool jq)
@@ -422,14 +475,14 @@ make_case no-partners-known-tool
 rm "$HOME_DIR/data/secondmates.md"
 OUT=$(ship --needs-tool jq)
 STATUS=$?
-launched_with 'no remote partner registered'
+refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'known tool with no partners needs no remote probes'
-pass 'a known tool still permits the no-partner Mac fallback'
+pass 'a known tool does not authorize the no-partner Mac fallback'
 
 make_case relaunch
-OUT=$(ship --mac-reason 'Outlook/mail access')
+OUT=$(ship --mac-reason 'Outlook mailbox session on this Mac')
 STATUS=$?
-launched_with 'Outlook/mail access'
+launched_with 'Outlook mailbox session on this Mac'
 : > "$LAUNCH_LOG"
 # The relaunch preflight needs a positively agent-free endpoint.
 mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
@@ -443,7 +496,7 @@ OUT=$(spawn "$ID" --relaunch)
 STATUS=$?
 expect_code 0 "$STATUS" "relaunch is never placed: $OUT"
 [ ! -e "$PROBE_LOG" ] || fail 'relaunch read the Dell'
-grep -qxF 'mac_reason=Outlook/mail access' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
+grep -qxF 'mac_reason=Outlook mailbox session on this Mac' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
 OUT=$(spawn "$ID" --relaunch --mac-reason x)
 STATUS=$?
 [ "$STATUS" -ne 0 ] || fail "relaunch must refuse a new placement flag: $OUT"
@@ -463,7 +516,7 @@ done
 pass 'Dell-hosted ship and scout need no placement and write no mac_reason'
 
 make_case batch
-OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='tool missing on Dell: plaud')
+OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='Mac launchd job com.example.demo needs live proof')
 STATUS=$?
-launched_with 'tool missing on Dell: plaud'
+launched_with 'Mac launchd job com.example.demo needs live proof'
 pass 'batch shares the Mac reason'

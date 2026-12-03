@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Placement for a fresh ship or scout spawn on a Mac home: registered
-worker hosts in preference order (Hetzner, Dell by default), then the Mac.
+worker hosts in preference order (Hetzner, Dell by default).
+The Mac requires an explicit reason identifying a Mac-only resource.
 
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
-owns when this runs. Prints the one-line mac_reason and exits 0 to start on
-the Mac; exits 1 with the refusal on stderr. Either outcome appends one
+owns when this runs. Prints the validated one-line mac_reason and exits 0
+to start on the Mac; exits 1 with the refusal on stderr. Either outcome appends one
 "<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
 line to --log.
 """
@@ -210,21 +211,75 @@ def refuse(placement, host, route):
     how = f"hand it to the {name(placement, host)} partner with {route}"
     raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
                      "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
-                     "(or --needs-tool <tool> for a lane tool the worker hosts lack)")
+                     "identifying a Mac-only resource. Use --needs-tool <tool> to "
+                     "filter remote hosts by a required lane tool, not to authorize the Mac")
+
+
+def mac_resource(reason):
+    """Recognize a stated local dependency, not a scheduling justification.
+
+    This checks the declaration, not its truth: the caller still owns proving
+    that the named resource is needed. A worker vendor, charter, missing clone
+    or partner, deadline and remote capacity are not resources on their own.
+    """
+    # These resources are specific to macOS even without the word "Mac".
+    if re.search(r"\b(?:launchd|launchctl|keychain)\b", reason, re.I):
+        return True
+    if re.search(r"\bOrca(?:['’]s)?\s+(?:desktop|browser|window|tabs?|panes?|sidebar)\b", reason, re.I):
+        return True
+    if re.search(r"/(?:System/)?Applications/[^;\n]+\.app\b", reason):
+        return True
+    if not re.search(r"\b(?:Mac|macOS|Darwin)\b", reason, re.I):
+        return False
+    # A local private/live input or machine operation, not a clone of source.
+    local = re.search(r"\b(?:only|local|live|saved|own|John['’]s)\b|Mac[- ]only|Mac['’]s|~/|/Users/", reason, re.I)
+    resource = re.search(
+        r"\b(?:files?|folders?|disk|directories|transcripts?|mailboxes?|"
+        r"process(?:es)?|CPU|swap|Documents|Desktop|Downloads|"
+        r"credentials?|keychain|launchd|launchctl)\b|"
+        r"\b(?:home|config|data|logs?|state)\b.{0,80}\b(?:only|live|local)\b|"
+        r"\b(?:only|live|local)\b.{0,80}\b(?:home|config|data|logs?|state)\b",
+        reason, re.I)
+    dependency = re.search(
+        r"\b(?:reads?|inspects?|edits?|writes?|installs?|samples?|measures?|"
+        r"inventories|reproduces?|drives?|captures?|frees?|moves?|retires?)\b|"
+        r"Mac[- ]only\s+(?:private\s+)?(?:files?|config|data|logs?|state)\b|"
+        r"\bprivate\s+files?\b",
+        reason, re.I)
+    if local and resource and dependency:
+        return True
+    if re.search(r"\b(?:Orca|Codex|ChatGPT|Teams|Notion|Outlook|WhatsApp)\b.{0,40}"
+                 r"\b(?:app|desktop|GUI|browser)\b", reason, re.I):
+        return True
+    # A named signed-in app/MCP session is different from a worker CLI choice.
+    return bool(re.search(
+        r"\b(?:Outlook|Gmail|WhatsApp|Teams|Notion|ntn|mcpc|MCP|1Password|"
+        r"cswap|Wrangler|rclone)\b", reason, re.I) and re.search(
+        r"\b(?:login|signed[- ]in|session|auth|credentials?|mail|mailboxes?|server|store)\b",
+        reason, re.I))
 
 
 def place(args):
-    """The Mac reason, else ValueError naming the first registered host with
-    room in preference order. Each skipped host adds its reason; an unreadable
-    one also warns."""
+    """Validate an explicit Mac resource or refuse toward a remote route.
+    Skipped or unreadable hosts explain a refusal, never authorize the Mac.
+    """
     reason = one_line(args.mac_reason)
     if reason:
+        if not mac_resource(reason):
+            raise ValueError("--mac-reason must identify a Mac-only resource "
+                             "(local private files, a live Mac process/launchd job, "
+                             "GUI, or a named Mac login/MCP session); a missing partner "
+                             "or clone, charter, C8, worker CLI preference, urgency or "
+                             "remote capacity is not enough. Route ordinary work to "
+                             "hetzner-ax102, then Dell; report provisioning blockers")
         return reason
     routes = host_routes(args.home, args.task)
     hosts = ordered_hosts(args.home, routes)
     if not routes:
         validate_tools(args.needs_tool)
-        return "no remote partner registered"
+        raise ValueError(f"no remote partner registered for home {args.home}; "
+                         "report the missing Hetzner/Dell partner instead of launching "
+                         "ordinary work on the Mac; --mac-reason must name a Mac-only resource")
     placement, cfg = load_placement()
     validate_tools(args.needs_tool)
     reasons = []
@@ -244,7 +299,9 @@ def place(args):
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
         refuse(placement, host, routes[host])
-    return "; ".join(reasons)
+    raise ValueError("; ".join(reasons) + "; no remote worker host is usable; "
+                     "defer ordinary work or report the blocker, not a Mac fallback. "
+                     "Mac-only work requires --mac-reason naming its resource")
 
 
 def log(path, task, outcome):
@@ -268,10 +325,7 @@ def main():
     args = parser.parse_args()
     try:
         reason = place(args)
-    except Unreadable as exc:
-        reason = "worker placement not readable: " + one_line(exc)
-        print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
-    except ValueError as exc:
+    except (Unreadable, ValueError) as exc:
         print(f"error: spawn refused: {exc}", file=sys.stderr)
         log(args.log, args.task, f"refused: {exc}")
         return 1

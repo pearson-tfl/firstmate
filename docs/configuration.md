@@ -1857,7 +1857,7 @@ Independently of this file, ship and scout workers on a pane backend also start 
 
 A fresh ship or scout spawn on a Mac (`uname -s` reports `Darwin`) home first asks [`bin/fm-dell-first.py`](../bin/fm-dell-first.py) where the worker belongs, reusing Agent-Harness-Reconfig's `ops/claude-lane/placement.py` capacity check and `ops/lane-tools` list from `$HOME/Code/Agent-Harness-Reconfig`.
 Worker hosts come from the remote partners' `host:` fields in this home's `data/secondmates.md`, or for a local secondmate home, its parent's remote routes, preferring the route on each host that names the local home.
-The default preference is `hetzner-ax102`, then `dell`, then any other registered hosts in registry order, with the Mac always last.
+The default preference is `hetzner-ax102`, then `dell`, then any other registered hosts in registry order; the Mac is reserved for explicitly declared Mac-only resources, not overflow.
 An optional local, gitignored `config/worker-host-preference` in the spawning home replaces that remote preference with one unique SSH host alias per line; blank lines and lines beginning with `#` are ignored.
 An empty, duplicate, malformed or unreadable preference file refuses the spawn rather than silently changing the order.
 For example:
@@ -1874,9 +1874,12 @@ The legacy `fm-dell-first.py` filename and this section's heading remain for cal
 Remote hosts must support that AHR probe and its shared filesystem layout.
 Each host in turn is skipped, adding its reason, when a `--needs-tool <lane-tool>` names a tool that host's `lane-tools.py --check` line reports absent (`tool missing on <host>: <tool>`), when it has no room by placement's limits (`<host> has no room: …`), or, with a warning, when it or the probe cannot be read (`<host> not readable: …`); the Dell is named `Dell`.
 The first registered host with room refuses the Mac spawn, naming that host's partner and hand-off command.
-The worker starts on the Mac, recording `mac_reason=` in its task record, when the spawn gives `--mac-reason <words>`, when no remote partner is registered (`no remote partner registered`), or when every candidate host was skipped, its reasons joined with `; `.
-An explicit `--mac-reason` bypasses remote placement and its preference file.
-Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it.
+A Mac start requires `--mac-reason <words>` identifying the local dependency: private or live Mac files/data/config, a Mac process or launchd job, a named desktop/browser app, or a named Mac login/MCP session.
+The script validates the resource declaration, not its truth; the caller remains responsible for evidence that the task needs it.
+Missing partner homes or clones, charter rules, commit-policy restrictions, worker CLI preferences, urgency and remote capacity alone are not Mac-only resources.
+A validated explicit reason bypasses remote placement and its preference file and is recorded unchanged as one-line `mac_reason=` in the task record.
+Without one, absent partners, unavailable probes, full hosts and tool gaps refuse the spawn with their concrete reasons instead of silently launching on the Mac; missing-partner refusals name the spawning home for provisioning follow-up.
+Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it; this filters remote candidates but does not authorize a Mac fallback.
 Each start and refusal is appended to `state/mac-placement.log`, in the line format the script's header states.
 A relaunch is never placed and keeps its recorded `mac_reason=`; a spawn on a worker host and a secondmate launch are never placed.
 Mac-only lane preference is not yet built: once Suzy's MacBook is set up and in the worker pool, use it first when it has plenty of capacity, and John's Mac otherwise.
