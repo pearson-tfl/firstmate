@@ -420,23 +420,26 @@ test_secondmate_omp_profile_absent_or_foreign_adds_nothing() {
   pass "fm-spawn: an absent pin, or only another secondmate's pin, leaves the omp launch unchanged"
 }
 
-test_secondmate_antigravity_route_replaces_system_prompt() {
-  # omp's default system prompt draws RESOURCE_EXHAUSTED from Google on the
-  # antigravity-cli route, so an omp secondmate on that provider gets the
-  # tracked replacement; another provider's secondmate launch carries none.
-  local world fakebin out status launch
+test_antigravity_route_refuses() {
+  local world out status launch
   world=$(make_omp_secondmate_world secondmate-omp-antigravity)
-  fakebin="$world/fake/fakebin"
   mkdir -p "$world/home/config/secondmate-accounts/sm"
   printf 'neon\n' > "$world/home/config/secondmate-accounts/sm/omp-profile"
   out=$(run_omp_secondmate_spawn "$world" omp --secondmate --model antigravity-cli/gemini-4-neon --effort xhigh)
   status=$?
-  expect_code 0 "$status" "an antigravity-cli omp secondmate spawn should succeed: $out"
-  launch=$(cat "$world/launch.log")
-  assert_contains "$launch" "'$fakebin/omp' --profile 'neon' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md' --auto-approve" \
-    "an antigravity-cli omp secondmate launch must carry the replacement system prompt: $launch"
-  assert_contains "$launch" "--model 'antigravity-cli/gemini-4-neon' --thinking 'xhigh'" "the route lost its model or effort: $launch"
-  assert_present "$ROOT/.omp/fm-antigravity-system-prompt.md" "the replacement system prompt must be tracked"
+  expect_code 1 "$status" "an antigravity-cli omp secondmate must refuse: $out"
+  assert_contains "$out" 'Oh My Pi route to Antigravity is closed' 'refusal must explain the closure'
+  assert_absent "$world/home/state/sm.meta" 'a refused secondmate must publish no record'
+  [ ! -s "$world/launch.log" ] || fail 'a refused secondmate launched'
+
+  world=$(make_omp_secondmate_world secondmate-omp-antigravity-config)
+  printf 'omp antigravity-cli/gemini-4-neon xhigh\n' > "$world/home/config/secondmate-harness"
+  out=$(run_omp_secondmate_spawn "$world" --secondmate)
+  status=$?
+  expect_code 1 "$status" "a config-pinned Antigravity secondmate must refuse: $out"
+  assert_contains "$out" 'Oh My Pi route to Antigravity is closed' 'config pin must not bypass closure'
+  assert_absent "$world/home/state/sm.meta" 'a refused config pin must publish no record'
+  [ ! -s "$world/launch.log" ] || fail 'a refused config pin launched'
 
   world=$(make_omp_secondmate_world secondmate-omp-other-provider)
   out=$(run_omp_secondmate_spawn "$world" omp --secondmate --model openai-codex/gpt-6-astra)
@@ -445,31 +448,21 @@ test_secondmate_antigravity_route_replaces_system_prompt() {
   launch=$(cat "$world/launch.log")
   [ -n "$launch" ] || fail "the other-provider case recorded no launch, so its absence assertion would be vacuous"
   assert_not_contains "$launch" "--system-prompt" "another omp provider's launch must keep omp's own system prompt: $launch"
-  pass "fm-spawn: an antigravity-cli omp secondmate launch replaces omp's system prompt; another provider's keeps omp's own"
-}
-
-test_crew_antigravity_route_gets_system_prompt_without_profile() {
-  # A ship or scout has no per-secondmate pin, so an antigravity-cli omp worker
-  # launches under the ambient profile, with the replacement system prompt
-  # that route needs.
-  local kind rec id out status launch
+  local kind rec id
   for kind in ship scout; do
     id=omp-agy-$kind
     rec=$(make_spawn_case "agy-$kind" omp "$id")
     read_case_record "$rec"
     if [ "$kind" = scout ]; then
-      out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --model antigravity-cli/gemini-4-neon --effort xhigh)
+      out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --omp-profile reviewer --model antigravity-cli/gemini-4-neon --effort xhigh)
     else
       out=$(FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness omp --model antigravity-cli/gemini-4-neon --effort xhigh)
     fi
     status=$?
-    expect_code 0 "$status" "an antigravity-cli omp $kind spawn should succeed: $out"
-    launch=$(cat "$LAUNCH_LOG")
-    assert_contains "$launch" "'$FAKEBIN_DIR/omp' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md' --auto-approve" \
-      "an antigravity-cli omp $kind launch must carry the replacement system prompt under the ambient profile: $launch"
-    assert_not_contains "$launch" "--profile" "an antigravity-cli omp $kind launch must keep the ambient profile: $launch"
-    assert_contains "$launch" "--model 'antigravity-cli/gemini-4-neon' --thinking 'xhigh'" "the $kind route lost its model or effort: $launch"
-    assert_no_grep "omp_profile=" "$HOME_DIR/state/$id.meta" "the $kind record must name no profile"
+    expect_code 1 "$status" "an antigravity-cli omp $kind must refuse: $out"
+    assert_contains "$out" 'Oh My Pi route to Antigravity is closed' 'refusal must explain the closure'
+    assert_absent "$HOME_DIR/state/$id.meta" 'a refused worker must publish no record'
+    [ ! -s "$LAUNCH_LOG" ] || fail 'a refused worker launched'
   done
 
   for kind in ship scout; do
@@ -488,7 +481,7 @@ test_crew_antigravity_route_gets_system_prompt_without_profile() {
     assert_not_contains "$launch" "--profile" "another omp provider's $kind launch must keep the ambient profile: $launch"
     assert_not_contains "$launch" "--system-prompt" "another omp provider's $kind launch must keep omp's own system prompt: $launch"
   done
-  pass "fm-spawn: an antigravity-cli omp ship or scout launches under the ambient profile with the replacement system prompt; other providers get neither"
+  pass 'fm-spawn: omp refuses Antigravity for secondmate, ship and scout; other providers still launch'
 }
 
 test_worker_omp_profile_pin() {
@@ -525,7 +518,7 @@ test_worker_omp_profile_pin() {
   pass "fm-spawn: ship, scout, and batch profile pins select the catalog, launch, and recorded profile independently of secondmate pins"
 }
 
-test_worker_omp_profile_refusals_and_antigravity() {
+test_worker_omp_profile_refusals() {
   local rec id out status pin n=0
   for pin in '' INVALID 'bad/name' 'bad name' reviewer. nul.x com7 $'reviewer\n' "$(printf 'a%.0s' {1..65})"; do
     n=$((n + 1))
@@ -556,14 +549,7 @@ test_worker_omp_profile_refusals_and_antigravity() {
   status=$?
   expect_code 1 "$status" "a worker profile flag cannot replace the secondmate file contract: $out"
   assert_absent "$world/home/state/sm.meta" 'worker profile flag must not launch a secondmate'
-  id=omp-worker-agy-pin
-  rec=$(make_spawn_case worker-agy-pin omp "$id")
-  read_case_record "$rec"
-  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --omp-profile=reviewer --model antigravity-cli/gemini-4-neon)
-  status=$?
-  expect_code 0 "$status" "a pinned antigravity route must retain its prompt: $out"
-  assert_contains "$(cat "$LAUNCH_LOG")" "--profile 'reviewer' --config '$ROOT/.omp/fm-worker-overlay.yml' --system-prompt '$ROOT/.omp/fm-antigravity-system-prompt.md'" 'pin must compose with the antigravity prompt'
-  pass 'worker profile pins reject malformed and unsupported launches and compose with the antigravity system prompt'
+  pass 'worker profile pins reject malformed and unsupported launches'
 }
 
 test_secondmate_omp_profile_malformed_refuses() {
@@ -1307,11 +1293,10 @@ test_spawn_model_validation_scoped_to_listed_providers
 test_secondmate_launch_relies_on_discovery
 test_secondmate_config_pinned_model_is_validated
 test_worker_omp_profile_pin
-test_worker_omp_profile_refusals_and_antigravity
+test_worker_omp_profile_refusals
 test_secondmate_omp_profile_pin
 test_secondmate_omp_profile_absent_or_foreign_adds_nothing
-test_secondmate_antigravity_route_replaces_system_prompt
-test_crew_antigravity_route_gets_system_prompt_without_profile
+test_antigravity_route_refuses
 test_secondmate_omp_profile_malformed_refuses
 test_busy_extension_lifecycle
 test_control_composer_and_model_tables
