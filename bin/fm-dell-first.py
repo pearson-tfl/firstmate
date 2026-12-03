@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Placement for a fresh ship or scout spawn on a Mac home: registered
-worker hosts in preference order (Hetzner, Dell by default), then the Mac.
+worker hosts in preference order (Hetzner, Dell by default).
 
-docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
-owns when this runs. Prints the one-line mac_reason and exits 0 to start on
-the Mac; exits 1 with the refusal on stderr. Either outcome appends one
+docs/configuration.md "Dell-first placement" owns the policy; fm-spawn.sh
+owns when this runs. --mac-reason takes '<category>: <specific Mac-only need>':
+account (Mac-only credential), mac-config (live Mac configuration), macos-tools
+(macOS-only tool or attached device), route (Mac launchd job), or john
+(explicitly requested Mac session).
+Prints the one-line mac_reason and exits 0 to start on the Mac; exits 1 with
+the refusal on stderr. Either outcome appends one
 "<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
 line to --log.
 """
@@ -25,6 +29,7 @@ sys.dont_write_bytecode = True
 AHR = Path.home() / "Code/Agent-Harness-Reconfig"
 TOOLS_SECONDS = 60
 DEFAULT_HOST_PREFERENCE = ("hetzner-ax102", "dell")
+MAC_ONLY_CATEGORIES = ("account", "mac-config", "macos-tools", "route", "john")
 
 
 class Unreadable(Exception):
@@ -33,6 +38,29 @@ class Unreadable(Exception):
 
 def one_line(text):
     return " ".join(str(text).split())
+
+
+def mac_reason(text):
+    """Require a categorized, specific Mac-only declaration, not a fallback."""
+    reason = one_line(text)
+    if not reason:
+        return ""
+    category, separator, need = reason.partition(":")
+    file_reading = re.search(
+        r"\bfile[- ]reading\b|\b(?:mac[- ]only|local) (?:files?|data)\b|"
+        r"\bfiles? (?:in|on|at|under|from)\b|"
+        r"\b(?:read|reads|reading|open|opens|opening|load|parse|scan|inspect|"
+        r"consult|review|access|needs?)\b.*"
+        r"(?:\b(?:files?|data|documents?|docs)\b|(?<!\w)(?:~/|/)[^\s/])",
+        need, re.IGNORECASE)
+    if (category not in MAC_ONLY_CATEGORIES or not separator or not need.strip()
+            or file_reading):
+        raise ValueError("--mac-reason requires '<category>: <specific Mac-only need>', "
+                         f"category one of {', '.join(MAC_ONLY_CATEGORIES)}; "
+                         "file-reading is not a Mac-only need: sync the required files "
+                         "to a registered remote partner before handing off. "
+                         "Remote capacity, missing routes or tools are not Mac-only reasons")
+    return f"{category}: {need.strip()}"
 
 
 def load_placement():
@@ -209,22 +237,27 @@ def refuse(placement, host, route):
     where = "the Dell" if host == placement.DELL else host
     how = f"hand it to the {name(placement, host)} partner with {route}"
     raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
-                     "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
-                     "(or --needs-tool <tool> for a lane tool the worker hosts lack)")
+                     "Sync any required input files to that host before handing off. "
+                     "Only a categorized --mac-reason '<category>: <specific Mac-only need>' "
+                     "permits a Mac start (see --help)")
 
 
 def place(args):
-    """The Mac reason, else ValueError naming the first registered host with
-    room in preference order. Each skipped host adds its reason; an unreadable
-    one also warns."""
-    reason = one_line(args.mac_reason)
+    """An explicit Mac-only reason, else refuse with a route or prerequisites.
+    Each skipped host adds its reason; an unreadable one also warns."""
+    reason = mac_reason(args.mac_reason)
     if reason:
         return reason
     routes = host_routes(args.home, args.task)
     hosts = ordered_hosts(args.home, routes)
     if not routes:
         validate_tools(args.needs_tool)
-        return "no remote partner registered"
+        raise ValueError(f"no remote partner registered for {args.home}; "
+                         "register a remote secondmate on hetzner-ax102 or dell in "
+                         "this home's data/secondmates.md (or its local parent's registry), "
+                         "with host, root, home and scope plus projects and added date "
+                         "using the supported secondmate provisioning path. "
+                         "A missing route does not authorize a Mac start")
     placement, cfg = load_placement()
     validate_tools(args.needs_tool)
     reasons = []
@@ -244,7 +277,9 @@ def place(args):
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
         refuse(placement, host, routes[host])
-    return "; ".join(reasons)
+    raise ValueError("no remote worker host can take this task: " + "; ".join(reasons)
+                     + ". Wait for remote capacity or repair the remote prerequisite; "
+                     "this does not authorize a Mac start")
 
 
 def log(path, task, outcome):
@@ -262,18 +297,17 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--home", required=True)
-    parser.add_argument("--mac-reason", default="")
+    parser.add_argument("--mac-reason", default="", metavar="CATEGORY: NEED",
+                        help="explicit Mac-only requirement; see categories above")
     parser.add_argument("--needs-tool", action="append", default=[])
     parser.add_argument("--log", default="")
     args = parser.parse_args()
     try:
         reason = place(args)
-    except Unreadable as exc:
-        reason = "worker placement not readable: " + one_line(exc)
-        print(f"warning: {reason}; starting this worker on the Mac", file=sys.stderr)
-    except ValueError as exc:
-        print(f"error: spawn refused: {exc}", file=sys.stderr)
-        log(args.log, args.task, f"refused: {exc}")
+    except (Unreadable, ValueError) as exc:
+        detail = ("worker placement not readable: " if isinstance(exc, Unreadable) else "") + str(exc)
+        print(f"error: spawn refused: {detail}", file=sys.stderr)
+        log(args.log, args.task, f"refused: {detail}")
         return 1
     print(f"fm-spawn: Mac start, mac_reason={reason}", file=sys.stderr)
     log(args.log, args.task, f"mac: {reason}")

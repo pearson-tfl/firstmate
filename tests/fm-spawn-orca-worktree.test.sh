@@ -1084,6 +1084,7 @@ done
 cat "$FM_TEST_ORCA_DIR/keychain/$service"
 EOF
     chmod +x "$fb/tmux" "$fb/uname" "$fb/security"
+    # This fixture needs macOS Keychain, so declare its Mac-only credential need.
     out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
       FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
       FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
@@ -1091,7 +1092,9 @@ EOF
       FM_TEST_ORCA_LOG="$case_dir/terminal.log" FM_TEST_ORCA_CONSUME=1 \
       FM_TEST_UNAME="$([ "$setting" = unsupported ] && echo Linux || echo Darwin)" \
       PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" \
-      --mode direct-PR --yolo off --backend orca --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
+      --mode direct-PR --yolo off --backend orca \
+      --mac-reason 'account: macOS Keychain credential source' \
+      --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
     status=$?
     [ ! -e "$case_dir/tmux-called" ] || fail "vault source/$setting called tmux: $(cat "$case_dir/tmux-called")"
     assert_not_contains "$out" synthetic "vault source/$setting leaked a key into spawn output"

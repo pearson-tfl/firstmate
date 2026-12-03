@@ -261,9 +261,11 @@ printf '%s\n' "$LOW" > "$READING"
 printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
 OUT=$(ship)
 STATUS=$?
-launched_with 'hetzner-ax102 has no room: memory: low memory; Dell has no room: memory: low memory'
+refused 'no remote worker host can take this task'
+assert_contains "$OUT" 'hetzner-ax102 has no room: memory: low memory; Dell has no room: memory: low memory' 'refusal names every capacity failure'
+logged 'refused: no remote worker host can take this task'
 hosts_probed 'hetzner-ax102 dell '
-pass 'the Mac starts only when every listed host has no room, naming each'
+pass 'full remote hosts refuse rather than adding load to the Mac'
 
 make_case hetz-unreadable
 two_hosts
@@ -313,11 +315,14 @@ for kind in ship scout; do
     OUT=$(ship)
   fi
   STATUS=$?
-  launched_with 'no remote partner registered'
+  refused 'no remote partner registered'
+  assert_contains "$OUT" 'data/secondmates.md' 'refusal names the registry to repair'
+  assert_contains "$OUT" 'hetzner-ax102 or dell' 'refusal names the remote host choices'
+  assert_contains "$OUT" 'host, root, home and scope' 'refusal names required remote partner fields'
   [ ! -e "$PROBE_LOG" ] || fail 'no partner should need no host probes'
-  logged 'mac: no remote partner registered$'
+  logged 'refused: no remote partner registered'
 done
-pass 'Mac ship and scout start locally when no remote partner is registered'
+pass 'Mac ship and scout refuse with registration guidance when no remote partner exists'
 
 make_case malformed-registry
 printf '%s\n' '- broken - Partner. (host: hetzner-ax102; root: /r; home: /h; scope: all; projects: p)' \
@@ -341,9 +346,9 @@ make_case empty-registry
 printf '# No secondmates\n' > "$HOME_DIR/data/secondmates.md"
 OUT=$(ship)
 STATUS=$?
-launched_with 'no remote partner registered'
+refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'empty registry needs no host probes'
-pass 'a valid empty registry allows local placement'
+pass 'a valid empty registry does not allow local placement'
 
 make_case room-child
 PARENT="$CASE_DIR/parent"
@@ -361,42 +366,80 @@ assert_contains "$OUT" "FM_HOME=$PARENT bin/fm-backlog-handoff.sh childdell room
 case "$OUT" in *otherdell*) fail "refusal named another home's partner: $OUT" ;; esac
 pass "a secondmate home is pointed at its Dell partner in the parent's registry"
 
-make_case reason
+make_case file-reason
 OUT=$(ship --mac-reason $'Mac-only files:\n~/Documents/x')
 STATUS=$?
-launched_with 'Mac-only files: ~/Documents/x'
-[ ! -e "$PROBE_LOG" ] || fail 'a written reason needs no Dell read'
-logged 'mac: Mac-only files: ~/Documents/x$'
-pass 'a written reason starts on the Mac, lands in meta as one line, and is logged'
+refused 'sync the required files to a registered remote partner'
+logged 'refused:'
+pass 'a file-reading reason requires syncing inputs instead of Mac placement'
+
+for reason in 'macos-tools: read ~/Documents/x' 'macos-tools: open ~/Documents/x' 'account: access a local credential file' 'mac-config: inspect /Users/johnp/.claude/settings.json' 'route: Mac-only files' 'john: file-reading task'; do
+  make_case categorized-file-reason
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  refused 'sync the required files to a registered remote partner'
+done
+pass 'an accepted category cannot turn a file-reading excuse into a Mac-only reason'
+
+for reason in 'mac-data: read ~/Documents/x' 'remote hosts are full' 'macos-tools:' 'macos-tools:   ' 'unknown: example'; do
+  make_case invalid-reason
+  OUT=$(ship --mac-reason "$reason")
+  STATUS=$?
+  refused '--mac-reason requires'
+done
+pass 'uncategorized, file-only, and empty Mac-only reasons refuse'
+
+make_case reason
+OUT=$(ship --mac-reason $'macos-tools:\nXcode iOS simulator')
+STATUS=$?
+launched_with 'macos-tools: Xcode iOS simulator'
+[ ! -e "$PROBE_LOG" ] || fail 'a valid Mac-only reason needs no remote read'
+logged 'mac: macos-tools: Xcode iOS simulator$'
+pass 'a categorized Mac-only reason lands in meta as one line and is logged'
+
+make_case tool-with-slash
+OUT=$(ship --mac-reason 'macos-tools: need Xcode/iOS simulator')
+STATUS=$?
+launched_with 'macos-tools: need Xcode/iOS simulator'
+pass 'a slash in a Mac-only tool name is not mistaken for an input file path'
+
+for category in account mac-config route john; do
+  make_case "reason-$category"
+  rm "$HOME_DIR/data/secondmates.md"
+  OUT=$(ship --mac-reason "$category: explicit Mac-only requirement")
+  STATUS=$?
+  launched_with "$category: explicit Mac-only requirement"
+done
+pass 'explicit Mac-only categories remain usable even without remote partners'
 
 make_case low
 printf '%s\n' "$LOW" > "$READING"
 OUT=$(ship)
 STATUS=$?
-launched_with 'Dell has no room: memory: low memory'
-pass 'a Dell without room writes its own reason'
+refused 'Dell has no room: memory: low memory'
+pass 'a Dell without room does not authorize a Mac start'
 
 make_case unreadable
 OUT=$(FM_TEST_SSH_FAILURE=1 ship)
 STATUS=$?
-launched_with 'Dell not readable: the Dell did not answer'
+refused 'Dell not readable: the Dell did not answer'
 assert_contains "$OUT" 'warning' 'an unreadable Dell warns'
-logged 'mac: Dell not readable: the Dell did not answer$'
-pass 'an unreadable Dell warns and starts on the Mac with mac_reason'
+logged 'refused: no remote worker host can take this task'
+pass 'an unreadable Dell warns and refuses a Mac start'
 
 make_case no-placement
 rm "$HOME_DIR/user-home/Code/Agent-Harness-Reconfig/ops/claude-lane/placement.py"
 OUT=$(ship)
 STATUS=$?
-expect_code 0 "$STATUS" "missing placement.py still starts: $OUT"
-grep -q '^mac_reason=worker placement not readable: ' "$HOME_DIR/state/$ID.meta" || fail 'missing placement.py records no reason'
-pass 'a missing AHR placement probe warns and starts on the Mac'
+refused 'worker placement not readable: no AHR placement probe'
+logged 'refused: worker placement not readable:'
+pass 'a missing AHR placement probe refuses a Mac start'
 
 make_case tool-gap
 OUT=$(ship --needs-tool plaud)
 STATUS=$?
-launched_with 'tool missing on Dell: plaud'
-pass 'a tool the Dell lacks is written as the reason'
+refused 'tool missing on Dell: plaud'
+pass 'a missing remote tool does not authorize a Mac start'
 
 make_case tool-present
 OUT=$(ship --needs-tool jq)
@@ -422,14 +465,14 @@ make_case no-partners-known-tool
 rm "$HOME_DIR/data/secondmates.md"
 OUT=$(ship --needs-tool jq)
 STATUS=$?
-launched_with 'no remote partner registered'
+refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'known tool with no partners needs no remote probes'
-pass 'a known tool still permits the no-partner Mac fallback'
+pass 'a known tool does not permit the no-partner Mac fallback'
 
 make_case relaunch
-OUT=$(ship --mac-reason 'Outlook/mail access')
+OUT=$(ship --mac-reason 'macos-tools: Outlook automation through AppleScript')
 STATUS=$?
-launched_with 'Outlook/mail access'
+launched_with 'macos-tools: Outlook automation through AppleScript'
 : > "$LAUNCH_LOG"
 # The relaunch preflight needs a positively agent-free endpoint.
 mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
@@ -443,7 +486,7 @@ OUT=$(spawn "$ID" --relaunch)
 STATUS=$?
 expect_code 0 "$STATUS" "relaunch is never placed: $OUT"
 [ ! -e "$PROBE_LOG" ] || fail 'relaunch read the Dell'
-grep -qxF 'mac_reason=Outlook/mail access' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
+grep -qxF 'mac_reason=macos-tools: Outlook automation through AppleScript' "$HOME_DIR/state/$ID.meta" || fail 'relaunch dropped mac_reason'
 OUT=$(spawn "$ID" --relaunch --mac-reason x)
 STATUS=$?
 [ "$STATUS" -ne 0 ] || fail "relaunch must refuse a new placement flag: $OUT"
@@ -463,7 +506,7 @@ done
 pass 'Dell-hosted ship and scout need no placement and write no mac_reason'
 
 make_case batch
-OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='tool missing on Dell: plaud')
+OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='macos-tools: Xcode iOS simulator')
 STATUS=$?
-launched_with 'tool missing on Dell: plaud'
+launched_with 'macos-tools: Xcode iOS simulator'
 pass 'batch shares the Mac reason'
