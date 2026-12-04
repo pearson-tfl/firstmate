@@ -9,23 +9,20 @@ For a launch, add the selected tool reference and `references/common/model-and-e
 Use the router's detection and safety sections for static crew and secondmate harness resolution and all explicit overrides.
 `config/crew-dispatch.json` can override that static default for one crewmate or scout with concrete harness, model, and effort axes.
 For a profile array, load `quota-array-dispatch` after establishing harness and provider facts here.
-Run `bin/fm-dispatch-resolve.sh` directly on the written brief in the same turn, with no preflight.
+Run `../../../bin/fm-dispatch-resolve.sh` directly on the written brief in the same turn, with no preflight.
 On `clear`, pass its `profile:` line to `fm-spawn` unless you state a reason to override; `ambiguous`, `escalate`, `error` and off return to the ordinary intake selection.
-`docs/configuration.md` "Typed dispatch resolution" owns that contract.
+`../../../docs/configuration.md` "Typed dispatch resolution" owns that contract.
 
 ## Prepare the delivery
 
-Read `bin/fm-project-mode.sh --help` to resolve the project's mode, merge posture and registered branch prefix.
-Read `bin/fm-brief.sh --help`, `bin/fm-spawn.sh --help`, and `bin/fm-promote.sh --help` before the corresponding operation.
+Read the header of `../../../bin/fm-project-mode.sh` before querying the project's registered mode, merge posture and branch prefix.
+Read `../../../bin/fm-brief.sh --help` before scaffolding, `../../../bin/fm-spawn.sh --help` before launch, and the header of `../../../bin/fm-promote.sh` before promotion.
 Pass the resolved mode to the brief and both mode and yolo to spawn or promotion.
-Resolve the registered branch prefix with `bin/fm-project-mode.sh --branch-prefix <project>` and pass it to the brief, ship spawn and promotion; the default `fm/` needs no flag.
+Use the project-mode helper's branch-prefix query and pass the result to the brief, ship spawn and promotion; the default `fm/` needs no flag.
 Pass a non-default base branch to both the ship/scout brief and spawn; promotion reads it from task metadata.
 For a ship targeting Firstmate itself, pass the project directory to the brief and any captain-approved one-task upstream consent to the brief, spawn and promotion.
-Those scripts' help owns exact flag syntax and compatibility.
-
-Before filling the scaffold, read its authoring instructions in `bin/fm-brief.sh --help`.
-Before launch, run the typed resolver above and finish profile selection, then confirm the worker is processing the instructions under the selected harness's trust contract.
-`bin/fm-spawn.sh` owns the atomic backlog transition when enabled; persistent secondmates belong in the secondmate registry and runtime records instead of the backlog.
+Those executable owners' headers and help own exact flag syntax and compatibility.
+Before filling the scaffold, read its authoring instructions in `../../../bin/fm-brief.sh --help`.
 
 `../secondmate-provisioning/SKILL.md` owns inherited local material.
 Its harness consequence is that a secondmate's workers receive literal `config/crew-harness` and `config/crew-dispatch.json`, while the primary-only `config/secondmate-harness` is never inherited because secondmates do not spawn secondmates.
