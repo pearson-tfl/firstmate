@@ -89,6 +89,8 @@ other.mkdir()
 missing = run(empty, other)
 assert missing.returncode != 0, missing.stdout
 assert str(empty.resolve()) in missing.stderr and str(other.resolve()) in missing.stderr, missing.stderr
+wild = subprocess.run(cmd + ['0a88*', str(ordinary)], capture_output=True, text=True)
+assert wild.returncode != 0, wild.stdout
 print('PASS: transcript-root unique ordinary, both, and neither')
 PY
 rc=$?

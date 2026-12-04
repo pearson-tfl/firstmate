@@ -1339,6 +1339,7 @@ resume_preflight() {
   if [ "$HARNESS" = claude ]; then
     local recorded ordinary rec_canon ord_canon root
     recorded=$(fm_meta_get "$META" account_root)
+    [ -n "$recorded" ] || recorded=${TARGET_ACCOUNT_ROOT:-}
     ordinary=$HOME/.claude
     if [ -n "$recorded" ]; then
       rec_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$recorded")

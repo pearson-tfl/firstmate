@@ -108,6 +108,10 @@
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
+#   A Claude --relaunch --resume-session honors FM_CONTROL_RESUME_CONFIG_DIR
+#   from fm-control.sh resume: `default` launches the ordinary store
+#   (CLAUDE_CONFIG_DIR unset); any other value is the unique config dir that
+#   holds the session transcript.
 #   Every fresh ship/scout launch and replacement explicitly enters the recorded
 #   worktree immediately before trust setup and brief delivery, and a pre-launch
 #   cwd check refuses any endpoint that still reports another copy; a Herdr shell

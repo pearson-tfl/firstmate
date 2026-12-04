@@ -70,8 +70,10 @@ def transcript_roots(session, roots):
         projects = root / "projects"
         if not projects.is_dir():
             continue
-        if any(projects.glob("*/" + session + ".jsonl")):
-            found.append(label)
+        for child in projects.iterdir():
+            if child.is_dir() and (child / (session + ".jsonl")).is_file():
+                found.append(label)
+                break
     return found, named
 
 
