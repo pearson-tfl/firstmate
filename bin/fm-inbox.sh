@@ -29,7 +29,7 @@
 #   fm-inbox.sh say  [<file.wav>]       (default: audio on stdin)
 #   fm-inbox.sh status
 #   fm-inbox.sh ask  <question>...
-#   fm-inbox.sh list
+#   fm-inbox.sh list [--task-inbox <directory>]
 #   fm-inbox.sh drain [--ack <id>...]
 #
 # `note --request-id` is the idempotent capture path: a repeat of the same
@@ -86,6 +86,13 @@
 # handover depends on `note`, so it keeps working in a home that has configured
 # nothing. `--json` / `receipts` / `ready` require python3, which a firstmate
 # home already uses for other tools.
+#
+# `list --task-inbox <directory>` lists only pending steering `.msg` paths,
+# in numeric sequence order, with no output and exit 0 for an empty or absent
+# inbox. It does not read captain notes or acknowledge anything. Use it instead
+# of `ls <inbox>/*.msg`: a glob miss makes a successful drain look like a tool
+# error when that ls is the last command. Call drain separately, or use
+# `drain && listing`, so a real drain failure is not hidden by the listing.
 #
 # Environment:
 #   FM_HOME              operational home whose state/ and data/ are used.
@@ -1106,6 +1113,13 @@ PY
 # ---------------------------------------------------------------- list / drain
 
 cmd_list() {
+  if [ "$#" -gt 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --task-inbox ] && [ -n "$2" ] \
+      || die "usage: fm-inbox.sh list [--task-inbox <directory>]"
+    [ -d "$2" ] || return 0
+    find "$2" -maxdepth 1 -type f -name '*.msg' | sort -V
+    return
+  fi
   [ -d "$INBOX" ] || { printf '(inbox empty)\n'; return 0; }
   local any=0
   for f in "$INBOX"/*.note; do
@@ -1148,7 +1162,7 @@ case "${1:-}" in
   say)      shift; cmd_say "$@" ;;
   status)   shift; cmd_status ;;
   ask)      shift; cmd_ask "$@" ;;
-  list)     shift; cmd_list ;;
+  list)     shift; cmd_list "$@" ;;
   drain)    shift; cmd_drain "$@" ;;
   ''|-h|--help|help)
     # The whole header block, found rather than counted: everything after the

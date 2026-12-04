@@ -410,8 +410,9 @@ fm_task_inbox_body_lines() {
 }
 
 # The constant self-describing doorbell line for the inbox containing a record.
-# It names the inbox by the literal "$FM_TASK_INBOX", which bin/fm-spawn.sh
-# exports into every launch as the inbox's absolute path, so the worker can
+# It names the empty-safe list command owned by bin/fm-inbox.sh and the
+# literal "$FM_TASK_INBOX", which bin/fm-spawn.sh exports as the inbox's
+# absolute path along with the owning FM_HOME, so the worker can
 # resolve it from its own environment even after losing its brief context.
 # The short `<task>.inbox` name follows as the fallback for a worker launched
 # before that export, whose brief carries the full path (bin/fm-dod-lib.sh
@@ -432,7 +433,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     ''|*[![:print:]]*) return 1 ;;
   esac
   quoted=$(printf '%s' "$name" | sed "s/'/'\\\\''/g")
-  printf ": Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your '%s' steering inbox, read and act on each in numeric order, then mv each into its handled/." \
+  printf ": Firstmate instruction waiting: list with bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\" in your '%s' steering inbox, read/act in numeric order, mv to handled/." \
     "$quoted"
 }
 

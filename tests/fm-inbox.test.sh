@@ -58,6 +58,33 @@ count_wakes() {
   fi
 }
 
+# --- task steering records: an empty listing is success, not a glob error ---
+
+home=$(make_home task-list)
+task_inbox="$home/state/task's space.inbox"
+mkdir -p "$task_inbox/handled"
+out=$(run_inbox "$home" list --task-inbox "$task_inbox") \
+  || fail "listing an empty steering inbox should succeed"
+assert_equals "" "$out" "empty steering inbox should print no paths"
+out=$(run_inbox "$home" list --task-inbox "$home/state/absent.inbox") \
+  || fail "listing an absent steering inbox should succeed"
+assert_equals "" "$out" "absent steering inbox should print no paths"
+pass "task inbox listing succeeds silently with no pending records"
+
+for name in 1000 002 999 010; do
+  printf 'pending\n' > "$task_inbox/$name.msg"
+done
+printf 'handled\n' > "$task_inbox/handled/001.msg"
+printf 'unrelated\n' > "$task_inbox/ignored.note"
+mkdir "$task_inbox/003.msg"
+out=$(run_inbox "$home" list --task-inbox "$task_inbox") \
+  || fail "listing pending steering records should succeed"
+expected=$(printf '%s\n' "$task_inbox/002.msg" "$task_inbox/010.msg" \
+  "$task_inbox/999.msg" "$task_inbox/1000.msg")
+assert_equals "$expected" "$out" "only pending message files should print, in numeric order"
+[ ! -s "$home/state/.wake-queue" ] || fail "listing steering records must not queue a wake"
+pass "task inbox listing is read-only and orders pending records across sequence widths"
+
 # --- human note path is unchanged without the new flags ---------------------
 
 home=$(make_home human)

@@ -15,6 +15,42 @@ DRAIN="$ROOT/bin/fm-wake-drain.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-wake-drain-open-decisions-tests)
 
+# AHR #6759: the trailing empty-glob ls, not OPEN DECISIONS (nor
+# decision-crib), made the historical compound tool call fail.
+test_empty_inbox_listing_does_not_turn_open_decisions_into_a_tool_error() {
+  local dir state inbox out rc
+  dir=$(make_case inbox-wrapper)
+  state="$dir/state"
+  inbox="$state/task1.inbox"
+  out="$dir/drain.out"
+  mkdir -p "$inbox/handled"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$state/task1.status"
+
+  rc=0
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || rc=$?
+  expect_code 0 "$rc" "drain-only OPEN DECISIONS must remain successful"
+  grep -F 'OPEN DECISIONS' "$out" >/dev/null || fail "drain-only output lost the open decision"
+
+  rc=0
+  {
+    ( set +o pipefail
+      FM_STATE_OVERRIDE="$state" "$DRAIN" 2>&1 | grep -v '●' | cut -c1-400 | tail -12
+    )
+    ls "$inbox"/*.msg 2>/dev/null
+  } > "$out" || rc=$?
+  [ "$rc" -ne 0 ] || fail "the empty-glob ls reproducer unexpectedly succeeded"
+  grep -F 'OPEN DECISIONS' "$out" >/dev/null || fail "the failing wrapper did not print the successful drain"
+
+  rc=0
+  {
+    FM_STATE_OVERRIDE="$state" "$DRAIN" &&
+      FM_HOME="$ROOT" "$ROOT/bin/fm-inbox.sh" list --task-inbox "$inbox"
+  } > "$out" || rc=$?
+  expect_code 0 "$rc" "an empty-safe inbox listing must preserve successful OPEN DECISIONS"
+  grep -F 'OPEN DECISIONS' "$out" >/dev/null || fail "the safe wrapper lost the open decision"
+  pass "OPEN DECISIONS exits 0; only the trailing empty-glob ls fails, and the steering list fixes that wrapper"
+}
+
 test_buried_decision_still_surfaces() {
   local dir state out
   dir=$(make_case buried)
@@ -215,6 +251,7 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+test_empty_inbox_listing_does_not_turn_open_decisions_into_a_tool_error
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it

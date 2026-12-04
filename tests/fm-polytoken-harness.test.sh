@@ -421,6 +421,8 @@ test_polytoken_write_facet_carries_the_role_contract_without_a_model_pin() {
     "the facet must point the model at the direct file tools or the shell for the task directory"
   assert_contains "$body" "$case_dir/state/task.inbox" \
     "the facet must name this task's instruction inbox path"
+  assert_contains "$body" "bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\"" \
+    "the facet must name the empty-safe steering inbox command"
   assert_contains "$body" "does not grant merge, destructive, security-sensitive" \
     "the facet must carry the task-channel trust statement's authority boundary"
   # A facet model pin outranks the launch --model, so the worker facet must

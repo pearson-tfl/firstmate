@@ -206,7 +206,15 @@ test_write_is_durable_and_exact() {
   doorbell2=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec2")
   [ "$doorbell" = "$doorbell2" ] \
     || fail "every record in one inbox should ring the same drain-all doorbell"
-  assert_contains "$doorbell" "list \"\$FM_TASK_INBOX\"/*.msg" "doorbell should list all unhandled records through FM_TASK_INBOX"
+  assert_contains "$doorbell" "bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\"" \
+    "doorbell should name the empty-safe steering inbox command"
+  local listing listed
+  listing=${doorbell#*list with }
+  listing=${listing% in your *}
+  listed=$(FM_HOME="$ROOT" FM_TASK_INBOX="$state/t1.inbox" bash -c "$listing") \
+    || fail "the doorbell's listing command should run"
+  [ "$listed" = "$(printf '%s\n' "$rec" "$rec2")" ] \
+    || fail "the doorbell's command did not list pending records in numeric order"
   assert_contains "$doorbell" "'t1.inbox' steering inbox" "doorbell should quote and name the inbox"
   assert_contains "$doorbell" "numeric order" "doorbell should require ordered processing"
   assert_contains "$doorbell" "handled/" "doorbell should name the handled dir"
@@ -219,7 +227,11 @@ test_write_is_durable_and_exact() {
   doorbell3=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$state/t1.inbox/handled/${rec2##*/}")
   [ "$doorbell3" = "$doorbell" ] \
     || fail "a record already acknowledged into handled/ must still ring its own inbox, got: $doorbell3"
-  pass "inbox: a steer is written durably and round-trips byte-exact with a self-describing doorbell"
+  mv "$rec" "$state/t1.inbox/handled/"
+  listed=$(FM_HOME="$ROOT" FM_TASK_INBOX="$state/t1.inbox" bash -c "$listing") \
+    || fail "the doorbell's listing must succeed after every record is handled"
+  [ -z "$listed" ] || fail "an empty inbox listed records: $listed"
+  pass "inbox: a steer round-trips byte-exact with a self-describing, empty-safe doorbell"
 }
 
 # The doorbell may land in a pane whose agent has exited, where it is a shell
@@ -1022,7 +1034,7 @@ test_watcher_rerings_idle_pane_quietly() {
     sleep 0.1
     i=$((i + 1))
   done
-  grep -qF "Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your 't1.inbox' steering inbox" "$log" \
+  grep -qF "Firstmate instruction waiting: list with bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\" in your 't1.inbox' steering inbox" "$log" \
     || { kill "$pid" 2>/dev/null; fail "the watcher never re-rang the doorbell:"$'\n'"$(cat "$log")"; }
   kill -0 "$pid" 2>/dev/null \
     || fail "a healthy re-ring must not wake firstmate (watcher exited):"$'\n'"$(cat "$out")"
