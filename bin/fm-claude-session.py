@@ -2,7 +2,10 @@
 """Verify Claude's native session identity, including process generation.
 
 Usage: fm-claude-session.py ROOT SESSION WORKTREE [idle]
+       fm-claude-session.py transcript-root SESSION ROOT [ROOT...]
 Print the sole live native PID matching the exact conversation and local copy.
+transcript-root prints the unique config dir whose projects/*/<session>.jsonl
+exists, or names every candidate on stderr when that is not unique.
 Never infer a successful resume from launch arguments or rendered banners.
 """
 import json
@@ -51,9 +54,44 @@ def matching(root, session, worktree, idle=False):
     return found[0]
 
 
+def transcript_roots(session, roots):
+    found = []
+    named = []
+    seen = set()
+    for raw in roots:
+        if not raw:
+            continue
+        root = Path(raw).resolve()
+        label = str(root)
+        named.append(label)
+        if label in seen:
+            continue
+        seen.add(label)
+        projects = root / "projects"
+        if not projects.is_dir():
+            continue
+        if any(projects.glob("*/" + session + ".jsonl")):
+            found.append(label)
+    return found, named
+
+
 if __name__ == "__main__":
     try:
-        print(matching(*sys.argv[1:4], idle=sys.argv[4:] == ["idle"]))
-    except ValueError as error:
+        if sys.argv[1:2] == ["transcript-root"]:
+            session = sys.argv[2]
+            found, named = transcript_roots(session, sys.argv[3:])
+            labeled = " and ".join(named)
+            if len(found) == 1:
+                print(found[0])
+            elif not found:
+                raise ValueError(f"session {session} has no transcript in {labeled}")
+            else:
+                raise ValueError(
+                    "session " + session + " has transcripts in more than one config dir: "
+                    + " and ".join(found)
+                )
+        else:
+            print(matching(*sys.argv[1:4], idle=sys.argv[4:] == ["idle"]))
+    except (ValueError, IndexError) as error:
         print("error: " + str(error), file=sys.stderr)
         sys.exit(1)

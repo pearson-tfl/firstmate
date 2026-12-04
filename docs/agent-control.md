@@ -68,6 +68,8 @@ Every Claude Code, Pi, and pi-signed launch, fresh or relaunched, passes an exac
 The resumed session already holds its brief and conversation, so the brief is not rewritten; the inbox check and any `--note` become its first prompt instead.
 An agent already stopped with `exit` is simply launched again on its session.
 One exception is a Herdr-backed Pi relaunch that keeps the pane's bound session (below): the bound reference is the runtime's, not one the spawn pinned, so it records no id and `resume` refuses for that task.
+A Claude resume launches under the unique config dir that holds `projects/*/<session>.jsonl` (`bin/fm-claude-session.py transcript-root`), even when `account_root` names another store, and refuses before stopping anything when that transcript is missing or present in more than one named dir.
+A failed Orca resume rebinds `terminal=` to the unique live pane Orca still lists.
 `resume` refuses before anything stops for a task with no recorded id, a raw launch command, or any other adapter: codex, grok, gemini, devin, commandcode, cortex, and kiro resume only from a session id printed at exit (kiro also has a cwd-scoped `--resume`, and its sessions live under the per-task `KIRO_HOME`), polytoken resumes only from a session id held in its own sessions registry, opencode continues the most recent session for the cwd, and omp, kimi, and agy have no verified general pane-resume contract.
 `relaunch` stays the default restart, on a freshly minted session id.
 `relaunch` uses the brief on disk - not a harness-private session - as the durable instruction when the backend can prove the old agent stopped and the composer is empty; Devin on Herdr currently fails that composer check and refuses.

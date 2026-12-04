@@ -3579,6 +3579,59 @@ test_resume_refuses_before_stop_without_a_session_or_resume_form() {
   pass "fm-control resume: refuses before stopping anything without a recorded session or a resume form"
 }
 
+test_resume_uses_the_config_dir_that_holds_the_session() {
+  local dir out rc id=rs-transcript sid=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b
+  local ordinary recorded
+  dir=$(new_case resume-transcript "$id")
+  add_ship_task "$dir" "$id" claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 2 1:10:10 2:50:50
+  mkdir -p "$dir/home/config"
+  printf 'forbid 3\n' > "$dir/home/config/account-rules"
+  ordinary="$dir/user-home/.claude"
+  recorded="$dir/sessions/1"
+  mkdir -p "$ordinary/projects/proj" "$recorded/projects/proj"
+  printf '{}\n' > "$ordinary/.credentials.json"
+  printf '{}\n' > "$recorded/.credentials.json"
+  printf '{}\n' > "$ordinary/projects/proj/$sid.jsonl"
+  {
+    printf '%s\n' "agent_session_id=$sid"
+    printf '%s\n' 'account=cswap:1' 'account_override=cswap:1'
+    printf 'account_root=%s\n' "$recorded"
+  } >> "$dir/home/state/$id.meta"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 0 "$rc" "resume should launch under the store that holds the transcript"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "--resume '$sid'" "the recorded session must still be resumed"
+  assert_not_contains "$(cat "$dir/fake/literal")" "cswap run 1" \
+    "a transcript only in the ordinary store must not resume through the recorded cswap profile"
+  # The successful resume rewrites account_root to the ordinary store. Put the
+  # recorded pin back so the next checks still see two distinct config dirs.
+  awk -v root="$recorded" -F= '
+    $1 == "account_root" { print "account_root=" root; next }
+    $1 == "account" { print "account=cswap:1"; next }
+    $1 == "account_override" { print "account_override=cswap:1"; next }
+    { print }
+  ' "$dir/home/state/$id.meta" > "$dir/home/state/$id.meta.restored"
+  mv "$dir/home/state/$id.meta.restored" "$dir/home/state/$id.meta"
+
+  printf '{}\n' > "$recorded/projects/proj/$sid.jsonl"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 1 "$rc" "a session in two config dirs must refuse"$'\n'"$out"
+  assert_contains "$out" "$recorded" "the refusal must name the recorded config dir"
+  assert_contains "$out" "$ordinary" "the refusal must name the ordinary config dir"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "an ambiguous transcript must not stop the agent"
+  rm -f "$ordinary/projects/proj/$sid.jsonl" "$recorded/projects/proj/$sid.jsonl"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 1 "$rc" "a session in neither config dir must refuse"$'\n'"$out"
+  assert_contains "$out" "$recorded" "the missing-transcript refusal must name the recorded config dir"
+  assert_contains "$out" "$ordinary" "the missing-transcript refusal must name the ordinary config dir"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "a missing transcript must not stop the agent"
+  pass "fm-control resume: launches under the unique transcript store, or refuses both paths before stop"
+}
+
 test_account_move_resumes_restores_and_persists() {
   local dir id=account-proof out rc sid=8c7ad320-1111-4222-8333-444455558888 root
   dir=$(new_case account-move "$id")
@@ -3750,5 +3803,6 @@ test_resume_returns_the_recorded_session
 test_secondmate_plugins_survive_relaunch_and_resume
 test_resume_of_a_stopped_agent_relaunches_its_session
 test_resume_refuses_before_stop_without_a_session_or_resume_form
+test_resume_uses_the_config_dir_that_holds_the_session
 test_relaunch_reuses_recorded_loadout_and_workflows
 test_relaunch_refuses_a_slot_another_task_now_holds

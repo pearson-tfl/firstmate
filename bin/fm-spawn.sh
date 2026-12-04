@@ -3804,6 +3804,31 @@ WORKER_ACCOUNT_DECLARED=${WORKER_ACCOUNT%%$'\t'*}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT#*$'\t'}
 WORKER_ACCOUNT_PROVIDER=${WORKER_ACCOUNT_ROOT#*$'\t'}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT_ROOT%%$'\t'*}
+# Resume (fm-control.sh) already proved the unique transcript store. Launch
+# under that root even when the pin or lane still names another.
+if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] \
+   && [ -n "${FM_CONTROL_RESUME_CONFIG_DIR:-}" ]; then
+  if [ "$FM_CONTROL_RESUME_CONFIG_DIR" = default ]; then
+    WORKER_ACCOUNT_DECLARED=ordinary
+    WORKER_ACCOUNT_ROOT=
+    WORKER_ACCOUNT_PROVIDER=
+    WORKER_ACCOUNT=${WORKER_ACCOUNT:-$'ordinary\t\t'}
+  else
+    WORKER_ACCOUNT_ROOT=$FM_CONTROL_RESUME_CONFIG_DIR
+    case "$WORKER_ACCOUNT_DECLARED" in
+      cswap:*)
+        profile_root=$(fm_account_rules_profile "${WORKER_ACCOUNT_DECLARED#cswap:}" claude) \
+          || profile_root=
+        if [ -z "$profile_root" ] ||
+           [ "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$profile_root")" \
+             != "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$WORKER_ACCOUNT_ROOT")" ]; then
+          WORKER_ACCOUNT_DECLARED=ordinary
+          WORKER_ACCOUNT_PROVIDER=
+        fi
+        ;;
+    esac
+  fi
+fi
 # config/compact-adviser (header): a secondmate-only opt-in naming the key file.
 # Only the path is read here; the value is read by the launched shell.
 COMPACT_ADVISER_KEY_FILE=

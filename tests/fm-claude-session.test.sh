@@ -49,3 +49,48 @@ PY
 rc=$?
 [ "$rc" -eq 0 ] || fail "native Claude session public CLI tests failed"
 pass "native session verification binds the exact live process generation"
+
+python3 - "$ROOT" "$TMP_ROOT" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root, tmp = map(Path, sys.argv[1:])
+sid = '0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b'
+ordinary = tmp / 'ordinary'
+recorded = tmp / 'recorded'
+cmd = [sys.executable, str(root / 'bin/fm-claude-session.py'), 'transcript-root', sid]
+
+
+def plant(store):
+    dest = store / 'projects' / 'proj'
+    dest.mkdir(parents=True)
+    (dest / f'{sid}.jsonl').write_text('{}\n')
+
+
+def run(*roots):
+    return subprocess.run(cmd + [str(p) for p in roots], capture_output=True, text=True)
+
+
+plant(ordinary)
+none = run(recorded, ordinary)
+assert none.returncode == 0, none.stderr
+assert none.stdout.strip() == str(ordinary.resolve()), none.stdout
+
+plant(recorded)
+both = run(recorded, ordinary)
+assert both.returncode != 0, both.stdout
+assert str(recorded.resolve()) in both.stderr and str(ordinary.resolve()) in both.stderr, both.stderr
+
+empty = tmp / 'empty-a'
+other = tmp / 'empty-b'
+empty.mkdir()
+other.mkdir()
+missing = run(empty, other)
+assert missing.returncode != 0, missing.stdout
+assert str(empty.resolve()) in missing.stderr and str(other.resolve()) in missing.stderr, missing.stderr
+print('PASS: transcript-root unique ordinary, both, and neither')
+PY
+rc=$?
+[ "$rc" -eq 0 ] || fail "transcript-root public CLI tests failed"
+pass "transcript-root names the unique config dir that holds the session jsonl, or names both paths"

@@ -145,8 +145,15 @@
 #              rather than being appended to instructions the session already
 #              holds; and it refuses before anything stops when the adapter has
 #              no exact-session resume form, the task was launched from a raw
-#              command, or the record carries no session id. An agent already
-#              stopped with `exit` is simply relaunched on its session.
+#              command, the record carries no session id, or a Claude
+#              transcript is missing or present in more than one config dir
+#              (recorded account_root versus ordinary ~/.claude;
+#              bin/fm-claude-session.py transcript-root names both paths).
+#              A unique transcript launches under that store even when the
+#              recorded account pin names another. A failed resume on Orca
+#              rebinds terminal= to the unique live pane Orca still lists.
+#              An agent already stopped with `exit` is simply relaunched
+#              on its session.
 #              relaunch stays the default restart from the brief.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
@@ -1044,6 +1051,7 @@ relaunch_rollback() {
       esac
       ;;
     exited|launching)
+      rebind_failed_resume_orca_terminal || true
       if [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-agent-confirmed" || true
         echo "error: $ID's replacement is running on $TARGET_HARNESS, but transaction completion could not be persisted; its published record was retained for reconciliation" >&2
@@ -1328,6 +1336,60 @@ resume_preflight() {
     || die "task $ID records no agent session id (it was spawned before spawns fixed one), so there is no exact session to resume; relaunch it instead, which restarts it from its instructions"
   [ "$TARGET_HARNESS" = "$HARNESS" ] \
     || die "task $ID's configured runtime is now $TARGET_HARNESS, not the recorded $HARNESS, so its session cannot be resumed there; relaunch it to switch runtime"
+  if [ "$HARNESS" = claude ]; then
+    local recorded ordinary rec_canon ord_canon root
+    recorded=$(fm_meta_get "$META" account_root)
+    ordinary=$HOME/.claude
+    if [ -n "$recorded" ]; then
+      rec_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$recorded")
+      ord_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ordinary")
+      if [ "$rec_canon" != "$ord_canon" ]; then
+        if ! root=$(python3 "$SCRIPT_DIR/fm-claude-session.py" transcript-root \
+              "$RESUME_SESSION_ID" "$recorded" "$ordinary" 2>&1); then
+          die "${root#error: }"
+        fi
+        if [ "$root" = "$ord_canon" ]; then
+          export FM_CONTROL_RESUME_CONFIG_DIR=default
+        else
+          export FM_CONTROL_RESUME_CONFIG_DIR=$root
+        fi
+      fi
+    fi
+  fi
+}
+
+# rewrite_task_terminal <handle>: the one terminal= row becomes <handle>.
+rewrite_task_terminal() {
+  python3 - "$META" "$1" <<'PY' || return 1
+import os, pathlib, sys, tempfile
+path = pathlib.Path(sys.argv[1])
+rows = path.read_text().splitlines()
+if sum(row.startswith('terminal=') for row in rows) != 1:
+    raise SystemExit('ambiguous terminal record')
+fd, tmp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+try:
+    os.fchmod(fd, path.stat().st_mode & 0o777)
+    with os.fdopen(fd, 'w') as out:
+        out.write('\n'.join('terminal=' + sys.argv[2] if row.startswith('terminal=') else row for row in rows) + '\n')
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+}
+
+# A failed resume may have opened or remounted an Orca pane the record
+# still names by the previous handle. Point terminal= at the unique live pane.
+rebind_failed_resume_orca_terminal() {
+  local worktree candidate
+  [ "$BACKEND" = orca ] || return 0
+  [ "$RESUME" = 1 ] || return 0
+  worktree=$(fm_meta_get "$META" orca_worktree_id)
+  [ -n "$worktree" ] || return 0
+  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT") || return 0
+  [ "$candidate" != "$(fm_meta_get "$META" terminal)" ] || return 0
+  rewrite_task_terminal "$candidate" || return 1
+  T=$candidate
 }
 
 # write_resume_prompt: the first prompt of the resumed session - which already
@@ -1452,6 +1514,11 @@ reconcile_orca_restore() {
   [ "$rc" != 3 ] || return 1
   [ "$rc" = 0 ] || die "cannot identify exactly one connected restored pane for $ID in its recorded workspace; no terminal was opened or sent input"
   session=$(fm_meta_get "$META" agent_session_id)
+  if [ "$candidate" != "$T" ]; then
+    rewrite_task_terminal "$candidate" \
+      || die "could not rebind $ID to its restored pane"
+    T=$candidate
+  fi
   verdict=$(fm_backend_orca_exact_agent_state "$candidate" "$HARNESS" "$session") || true
   case "$verdict" in
     alive) ;;
@@ -1462,25 +1529,6 @@ reconcile_orca_restore() {
       ;;
     *) die "restored pane for $ID has an unverified or different live session; refusing to start another copy" ;;
   esac
-  if [ "$candidate" != "$T" ]; then
-    python3 - "$META" "$candidate" <<'PY' || die "could not rebind $ID to its restored pane"
-import os, pathlib, sys, tempfile
-path = pathlib.Path(sys.argv[1])
-rows = path.read_text().splitlines()
-if sum(row.startswith('terminal=') for row in rows) != 1:
-    raise SystemExit('ambiguous terminal record')
-fd, tmp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
-try:
-    os.fchmod(fd, path.stat().st_mode & 0o777)
-    with os.fdopen(fd, 'w') as out:
-        out.write('\n'.join('terminal=' + sys.argv[2] if row.startswith('terminal=') else row for row in rows) + '\n')
-    os.replace(tmp, path)
-finally:
-    if os.path.exists(tmp):
-        os.unlink(tmp)
-PY
-    T=$candidate
-  fi
   [ "$verdict" = alive ] && [ "$RESUME" = 1 ] || return 1
   echo "already-resumed $ID harness=$HARNESS session=$session endpoint=$T"
   return 0

@@ -944,6 +944,58 @@ C
   pass 'spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal'
 }
 
+test_failed_resume_rebinds_meta_to_the_live_orca_pane() {
+  local id=orcarebindz1 proj wt state data config out rc
+  proj="$TMP_ROOT/rebind-project"; wt="$TMP_ROOT/rebind-wt"
+  state="$TMP_ROOT/rebind-state"; data="$TMP_ROOT/rebind-data"
+  config="$TMP_ROOT/rebind-config"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  orca_case failed-resume-rebind
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+handle=${ORCA_LIVE_HANDLE:-term-live}
+case "$1 $2" in
+  'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"%s","worktreeId":"wt-rebind::/orca/wt-rebind","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$handle" "$RESTORE_WORKSPACE" ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"wt-rebind::/orca/wt-rebind","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$handle" "$RESTORE_WORKSPACE" ;;
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["➜  restored git:(task)"]}}}\n' ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  'terminal send') printf '{"ok":true}\n' ;;
+  'terminal wait') printf '{"ok":true,"result":{"wait":{"status":"running"}}}\n' ;;
+  'terminal close') printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  {
+    printf 'window=fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\n' "$wt" "$proj"
+    printf 'harness=claude\nkind=ship\nmode=no-mistakes\nyolo=off\n'
+    printf 'model=default\neffort=default\nbackend=orca\n'
+    printf 'terminal=term-stale\norca_worktree_id=wt-rebind::/orca/wt-rebind\n'
+    printf 'agent_session_id=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b\n'
+  } > "$state/$id.meta"
+  mkdir -p "$SPAWN_HOME/.claude/projects/proj"
+  printf '{}\n' > "$SPAWN_HOME/.claude/projects/proj/0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b.jsonl"
+  out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+    RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
+    FM_ORCA_LOG="$LOG" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    python3 "$ROOT/tests/orca-shell-fixture.py" term-live \
+    "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
+  expect_code 1 "$rc" "resume without a live agent should fail: $out"
+  assert_grep 'terminal=term-live' "$state/$id.meta" \
+    "a failed resume must record the unique live Orca pane, not the stale handle"$'\n'"$out"$'\n'"$(cat "$state/$id.meta")"
+  assert_no_grep 'terminal=term-stale' "$state/$id.meta" "stale handle must not remain after a failed resume"
+  rm -rf "/tmp/fm-$id"
+  pass 'failed Orca resume rebinds the task record to the unique live pane'
+}
+
 # Real Orca worktree create opens a first untitled terminal and omits its
 # handle from the JSON. Spawn then creates the titled worker. After that
 # worker is a proven fresh shell, extras in the new worktree close; a
@@ -2265,6 +2317,7 @@ test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
 test_spawn_writes_orca_metadata_and_launches_harness codex
 test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal
+test_failed_resume_rebinds_meta_to_the_live_orca_pane
 test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_secondmate_opens_terminal_in_home ambiguous
