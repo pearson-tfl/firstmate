@@ -496,7 +496,7 @@ print_open_decisions_section() {
   [ -n "$open" ] || return 0
   while IFS=$(printf '\t') read -r task key verb note; do
     [ -n "$task" ] || continue
-    if fm_notion_held_match "$task" "$key"; then
+    if fm_notion_held_match "$task" "$key" "$note"; then
       notion_ids="$notion_ids$FM_NOTION_HELD_MATCH
 "
       continue

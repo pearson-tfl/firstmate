@@ -3,9 +3,10 @@
 # fm_notion_held_load [backlog]: read this home's local markdown backlog once
 # per rendering process; no board config, network, tasks CLI, or receipt needed.
 # Only queued captain holds qualify. In-flight rows are never omitted.
-# fm_notion_held_match <task> [key]: set FM_NOTION_HELD_MATCH to the held id for
+# fm_notion_held_match <task> [key] [note]: set FM_NOTION_HELD_MATCH to the held id for
 # a direct task, an inventory key (including legacy <origin>-decision-<key>),
-# or a forwarded captain-hold-<id>-<occurrence> decision.
+# or a forwarded captain-hold-<id>-<occurrence> decision. A forwarded hold
+# with a card in its note qualifies even when its task belongs to another home.
 # fm_notion_held_filter_toon: omit matching listing rows and print one count.
 # None of these functions changes the backlog, status fold, or acknowledgements.
 
@@ -38,7 +39,7 @@ fm_notion_held_load() {
 }
 
 fm_notion_held_match() {
-  local task=$1 key=${2:-} id occurrence
+  local task=$1 key=${2:-} note=${3:-} id occurrence
   FM_NOTION_HELD_MATCH=''
   while IFS= read -r id; do
     [ -n "$id" ] || continue
@@ -52,6 +53,12 @@ fm_notion_held_match() {
         FM_NOTION_HELD_MATCH=$id; return 0 ;;
     esac
   done <<< "$FM_NOTION_HELD_IDS"
+  if [[ "$key" =~ ^captain-hold-([A-Za-z0-9][A-Za-z0-9._-]*)-[0-9]+$ ]]; then
+    id=${BASH_REMATCH[1]}
+    if [ -n "$(fm_notion_card_id "$note" text)" ]; then
+      FM_NOTION_HELD_MATCH=$id; return 0
+    fi
+  fi
   return 1
 }
 
@@ -65,7 +72,7 @@ fm_notion_held_filter_status() {
   while IFS= read -r line || [ -n "$line" ]; do
     key=''
     if [[ "$line" =~ \[key=([^]]+)\] ]]; then key=${BASH_REMATCH[1]}; fi
-    if fm_notion_held_match "$task" "$key"; then
+    if fm_notion_held_match "$task" "$key" "$line"; then
       ids="$ids$FM_NOTION_HELD_MATCH
 "
     else

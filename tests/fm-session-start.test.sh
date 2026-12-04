@@ -2666,7 +2666,7 @@ EOF
   printf 'kind=ship\nwindow=\n' > "$home/state/held-queued.meta"
   printf 'needs-decision [key=url]: Held queued work\n' > "$home/state/held-queued.status"
   printf 'needs-decision [key=id]: Extra card question\n' > "$home/state/extra-card.status"
-  printf 'needs-decision [key=captain-hold-extra-card-1]: Forwarded card detail\nblocked [key=other]: Parent local blocker\n' > "$home/state/parent.status"
+  printf 'needs-decision [key=captain-hold-extra-card-1]: Forwarded card detail\nneeds-decision [key=captain-hold-remote-call-2]: Remote card detail https://www.notion.so/dddddddddddddddddddddddddddddddd\nblocked [key=other]: Parent local blocker\n' > "$home/state/parent.status"
   printf 'needs-decision [key=local]: Visible local question\n' > "$home/state/uncarded.status"
   rows=$(printf '%s\n' '  extra-card,queued,ship,firstmate,Extra card question,compact-startup,captain,later' '  uncarded,queued,ship,firstmate,Visible local question,none,captain,later')
   for backend in tasks manual; do
@@ -2680,6 +2680,7 @@ EOF
       assert_not_contains "$out" 'Held queued work' "$backend/$mode: held lane or backlog leaked"
       assert_not_contains "$out" 'Extra card question' "$backend/$mode: orphan or backlog leaked"
       assert_not_contains "$out" 'Forwarded card detail' "$backend/$mode: parent history leaked"
+      assert_not_contains "$out" 'Remote card detail' "$backend/$mode: another home\u0027s forwarded hold leaked"
       assert_contains "$out" '2 held on Notion cards (not listed)' "$backend/$mode: missing count"
       assert_contains "$out" 'Visible local question' "$backend/$mode: uncarded item lost"
       assert_contains "$out" 'Parent local blocker' "$backend/$mode: unrelated parent decision lost"

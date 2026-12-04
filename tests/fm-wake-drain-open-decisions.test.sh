@@ -69,16 +69,17 @@ test_card_cited_holds_are_counted_without_board_access() {
 EOF
   printf 'needs-decision [key=one]: card detail\nblocked [key=two]: another card detail\n' > "$home/state/card.status"
   printf 'needs-decision [key=captain-hold-bare-1]: forwarded bare detail\nneeds-decision [key=bare]: inventory bare detail\nneeds-decision [key=legacy]: legacy card detail\nblocked [key=unrelated]: unrelated blocker\n' > "$home/state/parent.status"
+  printf 'needs-decision [key=captain-hold-remote-call-2]: captain hold remote-call: Remote card detail https://www.notion.so/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n' > "$home/state/mate.status"
   printf 'needs-decision [key=local]: local detail\n' > "$home/state/local.status"
   printf 'needs-decision [key=active]: active detail\n' > "$home/state/active.status"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$DRAIN" > "$out" || fail "card hold drain failed"
-  assert_grep '3 held on Notion cards (not listed)' "$out" "card holds were not counted once per held item"
+  assert_grep '4 held on Notion cards (not listed)' "$out" "card holds were not counted once per held item"
   if grep -E 'card detail|forwarded bare detail|inventory bare detail' "$out"; then fail "card-linked decision leaked"; fi
   assert_grep 'local detail' "$out" "uncarded decision disappeared"
   assert_grep 'active detail' "$out" "in-flight decision disappeared"
   assert_grep 'unrelated blocker' "$out" "unrelated parent decision disappeared"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$DRAIN" --render-open-decisions > "$out" || fail "read-only render failed"
-  assert_grep '3 held on Notion cards (not listed)' "$out" "read-only projection differs"
+  assert_grep '4 held on Notion cards (not listed)' "$out" "read-only projection differs"
   assert_grep 'card detail' "$home/state/card.status" "presentation changed durable decisions"
   pass "card-linked captain holds count without a board, preserving active and unrelated decisions"
 }
