@@ -268,14 +268,13 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
 
 # Reclaim only a unique, connected local pane in the recorded workspace.
 # Orca lists a live PTY as orphaned when its renderer tab/leaf is not
-# mounted (typical after an app restart); connected still means the PTY
-# accepts input, so that unique pane is adopted. Exit 3 means there are
-# no terminals; every ambiguous/incomplete answer refuses (1), never
-# authorizing a fresh terminal beside a restored one.
-fm_backend_orca_restore_target() {  # <worktree-id> <worktree-path>
-  local out
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
-  printf '%s' "$out" | node -e '
+# mounted (typical after an app restart). connected still means the PTY
+# accepts input; terminal switch remounts that unique pane, then the
+# listing must show orphaned false. Exit 3 means there are no terminals;
+# every ambiguous/incomplete answer refuses (1), never authorizing a
+# fresh terminal beside a restored one.
+fm_backend_orca_restore_pick() {  # <worktree-id> <worktree-path>  -> handle<TAB>true|false
+  node -e '
 const fs = require("fs");
 try {
   const d = JSON.parse(fs.readFileSync(0, "utf8")), r = d.result;
@@ -286,9 +285,26 @@ try {
   if (t.worktreeId !== process.argv[1] || t.worktreePath !== process.argv[2] ||
       t.executionHostId !== "local" || t.connected !== true || typeof t.orphaned !== "boolean" ||
       typeof t.handle !== "string" || !/^term[_-][A-Za-z0-9_-]+$/.test(t.handle)) process.exit(1);
-  process.stdout.write(t.handle);
+  process.stdout.write(t.handle + "\t" + String(t.orphaned));
 } catch (_) { process.exit(1); }
 ' "$1" "$2"
+}
+
+fm_backend_orca_restore_target() {  # <worktree-id> <worktree-path>
+  local out pick handle orphaned
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+  pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$1" "$2") || return
+  handle=${pick%%$'\t'*}
+  orphaned=${pick#*$'\t'}
+  if [ "$orphaned" = true ]; then
+    out=$(fm_backend_orca_cli terminal switch --terminal "$handle" --json) || return 1
+    printf '%s' "$out" | fm_backend_orca_json_ok || return 1
+    out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+    pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$1" "$2") || return 1
+    [ "${pick%%$'\t'*}" = "$handle" ] || return 1
+    [ "${pick#*$'\t'}" = false ] || return 1
+  fi
+  printf '%s' "$handle"
 }
 
 # Agent proof uses exact kernel environment/session. Restored shell proof uses

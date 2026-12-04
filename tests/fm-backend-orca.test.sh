@@ -2180,21 +2180,28 @@ test_dispatcher_sources_orca_and_routes_primitives() {
 }
 
 test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
-  local out rc mode rows
+  local out rc mode rows mounted orphaned log
   orca_case restore-target
+  mounted='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
   for mode in unique unique-orphan duplicate remote truncated wrong-workspace disconnected; do
-    rows='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
+    rows=$mounted
     case "$mode" in
-      unique-orphan) rows=${rows/\"orphaned\":false/\"orphaned\":true} ;;
-      duplicate) rows="$rows,$rows" ;;
-      remote) rows=${rows/local/remote} ;;
-      wrong-workspace) rows=${rows/wt-exact/wt-other} ;;
-      disconnected) rows=${rows/\"connected\":true/\"connected\":false} ;;
+      unique-orphan) rows=${mounted/\"orphaned\":false/\"orphaned\":true} ;;
+      duplicate) rows="$mounted,$mounted" ;;
+      remote) rows=${mounted/local/remote} ;;
+      wrong-workspace) rows=${mounted/wt-exact/wt-other} ;;
+      disconnected) rows=${mounted/\"connected\":true/\"connected\":false} ;;
     esac
+    rm -f "$RESP/.count" "$RESP/"*.out
     printf '{"ok":true,"result":{"truncated":%s,"terminals":[%s]}}\n' "$([ "$mode" = truncated ] && echo true || echo false)" "$rows" > "$RESP/1.out"
-    rm -f "$RESP/.count"
+    if [ "$mode" = unique-orphan ]; then
+      printf '{"ok":true,"result":{"focus":{"handle":"term-restored","navigated":true}}}\n' > "$RESP/2.out"
+      printf '{"ok":true,"result":{"truncated":false,"terminals":[%s]}}\n' "$mounted" > "$RESP/3.out"
+    fi
+    : > "$LOG"
     out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
       bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat' "$ROOT" 2>/dev/null); rc=$?
+    log=$(cat "$LOG")
     case "$mode" in
       unique|unique-orphan)
         expect_code 0 "$rc" "one restored $mode pane should be reclaimed: $out"
@@ -2204,8 +2211,15 @@ test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
         [ "$rc" -ne 0 ] || fail "must refuse $mode, got $out"
         ;;
     esac
+    if [ "$mode" = unique-orphan ]; then
+      assert_contains "$log" $'orca\x1f''terminal'$'\x1f''switch'$'\x1f''--terminal'$'\x1f''term-restored'$'\x1f''--json' \
+        "an orphaned connected pane must be remounted through terminal switch"
+    else
+      assert_not_contains "$log" $'orca\x1f''terminal'$'\x1f''switch' \
+        "$mode must not remount a pane"
+    fi
   done
-  pass 'restore target is unique, complete, local, connected and in the recorded workspace, including an orphaned connected pane'
+  pass 'restore target is unique, complete, local, connected and in the recorded workspace; an orphaned connected pane is remounted then adopted'
 }
 
 test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace
