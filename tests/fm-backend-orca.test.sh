@@ -2182,26 +2182,30 @@ test_dispatcher_sources_orca_and_routes_primitives() {
 test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
   local out rc mode rows
   orca_case restore-target
-  for mode in unique duplicate remote orphan truncated wrong-workspace; do
+  for mode in unique unique-orphan duplicate remote truncated wrong-workspace disconnected; do
     rows='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
     case "$mode" in
+      unique-orphan) rows=${rows/\"orphaned\":false/\"orphaned\":true} ;;
       duplicate) rows="$rows,$rows" ;;
       remote) rows=${rows/local/remote} ;;
-      orphan) rows=${rows/\"orphaned\":false/\"orphaned\":true} ;;
       wrong-workspace) rows=${rows/wt-exact/wt-other} ;;
+      disconnected) rows=${rows/\"connected\":true/\"connected\":false} ;;
     esac
     printf '{"ok":true,"result":{"truncated":%s,"terminals":[%s]}}\n' "$([ "$mode" = truncated ] && echo true || echo false)" "$rows" > "$RESP/1.out"
     rm -f "$RESP/.count"
     out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
       bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat' "$ROOT" 2>/dev/null); rc=$?
-    if [ "$mode" = unique ]; then
-      expect_code 0 "$rc" "one restored pane should be reclaimed: $out"
-      [ "$out" = term-restored ] || fail "wrong restored handle: $out"
-    else
-      [ "$rc" -ne 0 ] || fail "must refuse $mode, got $out"
-    fi
+    case "$mode" in
+      unique|unique-orphan)
+        expect_code 0 "$rc" "one restored $mode pane should be reclaimed: $out"
+        [ "$out" = term-restored ] || fail "wrong restored handle for $mode: $out"
+        ;;
+      *)
+        [ "$rc" -ne 0 ] || fail "must refuse $mode, got $out"
+        ;;
+    esac
   done
-  pass 'restore target is unique, complete, local, connected and in the recorded workspace'
+  pass 'restore target is unique, complete, local, connected and in the recorded workspace, including an orphaned connected pane'
 }
 
 test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace

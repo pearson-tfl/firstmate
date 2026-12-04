@@ -267,8 +267,11 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
 }
 
 # Reclaim only a unique, connected local pane in the recorded workspace.
-# Exit 3 means there are no terminals; every ambiguous/incomplete answer
-# refuses (1), never authorizing a fresh terminal beside a restored one.
+# Orca lists a live PTY as orphaned when its renderer tab/leaf is not
+# mounted (typical after an app restart); connected still means the PTY
+# accepts input, so that unique pane is adopted. Exit 3 means there are
+# no terminals; every ambiguous/incomplete answer refuses (1), never
+# authorizing a fresh terminal beside a restored one.
 fm_backend_orca_restore_target() {  # <worktree-id> <worktree-path>
   local out
   out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
@@ -281,7 +284,7 @@ try {
   if (r.terminals.length !== 1) process.exit(1);
   const t = r.terminals[0];
   if (t.worktreeId !== process.argv[1] || t.worktreePath !== process.argv[2] ||
-      t.executionHostId !== "local" || t.connected !== true || t.orphaned !== false ||
+      t.executionHostId !== "local" || t.connected !== true || typeof t.orphaned !== "boolean" ||
       typeof t.handle !== "string" || !/^term[_-][A-Za-z0-9_-]+$/.test(t.handle)) process.exit(1);
   process.stdout.write(t.handle);
 } catch (_) { process.exit(1); }
