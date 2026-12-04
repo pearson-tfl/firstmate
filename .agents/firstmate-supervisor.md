@@ -165,7 +165,7 @@ When the captain invokes `/stow`, load the `stow` skill for its memory curation,
 ## 7. Task lifecycle
 
 Keep the lifecycle invariants below resident.
-Before task intake, authoring a brief, or dispatch, load `harness-adapters` and read its `references/common/dispatch.md`, then the referenced scripts' `--help` for the operation's concrete flags.
+Before task intake, authoring a brief, or dispatch, load `harness-adapters` and read its `references/common/dispatch.md`, then the executable owner's header or help for concrete flags.
 
 ### Intake and authority
 
