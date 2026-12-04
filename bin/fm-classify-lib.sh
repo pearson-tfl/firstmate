@@ -2605,18 +2605,60 @@ status_span_has_actionable() {  # <status-file> <start-offset>
 # NOT a pure read: fm-crew-state.sh may make a bounded no-mistakes call, so callers
 # run it only on no-verb signal and first-sighting stale paths, never every wake.
 # FM_CREW_STATE_BIN lets tests stub the verdict.
-crew_absorb_class() {  # <id>
+# FM_CREW_STATE_MEMO=1 keeps one computed line per id in this process until
+# crew_state_memo_reset, so a poll that asks absorb, paused, and validating
+# about the same task pays one reader exec rather than one per helper. The
+# class token is also stored in CREW_ABSORB_CLASS so watchers need not wrap
+# these helpers in $(...).
+CREW_STATE_LINE=
+CREW_ABSORB_CLASS=
+_FM_CREW_STATE_MEMO_TABLE=
+
+crew_state_memo_reset() {
+  _FM_CREW_STATE_MEMO_TABLE=
+  CREW_STATE_LINE=
+  CREW_ABSORB_CLASS=
+}
+
+# Load CREW_STATE_LINE for <id> from the memo or one FM_CREW_STATE_BIN exec.
+_crew_state_line_load() {  # <id>
+  local id=$1 rec prefix
+  CREW_STATE_LINE=
+  [ -n "$id" ] || return 0
+  if [ "${FM_CREW_STATE_MEMO:-0}" = 1 ]; then
+    prefix="$id"$'\t'
+    while IFS= read -r rec; do
+      case "$rec" in
+        "$prefix"*) CREW_STATE_LINE=${rec#"$prefix"}; return 0 ;;
+      esac
+    done <<EOF
+${_FM_CREW_STATE_MEMO_TABLE}
+EOF
+  fi
+  CREW_STATE_LINE=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || CREW_STATE_LINE=
+  if [ "${FM_CREW_STATE_MEMO:-0}" = 1 ]; then
+    _FM_CREW_STATE_MEMO_TABLE="${_FM_CREW_STATE_MEMO_TABLE}${id}"$'\t'"${CREW_STATE_LINE}"$'\n'
+  fi
+}
+
+_crew_absorb_class_compute() {  # <id>
   local id=$1 line state src
-  [ -n "$id" ] || { printf 'none'; return; }
-  line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
-  case "$line" in state:*) ;; *) printf 'none'; return ;; esac
+  CREW_ABSORB_CLASS=none
+  [ -n "$id" ] || return 0
+  _crew_state_line_load "$id"
+  line=$CREW_STATE_LINE
+  case "$line" in state:*) ;; *) return 0 ;; esac
   state=${line#state: }; state=${state%% *}
-  if [ "$state" = paused ]; then printf 'paused'; return; fi
+  if [ "$state" = paused ]; then CREW_ABSORB_CLASS=paused; return 0; fi
   if [ "$state" = working ]; then
     src=${line#*source: }; src=${src%% *}
-    case "$src" in run-step|pane) printf 'working'; return ;; esac
+    case "$src" in run-step|pane) CREW_ABSORB_CLASS=working; return 0 ;; esac
   fi
-  printf 'none'
+}
+
+crew_absorb_class() {  # <id>
+  _crew_absorb_class_compute "$1"
+  printf '%s' "$CREW_ABSORB_CLASS"
 }
 
 # 0 if crew <id> shows POSITIVE evidence it is still working (crew_absorb_class
@@ -2630,14 +2672,16 @@ crew_absorb_class() {  # <id>
 # line does not override an active run. See crew_absorb_class for the exact
 # working/paused/none decision.
 crew_is_provably_working() {  # <id>
-  [ "$(crew_absorb_class "$1")" = working ]
+  _crew_absorb_class_compute "$1"
+  [ "$CREW_ABSORB_CLASS" = working ]
 }
 
 # 0 if crew <id>'s authoritative current state is a declared external-wait pause.
 # The stale path absorbs such a crew (on a long re-surface cadence) instead of
 # escalating a possible wedge.
 crew_is_paused() {  # <id>
-  [ "$(crew_absorb_class "$1")" = paused ]
+  _crew_absorb_class_compute "$1"
+  [ "$CREW_ABSORB_CLASS" = paused ]
 }
 
 # The one spelling of bin/fm-crew-state.sh's canonical separator and positive
@@ -2693,7 +2737,8 @@ FM_GATE_HUMAN_DECISION='ask-user: authority decision'
 crew_gate_awaits_human_decision() {  # <id> -> <run-id> on stdout
   local id=$1 line state src rest part human='' run=''
   [ -n "$id" ] || return 1
-  line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  _crew_state_line_load "$id"
+  line=$CREW_STATE_LINE
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = parked ] || return 1
@@ -2724,7 +2769,8 @@ crew_gate_awaits_human_decision() {  # <id> -> <run-id> on stdout
 crew_run_is_validating() {  # <id> -> "<run-id> <step>" on stdout
   local id=$1 line state src rest part step='' run=''
   [ -n "$id" ] || return 1
-  line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  _crew_state_line_load "$id"
+  line=$CREW_STATE_LINE
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = working ] || return 1

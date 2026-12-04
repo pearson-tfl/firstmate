@@ -199,6 +199,8 @@
 #
 # `diverged` is the read-only guard over the seam between the two records of
 # one captain call. See "record divergence" beside command_diverged below.
+# Unchanged status and backlog inputs reuse the last report from
+# state/.diverged-cache.* rather than walking the backlog again.
 #
 # Resolution records: the block written into the body names this script, the
 # decision digest, and a `Resolution mode:` of answered, released, repaired, or
@@ -2107,8 +2109,30 @@ list_has_line() {  # <newline-separated-list> <value>
   esac
 }
 
+# Inputs the diverged report depends on: each status log plus the markdown
+# backlog when that file exists. A matching fingerprint reuses the last report
+# instead of walking tasks-axi again on every drain.
+diverged_input_fingerprint() {
+  local files=() f
+  for f in "$STATE"/*.status; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    files+=("$f")
+  done
+  [ -f "$DATA/backlog.md" ] && [ ! -L "$DATA/backlog.md" ] && files+=("$DATA/backlog.md")
+  if [ "${#files[@]}" -eq 0 ]; then
+    printf 'empty\n'
+    return 0
+  fi
+  if [ "${_FM_CLASSIFY_UNAME_S:-}" = Darwin ]; then
+    LC_ALL=C /usr/bin/stat -f $'%N\t%m:%z' -- "${files[@]}" 2>/dev/null || true
+  else
+    LC_ALL=C stat -c $'%n\t%Y:%s' -- "${files[@]}" 2>/dev/null || true
+  fi
+}
+
 command_diverged() {
   local ids resolve f origin tokens id keys key show title
+  local fp cache_fp cache_body tmp report=''
   [ "$#" -eq 0 ] || { usage >&2; exit 2; }
   # Both records must belong to the SAME home or the comparison is meaningless:
   # tasks-axi reads $FM_HOME's backlog, so a state dir pointed somewhere else
@@ -2116,6 +2140,21 @@ command_diverged() {
   # production caller pairs the two; a mismatch stays silent rather than
   # inventing a cross-home divergence.
   [ "$STATE" = "$FM_HOME/state" ] || return 0
+  cache_fp="$STATE/.diverged-cache.fp"
+  cache_body="$STATE/.diverged-cache.body"
+  fp=$(diverged_input_fingerprint)
+  if [ "${FM_DIVERGED_CACHE:-1}" != 0 ] && [ -f "$cache_fp" ] && [ -f "$cache_body" ]; then
+    tmp=$(mktemp "$STATE/.diverged-cache.XXXXXX") || tmp=
+    if [ -n "$tmp" ]; then
+      printf '%s\n' "$fp" > "$tmp"
+      if cmp -s "$tmp" "$cache_fp"; then
+        rm -f -- "$tmp"
+        cat "$cache_body"
+        return 0
+      fi
+      rm -f -- "$tmp"
+    fi
+  fi
   # A read-only listing on a per-wake path, so it skips the mutation-oriented
   # compatibility floor and its extra probes: a listing this parser cannot read
   # simply yields no candidates and the report stays silent.
@@ -2148,7 +2187,7 @@ command_diverged() {
         # TAB-separated, so it goes through the same sanitizer every other
         # emitted field uses rather than being trusted to stay one clean line.
         title=$(sanitize_field "$(show_field_value "$show" title)")
-        printf '%s\t%s\t%s\t%s\n' "$id" "$origin" "$key" "$title"
+        report="$report$id"$'\t'"$origin"$'\t'"$key"$'\t'"$title"$'\n'
         break
       done <<INNER
 $keys
@@ -2157,6 +2196,17 @@ INNER
 $ids
 EOF
   done
+  if [ "${FM_DIVERGED_CACHE:-1}" != 0 ]; then
+    tmp=$(mktemp "$STATE/.diverged-cache.XXXXXX") || tmp=
+    if [ -n "$tmp" ]; then
+      printf '%s\n' "$fp" > "$tmp.fp"
+      printf '%s' "$report" > "$tmp.body"
+      mv -f -- "$tmp.fp" "$cache_fp"
+      mv -f -- "$tmp.body" "$cache_body"
+      rm -f -- "$tmp"
+    fi
+  fi
+  printf '%s' "$report"
 }
 
 # Still an open captain call? Exit 0 yes, 1 no, 2 cannot tell (see the header).

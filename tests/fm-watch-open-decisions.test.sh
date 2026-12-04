@@ -188,6 +188,31 @@ test_timed_cursor_retirement() {
   pass "task retirement removes the timed cursor and ends reminders"
 }
 
+test_idle_tick_keeps_the_reminder_ledger() {
+  local ino next
+  reset_case
+  touch "$CONFIG/open-decision-reminders"
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
+  open_decision_reminder_tick 1099
+  [ -f "$STATE/.open-decision-reminders" ] || fail "idle tick did not write the reminder ledger"
+  if [ "$(uname -s)" = Darwin ]; then
+    ino=$(/usr/bin/stat -f %i "$STATE/.open-decision-reminders")
+  else
+    ino=$(stat -c %i "$STATE/.open-decision-reminders")
+  fi
+  cp "$STATE/.open-decision-reminders" "$TMP_ROOT/ledger.copy"
+  open_decision_reminder_tick 1099
+  if [ "$(uname -s)" = Darwin ]; then
+    next=$(/usr/bin/stat -f %i "$STATE/.open-decision-reminders")
+  else
+    next=$(stat -c %i "$STATE/.open-decision-reminders")
+  fi
+  cmp -s "$TMP_ROOT/ledger.copy" "$STATE/.open-decision-reminders" \
+    || fail "an unchanged reminder tick rewrote the ledger bytes"
+  [ "$next" = "$ino" ] || fail "an unchanged reminder tick replaced the ledger inode $ino -> $next"
+  pass "an idle reminder tick does not rewrite an unchanged ledger"
+}
+
 test_watcher_loop() {
   local dir="$TMP_ROOT/watcher-loop" pid i=0
   mkdir -p "$dir/state" "$dir/config"
@@ -215,4 +240,5 @@ test_watcher_loop() {
 fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct \
   test_numeric_tasks_are_distinct test_resolution_and_reopen \
   test_wait_exemptions test_unknown_times_and_keyless test_timed_fold_is_incremental \
-  test_invalid_settings test_timed_cursor_retirement test_watcher_loop
+  test_invalid_settings test_timed_cursor_retirement test_idle_tick_keeps_the_reminder_ledger \
+  test_watcher_loop

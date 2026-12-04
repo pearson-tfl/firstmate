@@ -2545,6 +2545,38 @@ EOF
   pass "a status resolution over a still-open captain-held task is signalled, not closed"
 }
 
+test_diverged_report_reuses_unchanged_inputs() {
+  local home id out1 out2 out3
+  home=$(make_home divergence-cache)
+  id=sample-route-review
+  tasks_in "$home" add "$id" "Investigate sample routing" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  run_captain "$home" hold sample-route-call \
+    --title "Choose route: north or south" --reason "captain route choice pending" \
+    --repo sample --origin "$id" >/dev/null \
+    || fail "could not register the collapsed-identity captain call"
+  cat > "$home/state/$id.status" <<'EOF'
+needs-decision [key=sample-route-call]: north or south
+resolved [key=sample-route-call]: answered: north
+EOF
+  out1=$(run_captain "$home" diverged) || fail "first diverged read failed"
+  printf '%s\n' "$out1" | grep -F "sample-route-call	$id	sample-route-call" >/dev/null \
+    || fail "the first diverged read missed the call: $out1"
+  out2=$(PATH="$home/fakebin:/usr/bin:/bin" REAL_TASKS_AXI='' \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" diverged) \
+    || fail "cached diverged read failed"
+  [ "$out1" = "$out2" ] || fail "cached diverged output drifted: $out2"
+  printf '\nworking: still going\n' >> "$home/state/$id.status"
+  out3=$(PATH="$home/fakebin:/usr/bin:/bin" REAL_TASKS_AXI='' \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" diverged) \
+    || fail "invalidated diverged read failed"
+  [ -z "$out3" ] || fail "a status change kept a cached diverged report: $out3"
+  pass "diverged reuses the last report until a status or backlog input changes"
+}
+
 # The false-signal boundary, driven by the shapes that are genuinely fine. A
 # captain call whose deliverable IS the decision has no routed work item at all,
 # and that is legitimate: routed work must never be part of the test. Nor may a
@@ -5034,6 +5066,7 @@ test_board_answer_reaches_the_keyed_answer_intake
 test_chat_channel_feeds_the_same_keyed_answer_intake
 test_origin_slug_validation_precedes_path_construction
 test_status_resolution_over_an_open_hold_is_signalled
+test_diverged_report_reuses_unchanged_inputs
 test_legitimate_holds_produce_no_divergence_signal
 test_teardown_never_closes_a_captain_held_task
 test_retained_row_artifacts_survive_captain_answers

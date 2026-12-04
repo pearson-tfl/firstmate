@@ -421,6 +421,13 @@ HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
 case "$HOME_SUMMARY_INTERVAL" in
   ''|*[!0-9]*|0) HOME_SUMMARY_INTERVAL=300 ;;
 esac
+# Minimum age of a published ledger before a status-signal retrigger starts
+# another snapshot. 0 disables the gap (tests). Invalid values use 60.
+# The periodic path still uses HOME_SUMMARY_INTERVAL and is unchanged.
+HOME_SUMMARY_SIGNAL_GAP=${FM_HOME_SUMMARY_SIGNAL_GAP:-60}
+case "$HOME_SUMMARY_SIGNAL_GAP" in
+  ''|*[!0-9]*) HOME_SUMMARY_SIGNAL_GAP=60 ;;
+esac
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
@@ -3295,43 +3302,59 @@ clear_pause_tracking() {  # <window-key>
 # After fm-crew-state has fallen back to stopped or unknown, paused classification is
 # recovered only for a confidently dead ordinary crew, or for a secondmate, whose
 # endpoint liveness this function deliberately never reads.
+pause_state_emit() {  # <class>
+  PAUSE_STATE_CLASS=$1
+  printf '%s' "$1"
+}
+
 pause_state_class() {  # <window> <task>
-  local win=$1 task=$2 key last recheck_file class agent_alive kind
-  key=$(window_key "$win")
-  last=$(status_declared_wait_line "$STATE/$task.status")
+  local win=$1 task=$2 key last recheck_file class agent_alive kind recheck_age
+  PAUSE_STATE_CLASS=
+  window_key_to key "$win"
+  if [ "${WF_TASK:-}" = "$task" ]; then
+    last=${WS_WAIT:-}
+    kind=${WF_KIND:-}
+  else
+    watch_window_facts "$win"
+    watch_status_facts "$STATE/$task.status"
+    last=$WS_WAIT
+    kind=$WF_KIND
+  fi
   recheck_file="$STATE/.paused-rechecked-$key"
   if ! status_is_paused_or_captain_held "$last"; then
     rm -f "$recheck_file"
-    crew_absorb_class "$task"
+    _crew_absorb_class_compute "$task"
+    pause_state_emit "$CREW_ABSORB_CLASS"
     return
   fi
   # Read once past the declared-wait gate and reused by both liveness gates below,
   # so a mate's stale poll costs one metadata scan rather than one per gate, and the
   # far more common no-declaration path above still costs none.
-  kind=$(window_kind "$win")
-  if [ -e "$STATE/.paused-$key" ] && [ "$(age_of "$recheck_file")" -lt "$STALE_ESCALATE_SECS" ]; then
+  age_of_to recheck_age "$recheck_file"
+  if [ -e "$STATE/.paused-$key" ] && [ "$recheck_age" -lt "$STALE_ESCALATE_SECS" ]; then
     if [ "$kind" != secondmate ]; then
-      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(fm_backend_agent_alive "${WF_BACKEND:-$(window_backend "$win")}" "$win" 2>/dev/null) || agent_alive=unknown
       if [ "$agent_alive" != dead ]; then
         rm -f "$recheck_file"
-        printf 'none'
+        pause_state_emit none
         return
       fi
     fi
-    printf 'paused'
+    pause_state_emit paused
     return
   fi
-  class=$(crew_absorb_class "$task")
+  _crew_absorb_class_compute "$task"
+  class=$CREW_ABSORB_CLASS
   if [ "$class" = working ]; then
     rm -f "$recheck_file"
-    printf 'working'
+    pause_state_emit working
     return
   fi
   if [ "$kind" != secondmate ]; then
-    agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+    agent_alive=$(fm_backend_agent_alive "${WF_BACKEND:-$(window_backend "$win")}" "$win" 2>/dev/null) || agent_alive=unknown
     if [ "$agent_alive" != dead ]; then
       rm -f "$recheck_file"
-      printf 'none'
+      pause_state_emit none
       return
     fi
   fi
@@ -3348,7 +3371,7 @@ pause_state_class() {  # <window> <task>
     paused) date +%s > "$recheck_file" ;;
     *) rm -f "$recheck_file" ;;
   esac
-  printf '%s' "$class"
+  pause_state_emit "$class"
 }
 
 # The two records of one ordinary crew wait, and why its stale alarm reads both.
@@ -3465,6 +3488,9 @@ EOF
     rows=$(printf '%s' "$rows" | awk -F '\t' -v OFS='\t' -v task="$due_task" -v key="$due_key" \
       -v now="$now" -v delay="$due_delay" '{ if (($1 "") == (task "") && ($2 "") == (key "")) { $4=now; $5=delay } print }') || return 1
     OPEN_DECISION_REMINDER=$reason
+  fi
+  if [ -f "$ledger" ] && printf '%s' "$rows" | cmp -s - "$ledger"; then
+    return 0
   fi
   tmp=$(mktemp "$STATE/.open-decision-reminders.XXXXXX") || return 1
   if ! printf '%s' "$rows" > "$tmp" || ! mv -f "$tmp" "$ledger"; then
@@ -3671,12 +3697,21 @@ unknown_alive_progressing() {  # <task>
 # Check and heartbeat cadence must survive actionable exits and restarts: the
 # watcher may be relaunched before in-memory counters reach their threshold on a
 # busy fleet. Persist the schedule as file mtimes instead.
-age_of() {  # seconds since file mtime; "due immediately" if missing
-  local f=$1 m now
-  m=$(stat_mtime "$f") || { echo 999999; return; }
+age_of_to() {  # <var> <file>: seconds since file mtime into <var>, 999999 if missing
+  local f=$2 m now
+  m=$(stat_mtime "$f") || { printf -v "$1" '999999'; return; }
   fm_epoch_seconds_to now
-  [ "$m" -le "$now" ] || { echo 999999; return; }
-  echo $(( now - m ))
+  if [ "$m" -gt "$now" ]; then
+    printf -v "$1" '999999'
+    return
+  fi
+  printf -v "$1" '%s' "$((now - m))"
+}
+
+age_of() {  # seconds since file mtime; "due immediately" if missing
+  local age
+  age_of_to age "$1"
+  printf '%s\n' "$age"
 }
 
 # Layer 2 + 3 signal scan: status files and turn-end markers.
@@ -4242,6 +4277,9 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
 
+# One current-state reader exec per task per poll; classify-lib owns the memo.
+FM_CREW_STATE_MEMO=1
+
 # FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS is validated here, at arm time, and an
 # unusable value refuses to arm. This is deliberately NOT symmetry with the
 # tunables above, which this watcher only defaults and never validates. The
@@ -4595,6 +4633,7 @@ while :; do
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   touch "$STATE/.last-watcher-beat" || watcher_exit_if_ground_gone
   WATCH_POLL_CHANGED=0
+  crew_state_memo_reset
 
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
@@ -4894,8 +4933,13 @@ EOF
     # trigger for this home's published summary. Start it before either
     # surfacing or absorbing the signal, but never wait on it: see
     # home_summary_refresh_detached for why publication stays off the beacon's
-    # path. Publication failure stays side-band.
-    home_summary_refresh_detached
+    # path. Publication failure stays side-band. A home that surfaces signals
+    # every poll still waits HOME_SUMMARY_SIGNAL_GAP after a successful
+    # ledger so one snapshot covers the burst (eventually consistent).
+    if [ ! -e "$STATE/home-summary.json" ] \
+      || [ "$(age_of "$STATE/home-summary.json")" -ge "$HOME_SUMMARY_SIGNAL_GAP" ]; then
+      home_summary_refresh_detached
+    fi
     files=""
     while IFS=$(printf '\t') read -r sf sig f; do
       [ -n "$sf" ] || continue
@@ -5093,7 +5137,8 @@ EOF
         # The pane is idle/stale at hash $h. Triage decides whether this wakes
         # firstmate. Detection itself is unchanged from above.
         if [ "$kind" = secondmate ]; then
-          case "$(pause_state_class "$w" "$task")" in
+          pause_state_class "$w" "$task" >/dev/null
+          case "$PAUSE_STATE_CLASS" in
             paused) handle_paused_stale "$w" "$task" "$h" ;;
             *)      clear_pause_tracking "$key" ;;
           esac
@@ -5202,7 +5247,8 @@ EOF
           #     waiting on a decision, or wedged) instead of leaving the finish to
           #     wait out the timer.
           if watch_marker_to sfv "$sf"; [ "$sfv" != "$h" ]; then
-            case "$(pause_state_class "$w" "$task")" in
+            pause_state_class "$w" "$task" >/dev/null
+            case "$PAUSE_STATE_CLASS" in
               working)
                 clear_pause_tracking "$key"
                 printf '%s' "$h" > "$sf"
@@ -5223,7 +5269,8 @@ EOF
             if paused_recheck_recent "$key" "$h" "$task"; then
               :
             elif [ -e "$pf" ] || status_is_paused_or_captain_held "$last"; then
-              case "$(pause_state_class "$w" "$task")" in
+              pause_state_class "$w" "$task" >/dev/null
+              case "$PAUSE_STATE_CLASS" in
                 paused)  handle_paused_stale "$w" "$task" "$h"
                          paused_recheck_record "$key" "$h" "$task" ;;
                 working) clear_pause_state "$key"
@@ -5275,7 +5322,8 @@ EOF
       # alone is no worker change for the idle backoff.
       [ "$paused_bound" -eq 0 ] || WATCH_POLL_CHANGED=1
       if ! afk_present && status_is_paused_or_captain_held "$last" && [ "$busy_now" -ne 0 ]; then
-        case "$(pause_state_class "$w" "$task")" in
+        pause_state_class "$w" "$task" >/dev/null
+        case "$PAUSE_STATE_CLASS" in
           paused) handle_paused_stale "$w" "$task" "$h" ;;
           # Inconclusive, but the declared wait itself still stands, so only the
           # per-hash bookkeeping resets. The re-surface throttle bounds the
