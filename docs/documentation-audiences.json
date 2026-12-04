@@ -306,6 +306,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": ".agents/firstmate-supervisor.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "AGENTS.md",
       "audience": "agent-runtime"
     },

@@ -88,7 +88,7 @@ A bot signal's text is third-party content for the owning home to triage, never 
 
 A home can name the Notion card list where the captain sees the calls waiting on them.
 Startup and wake-drain card-cited hold counting is independent of this file; [`bin/fm-notion-held-lib.sh`](../bin/fm-notion-held-lib.sh) owns that read-only presentation rule.
-The file also makes main give the captain card links or plain words instead of GitHub links in chat; `AGENTS.md` section 9 owns that rule.
+The file also makes main give the captain card links or plain words instead of GitHub links in chat; `.agents/firstmate-supervisor.md` section 9 owns that rule.
 The file is local, gitignored, and not inherited by secondmate homes.
 [`fm-captain-board.sh --help`](../bin/fm-captain-board.sh) owns the file format and live board proof, which remains available to delivery-receipt callers.
 
@@ -1112,7 +1112,7 @@ The declaration is per-home untracked state under `data/`, like every other capt
 A fresh primary home has no declaration until the captain re-declares the `Memory layering` section there from their own records.
 Until then local files are the only memory owners.
 
-[`AGENTS.md`](../AGENTS.md) section 6 owns what a declaration changes about knowledge routing, and the internal [`stow` skill](../.agents/skills/stow/reference.md) owns how curation reads the declaration and protects tier-owned entries from pruning.
+[Supervisor contract](../.agents/firstmate-supervisor.md) section 6 owns what a declaration changes about knowledge routing, and the internal [`stow` skill](../.agents/skills/stow/reference.md) owns how curation reads the declaration and protects tier-owned entries from pruning.
 The section counts toward the startup memory budget like the rest of its file, so keep it to the mapping rather than restating these rules.
 
 ## Startup memory budget (config/startup-memory-budget)
@@ -1886,7 +1886,7 @@ No MacBook hostname or capacity-selection logic is configured here yet.
 ## Project capacity (config/project-capacity)
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
-Without it, dispatch stays uncapped as `AGENTS.md` section 7 describes, and a surplus worker is launched only to spend full-context turns waiting for the resource.
+Without it, dispatch stays uncapped as `.agents/firstmate-supervisor.md` section 7 describes, and a surplus worker is launched only to spend full-context turns waiting for the resource.
 The file lives in the machine's root Firstmate home, so every local secondmate home reads the same limit, and it holds one line per project:
 
 ```text
@@ -1910,7 +1910,7 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.
 Firstmate chooses the best matching rule with judgment; shell scripts do not match the natural-language rules.
-Firstmate resolves the rule's profile object or array under `AGENTS.md` section 4 and `quota-array-dispatch`, then passes concrete `--harness`, `--model`, `--effort`, and optional `--omp-profile` flags to `fm-spawn.sh`.
+Firstmate resolves the rule's profile object or array under `.agents/firstmate-supervisor.md` section 4 and `quota-array-dispatch`, then passes concrete `--harness`, `--model`, `--effort`, and optional `--omp-profile` flags to `fm-spawn.sh`.
 
 **Spawn requirements**
 
@@ -1921,7 +1921,7 @@ Firstmate resolves the rule's profile object or array under `AGENTS.md` section 
 **Contract owners**
 
 This section is the single owner of the canonical schema and its per-field semantics.
-`AGENTS.md` section 4 owns the always-loaded dispatch intake boundary, and `quota-array-dispatch` owns the completion-aware profile-array selection procedure.
+`.agents/firstmate-supervisor.md` section 4 owns the always-loaded dispatch intake boundary, and `quota-array-dispatch` owns the completion-aware profile-array selection procedure.
 
 ```json
 {
@@ -2021,7 +2021,7 @@ Set it high when a wrong pick is costly and low when the rule is a safe runner-u
 A profile `provider` optionally names the quota-axi provider family whose rows apply to that profile; when present, profile and rule-floor provider IDs must match the strict whole-string pattern `^[a-z0-9]+(-[a-z0-9]+)*\z`.
 Bootstrap's resolver-only validation gate is described under "Validation and diagnostics" below.
 
-Typed resolution additively recognizes `gemini` because AGENTS.md section 4 verifies it for crewmate and scout dispatch.
+Typed resolution additively recognizes `gemini` because .agents/firstmate-supervisor.md section 4 verifies it for crewmate and scout dispatch.
 
 | Harness | Provider declaration on the opted-in resolver path |
 | --- | --- |
@@ -2181,7 +2181,7 @@ Every result above exits 0.
 
 **Firstmate retains the dispatch decision**
 
-The tool never replaces firstmate's judgment, `quota-array-dispatch`, the captain-approval gate, or `fm-spawn.sh` validation; `AGENTS.md` section 4 owns what firstmate does with each outcome.
+The tool never replaces firstmate's judgment, `quota-array-dispatch`, the captain-approval gate, or `fm-spawn.sh` validation; `.agents/firstmate-supervisor.md` section 4 owns what firstmate does with each outcome.
 By accepted design, a `clear` result does not enforce catalog/authentication, reasoning-class, or completion-runway gates.
 Firstmate still applies those gates before dispatch, including when `preferred_provider` is present.
 Explicit captain overrides retain precedence over the resolver's suggestion.

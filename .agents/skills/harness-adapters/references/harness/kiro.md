@@ -43,7 +43,7 @@ No single token can carry whitespace or a shell-special character (quotes, `$`, 
 A verified kiro worker ran under a signed-in account with no key export, on Amazon Linux 2.
 macOS is unestablished: the Amazon Linux 2 auth path does not exist there, and where kiro carries auth on macOS is not something this adapter can determine, because determining it means probing a credential store that belongs to the operator.
 So a kiro worker spawned on macOS may hit an interactive auth prompt, which makes the harness unusable unattended on that platform; `../../../../../docs/verification/kiro.md` owns the gap and its cost.
-Treat any auth prompt or refusal as a credential blocker under `../../../../../AGENTS.md` section 9, fix the environment, and retire the endpoint rather than typing into it.
+Treat any auth prompt or refusal as a credential blocker under `../../../../../.agents/firstmate-supervisor.md` section 9, fix the environment, and retire the endpoint rather than typing into it.
 
 ## Detection
 

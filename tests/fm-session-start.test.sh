@@ -2946,6 +2946,31 @@ $(hash_file_for_test "$root/AGENTS.md")" ] \
   pass "true-start AGENTS baselines stay immutable while every drifted Pi compact re-emits the current contract"
 }
 
+test_relocated_supervisor_contract_refreshes_without_router_drift() {
+  local rec root home fakebin baseline compact_out
+  rec=$(new_world supervisor-contract-refresh)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_harness "$fakebin" pi
+  mkdir -p "$root/.agents"
+  printf 'Read .agents/firstmate-supervisor.md for supervisor instructions.\n' > "$root/AGENTS.md"
+  printf 'SUPERVISOR_CONTRACT=original\n' > "$root/.agents/firstmate-supervisor.md"
+  FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --source startup >/dev/null
+  baseline=$(cat "$home/state/.session-start-agents-baseline")
+  compact_out=$(FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --reemit --source compact)
+  assert_not_contains "$compact_out" "CURRENT AGENTS.md - INSTRUCTION REFRESH" \
+    "an unchanged relocated contract was unnecessarily re-emitted"
+  printf 'SUPERVISOR_CONTRACT=updated\n' > "$root/.agents/firstmate-supervisor.md"
+  compact_out=$(FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --reemit --source compact)
+  assert_contains "$compact_out" "SUPERVISOR_CONTRACT=updated" \
+    "a contract-only edit was not re-emitted after compaction"
+  [ "$(cat "$home/state/.session-start-agents-baseline")" = "$baseline" ] \
+    || fail "contract refresh rewrote the true-start baseline"
+  pass "relocated supervisor contract drift refreshes without a seat-selector edit"
+}
+
 test_read_only_pi_compact_refreshes_against_its_own_session_identity() {
   local rec root home fakebin holder_pid out baseline_before completion_before
   rec=$(new_world agents-refresh-read-only)
@@ -3547,6 +3572,7 @@ test_runtime_bound_leaves_a_healthy_digest_untouched
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
 test_summary_fits_the_hook_output_preview
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
+test_relocated_supervisor_contract_refreshes_without_router_drift
 test_read_only_pi_compact_refreshes_against_its_own_session_identity
 test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh
 test_agents_baseline_requires_sha256_and_successful_completion

@@ -133,6 +133,9 @@ bump_origin() {
   if [ "$mode" = bin ]; then
     printf 'echo b-%s\n' "$RANDOM" > "$w/seed/bin/tool.sh"
   fi
+  if [ "$mode" = supervisor ]; then
+    printf 'Updated supervisor contract\n' > "$w/seed/.agents/firstmate-supervisor.md"
+  fi
   git -C "$w/seed" add -A
   git -C "$w/seed" commit -qm "bump-$mode"
   git -C "$w/seed" push -q origin main
@@ -149,6 +152,17 @@ run_update() {
 # Combines the former T1 (fast-forward + reread + nudge signalling) and T2
 # (the advance is a single-parent fast-forward, never a merge commit) into one
 # world so both contracts are proven against the same update run.
+test_relocated_contract_update_restarts_secondmate() {
+  local w out
+  w=$(new_world supervisor-update)
+  add_sm "$w" sm1
+  bump_origin "$w" supervisor
+  out=$(run_update "$w")
+  assert_contains "$out" "reread-firstmate: yes" "contract-only change must trigger reread"
+  assert_contains "$out" "restart-secondmates: fm-sm1" "contract-only change must restart a secondmate"
+  pass "relocated supervisor contract remains part of the instruction update surface"
+}
+
 test_updates_main_and_secondmate() {
   local w out
   w=$(new_world t1)
@@ -691,6 +705,7 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+test_relocated_contract_update_restarts_secondmate
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts

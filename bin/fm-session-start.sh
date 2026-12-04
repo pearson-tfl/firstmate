@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-session-start.sh - one command for the whole session start.
 #
-# Collapses AGENTS.md sections 3 (bootstrap) and 5 (recovery) into ONE script
+# Collapses .agents/firstmate-supervisor.md sections 3 (bootstrap) and 5 (recovery) into ONE script
 # producing ONE ordered digest, so a session starts in one or two turns
 # instead of the six-plus separate reads the old docs required: run
 # fm-bootstrap.sh, then separately read data/projects.md, data/secondmates.md,
@@ -151,7 +151,7 @@
 #   - Every in-flight and non-card-held blocked row is listed, carrying
 #     blocked_by, hold_kind, and hold_until on tasks-axi (hold_reason is
 #     omitted and recoverable via bin/fm-tasks-axi.sh show <id> --full). Those
-#     are the rows AGENTS.md sections 7 and 10 make actionable at startup.
+#     are the rows .agents/firstmate-supervisor.md sections 7 and 10 make actionable at startup.
 #   - The held (captain- or time-gated) group is a standing one-line-per-item
 #     listing that grew to hundreds of rows, so it is bounded by
 #     FM_SESSION_START_HELD_LIMIT, default 20, with the same exact remainder
@@ -184,7 +184,7 @@
 # STATUS TAILS: declared paused/held lanes compact to their latest status event
 # (capped) plus the full log path, while active lanes and orphan logs print up
 # to FM_SESSION_START_STATUS_TAIL lines, each capped by bin/fm-line-cap-lib.sh.
-# Non-card-held tasks retain their full status log path, and AGENTS.md section 8
+# Non-card-held tasks retain their full status log path, and .agents/firstmate-supervisor.md section 8
 # treats a status line as a wake EVENT rather
 # than current state - bin/fm-crew-state.sh owns current state.
 #
@@ -472,7 +472,7 @@ subsection() { printf '\n%s\n%s\n' "$1" "$SUBRULE"; }
 # subsection, or an explicit ABSENT marker. Absence is semantically
 # meaningful for every one of these files (captain.md absent = firstmate
 # repo built-in defaults, projects.md absent = rebuild from clones, etc. -
-# AGENTS.md section 3) and must never be confused with an empty-but-present
+# .agents/firstmate-supervisor.md section 3) and must never be confused with an empty-but-present
 # file, so the two cases print differently.
 print_file_or_absent() {
   local path=$1 label=$2
@@ -836,6 +836,20 @@ hash_file_sha256() {
   return 1
 }
 
+# A pre-split home has only AGENTS.md; retain its baseline representation.
+# Split homes also fingerprint the complete supervisor contract so a contract-
+# only update cannot hide behind an unchanged seat selector.
+hash_supervisor_instructions() {
+  local router_hash contract_hash
+  router_hash=$(hash_file_sha256 "$FM_ROOT/AGENTS.md") || return 1
+  if [ -e "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+    contract_hash=$(hash_file_sha256 "$FM_ROOT/.agents/firstmate-supervisor.md") || return 1
+    printf '%s:%s\n' "$router_hash" "$contract_hash"
+  else
+    printf '%s\n' "$router_hash"
+  fi
+}
+
 # The baseline describes instructions this true session started with, not the
 # most recently emitted instructions. It is intentionally immutable for this
 # lock owner: every later stale-context rebuild needs the current file again.
@@ -856,7 +870,7 @@ agents_baseline_drifted() {  # <rebuilding-session-pid>
   [ -f "$AGENTS_BASELINE_FILE" ] && [ ! -L "$AGENTS_BASELINE_FILE" ] || return 0
   baseline_pid=$(sed -n '1p' "$AGENTS_BASELINE_FILE" 2>/dev/null || true)
   baseline_hash=$(sed -n '2p' "$AGENTS_BASELINE_FILE" 2>/dev/null || true)
-  current_hash=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
+  current_hash=$(hash_supervisor_instructions 2>/dev/null || true)
   [ -n "$current_hash" ] || return 0
   [ "$baseline_pid" = "$lock_pid" ] && [ "$baseline_hash" = "$current_hash" ] && return 1
   return 0
@@ -880,11 +894,16 @@ print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
   if [ -f "$FM_ROOT/AGENTS.md" ]; then
     cat <<'EOF'
-The complete on-disk AGENTS.md below supersedes the instruction copy this session
-started with. Apply it as the current Firstmate instruction contract.
+The on-disk seat selector and complete supervisor contract below supersede the
+instruction copy this session started with. Apply them as the current Firstmate
+instruction contract.
 
 EOF
     cat "$FM_ROOT/AGENTS.md"
+    if [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+      printf '\nCURRENT .agents/firstmate-supervisor.md\n\n'
+      cat "$FM_ROOT/.agents/firstmate-supervisor.md"
+    fi
   else
     printf 'The original AGENTS.md baseline no longer matches, but the current file is absent.\n'
   fi
@@ -892,7 +911,7 @@ EOF
 
 AGENTS_START_HASH=
 if [ "$REEMIT" -eq 0 ] && [ "$SESSION_SOURCE" = startup ]; then
-  AGENTS_START_HASH=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
+  AGENTS_START_HASH=$(hash_supervisor_instructions 2>/dev/null || true)
 fi
 
 # Read-only rendering seam: no fleet ownership, queue drain, bootstrap, or
@@ -1069,7 +1088,7 @@ fi
 # separate 900-second cadence remains unchanged.
 # Presented records are this turn's first work queue and remain durable until
 # post-handling acknowledgement. The drain's separate OPEN DECISIONS section
-# remains actionable even when that queue is empty (AGENTS.md sections 3 and 8).
+# remains actionable even when that queue is empty (.agents/firstmate-supervisor.md sections 3 and 8).
 # The drain also runs fm-guard.sh internally on the locked path, so the
 # tangle/watcher-liveness alarms land right here too, ahead of the bulk digest
 # below. The read-only path never touches the queue because it lacks mutation
