@@ -588,9 +588,10 @@
 #   its cswap account through the same seam instead of config/claude-account,
 #   records account=cswap:<num>, and appends one data/account-switches.log
 #   line per choice; docs/configuration.md "Account rules" owns the contract.
-# Claude secondmate seat plugins (config/secondmate-seat-plugins):
-#   Optional seat-map pointer, read only for standard Claude secondmate launches
-#   (fresh and resume); fm-secondmate-seat-plugins.sh owns its format and merge.
+# Claude secondmate seat posture (config/secondmate-seat-plugins):
+#   Optional seat-map pointer for plugins, skillOverrides and native web-tool
+#   exclusions, read only for standard Claude secondmate launches (fresh and
+#   resume); fm-secondmate-seat-plugins.sh owns its format and merge.
 #   Other harnesses, raw commands, provider-owned T3 launches, ships, and scouts
 #   never read this file.
 #
@@ -616,7 +617,7 @@
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
-#     __CLAUDESEATPLUGINS__ optional quoted --plugin-dir flags for a secondmate
+#     __CLAUDESEATPLUGINS__ optional quoted seat plugin and web-tool deny flags for a secondmate
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
 #                  state/<task-id>.claude-settings.json for a secondmate
