@@ -2232,7 +2232,7 @@ test_dispatcher_sources_orca_and_routes_primitives() {
 }
 
 test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
-  local out rc mode rows mounted orphaned log
+  local out rc mode rows mounted log
   orca_case restore-target
   mounted='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
   for mode in unique unique-orphan duplicate remote truncated wrong-workspace disconnected; do

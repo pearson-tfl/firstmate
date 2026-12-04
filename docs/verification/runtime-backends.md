@@ -2665,6 +2665,26 @@ ok - spawn and owner resume adopt historical shell, keep its handle and prove ex
 
 These checks do not claim recovery of a production conversation.
 
+Verified again on 2026-12-04 on Linux x86_64 with zsh 5.9, Bash 5.3.9 and lsof 4.99.4:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh tests/fm-backend-orca-live-safety.test.sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
+```
+
+The portable suites printed the same four representative lines above, including both zsh and Bash PTY shell proofs.
+The cwd reader accepts lsof's newline between NUL-delimited process and file sets; wrong tty/cwd, duplicate shells and child processes still refuse.
+The installed-harness guard printed:
+
+```text
+ok - claude 2.1.337 (Claude Code) exact-handle process identity is live (no prompt submitted)
+ok - codex codex-cli 0.172.0 exact-handle process identity is live (no prompt submitted)
+```
+
+On a PATH without either restore harness, the same guard printed `skip: live: codex absent` and exited 0.
+With `FM_ORCA_AGENT_CHECK_LIVE_E2E=1` it instead printed `not ok - FM_ORCA_AGENT_CHECK_LIVE_E2E was requested but codex is not installed` and exited 1.
+These are capability and requested-run results, not native-identity passes.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.

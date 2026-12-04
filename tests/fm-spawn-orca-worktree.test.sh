@@ -1064,7 +1064,8 @@ printf '%s\n' "${GH_TOKEN-unset}" "${GH_CONFIG_DIR-unset}" "${FM_TEST_PERSONAL-u
 EOF
     fb=$(make_orca_fakebin "$case_dir")
     printf '#!/bin/sh\necho "$*" >> "%s/tmux-called"\nexit 1\n' "$case_dir" > "$fb/tmux"
-    # Only `uname -s` (the credential adapter's host check) is faked.
+    # Fake Darwin for the credential adapter; the spawn below explicitly
+    # declares its Keychain dependency to satisfy Mac-only placement too.
     # shellcheck disable=SC2016 # The fake's own shell expands these.
     printf '#!/bin/sh\nif [ "${1:-}" = -s ]; then echo "${FM_TEST_UNAME:-Darwin}"; else exec %s "$@"; fi\n' "$(command -v uname)" > "$fb/uname"
     cat > "$fb/security" <<'EOF'
@@ -1091,7 +1092,8 @@ EOF
       FM_TEST_ORCA_LOG="$case_dir/terminal.log" FM_TEST_ORCA_CONSUME=1 \
       FM_TEST_UNAME="$([ "$setting" = unsupported ] && echo Linux || echo Darwin)" \
       PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" \
-      --mode direct-PR --yolo off --backend orca --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
+      --mode direct-PR --yolo off --backend orca --mac-reason 'macOS Keychain credential fixture' \
+      --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
     status=$?
     [ ! -e "$case_dir/tmux-called" ] || fail "vault source/$setting called tmux: $(cat "$case_dir/tmux-called")"
     assert_not_contains "$out" synthetic "vault source/$setting leaked a key into spawn output"

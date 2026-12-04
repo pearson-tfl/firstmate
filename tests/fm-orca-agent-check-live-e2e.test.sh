@@ -4,8 +4,13 @@
 # disposable onboarding TTY/profile. This checks kernel identity, not recovery
 # of a production conversation (the task owner proves that through resume).
 set -u
+# shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-fm_live_gate default-on FM_ORCA_AGENT_CHECK_LIVE_E2E tmux python3
+# At least one restore harness is a prerequisite, not a successful empty run.
+# fm_live_gate capability-skips by default and fails when explicitly requested.
+restore_harness=claude
+command -v claude >/dev/null 2>&1 || restore_harness=codex
+fm_live_gate default-on FM_ORCA_AGENT_CHECK_LIVE_E2E tmux python3 "$restore_harness"
 T=$(fm_test_tmproot fm-orca-agent-check-live)
 mkdir -p "$T"
 socket="fm-orca-check-$$-$RANDOM"

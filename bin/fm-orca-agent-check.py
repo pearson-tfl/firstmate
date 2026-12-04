@@ -19,7 +19,9 @@ from fm_helm_process import kernel, process, same  # noqa: E402
 
 def cwd(pid):
     out = subprocess.check_output(['lsof', '-a', '-p', str(pid), '-d', 'cwd', '-F0n'], timeout=5)
-    names = [os.fsdecode(part[1:]) for part in out.split(b'\0') if part.startswith(b'n')]
+    # lsof separates process/file sets with a newline even in NUL mode.
+    fields = [part.removeprefix(b'\n') for part in out.split(b'\0')]
+    names = [os.fsdecode(part[1:]) for part in fields if part.startswith(b'n')]
     if len(names) != 1:
         raise OSError('unreadable process cwd')
     return names[0]

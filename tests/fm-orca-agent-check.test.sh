@@ -2,6 +2,7 @@
 # Exact-handle kernel attribution and the owner resume API. Real processes,
 # synthetic Orca listing; no live endpoint is sent input or modified.
 set -u
+# shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 check() { python3 "$ROOT/bin/fm-orca-agent-check.py" "$@"; }
 if [ "${1:-}" = --shell-proof ]; then

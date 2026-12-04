@@ -85,9 +85,9 @@ def main():
         if not marker.exists():
             sys.path.insert(0, str(code / 'bin'))
             import fm_helm_process as processes
-            child = subprocess.Popen(
-                [sys.executable, '-c', 'import time; time.sleep(90)'],
-                start_new_session=True)
+            # exec -a makes sys.executable the synthetic Claude shell wrapper,
+            # not a Python interpreter. Use a real inert external actor.
+            child = subprocess.Popen(['sleep', '90'], start_new_session=True)
             marker.write_text(json.dumps(processes.kernel(child.pid)))
     foreign = os.environ.get('HELM_FIXTURE_FOREIGN_HOME')
     if foreign:
@@ -95,9 +95,7 @@ def main():
         if not marker.exists():
             sys.path.insert(0, str(code / 'bin'))
             import fm_helm_process as processes
-            child = subprocess.Popen(
-                [sys.executable, '-c', 'import time; time.sleep(90)'],
-                env=dict(os.environ, FM_HOME=foreign))
+            child = subprocess.Popen(['sleep', '90'], env=dict(os.environ, FM_HOME=foreign))
             marker.write_text(json.dumps(processes.kernel(child.pid)))
     while True:
         wanted_path = home / 'new-context'
