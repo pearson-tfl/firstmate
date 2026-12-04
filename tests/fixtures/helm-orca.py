@@ -44,7 +44,24 @@ path = root / 'chats.json'
 chats = json.loads(path.read_text()) if path.exists() else []
 if args[:2] == ['bot', 'chats']:
     print(json.dumps({'ok': True, 'result': {'chats': chats}}))
+elif args[:2] == ['terminal', 'show']:
+    handle = args[args.index('--terminal') + 1]
+    if os.environ.get('HELM_FIXTURE_NO_SENDER') == '1':
+        print(json.dumps({'ok': False, 'error': {
+            'code': 'no_active_sender_terminal',
+            'message': 'fixture: no live sender terminal'}}))
+        raise SystemExit(1)
+    row = {'handle': handle, 'connected': True}
+    worker = os.environ.get('HELM_FIXTURE_WORKER_SENDER')
+    if worker:
+        row['agentIdentity'] = 'cursor' if worker in ('1', 'true') else worker
+    print(json.dumps({'ok': True, 'result': {'terminal': row}}))
 elif args[:2] == ['orchestration', 'send']:
+    if os.environ.get('HELM_FIXTURE_REJECT_SEND'):
+        code = os.environ['HELM_FIXTURE_REJECT_SEND']
+        print(json.dumps({'ok': False, 'error': {
+            'code': code, 'message': 'fixture refused handoff send'}}))
+        raise SystemExit(1)
     assert '--chat' in args and args[args.index('--chat') + 1] == 'new'
     sid = str(uuid.uuid4())
     title = args[args.index('--subject') + 1]

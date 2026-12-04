@@ -194,6 +194,7 @@ done
 original_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["pid"])')
 HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
   ORCA_CLI_COMMAND="$ROOT/tests/fixtures/helm-orca.py" \
+  ORCA_TERMINAL_HANDLE=portable-operator \
   HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" HELM_FIXTURE_HOME="$FIXTURE_ROOT/home" \
   bash "$TRANSFER" forward --socket "$TEST_SOCKET" --pane "$pane" \
   --bot firstmate --prompt-file "$FIXTURE_ROOT/request.md" > "$TMP_ROOT/forward.out" 2>&1 \

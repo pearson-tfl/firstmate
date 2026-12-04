@@ -32,7 +32,9 @@ A readable home-bound process outside the attributed seat and operator trees ref
 The read-only `visibility` action reports the actual effective-UID and OS scope; it does not grant admission.
 Read-only observers select their resource with `--home` and must not inherit coordinator `FM_HOME`, holder or receipt.
 
-Forward captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
+Forward first checks that this caller can send a handoff: a live Orca sender terminal must exist, and a dispatched worker must not be the sender.
+It refuses before fencing, stopping the original seat, or moving the bot pin when that check fails.
+Forward then captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
 For a managed original, its recorded identity must match a live birth-bound actor inside that pane, its exact claim, home environment and adopted conversation.
 A descendant inheriting the same executable name is not a second coordinator; names alone never replace those identity checks.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, ends the bound pane session and requires a clear home census before conditional release through `fm-lock.sh`.
@@ -71,7 +73,8 @@ For a managed home's claim mutex only, a kernel-proven zombie publisher is dead 
 The existing mutex API performs retirement; the transfer controller never deletes a claim mutex or fabricates a writer identity.
 A native SID-adoption intent is durable before sidecar publication, so reverse distinguishes an interrupted native publication from an unrelated claim.
 
-Use the same one-command reverse after an incoming bootstrap dies before exec, during native adoption, or after a send reply is lost.
+Use the same one-command reverse after an incoming bootstrap dies before exec, during native adoption, after a send reply is lost, or after Orca rejects the send outright.
+A definite rejection is an Orca error code with no message id and no new Chat for this subject; reverse treats that as not sent and restores the original seat.
 An ambiguous send is never retried as a fresh send.
 A uniquely new nonce-titled native Chat correlated with the exact bootstrap can resolve a lost response; this records observed Chat correlation, not an invented mail receipt.
 If correlation, process identity, sidecars or consumers remain ambiguous, the command refuses and retains the fence rather than guessing or starting another coordinator.
@@ -111,7 +114,7 @@ Its declared CLI version and emitted hook JSON are fixture data, not vendor evid
 The real private-tmux checks exercise an actively forking child, an untouched other pane/server, a synthetic TERM-flushed session file, and a `setsid` escapee retained for strict-census refusal.
 Synthetic flush evidence is not proof of the installed Claude build's conversation-file behavior; that remains a post-deployment native check.
 Positive receipt state is created by the product's public commands, not by writing permission/owner fixtures.
-It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies and kill windows around receipt/SID publication.
+It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies, definite send rejection reverse, pre-stop sender/handoff refusal, and kill windows around receipt/SID publication.
 These are portable protocol results only.
 Where the shared Linux host has protected same-effective-UID processes, portable positives may run in a fresh scratch PID namespace with its own procfs:
 

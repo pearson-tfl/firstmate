@@ -499,6 +499,8 @@ def main():
             from fm_helm_transfer import Transfer
             transfer = Transfer(home, args)
             if args.action in ('forward', 'rollback'):
+                if args.action == 'forward':
+                    transfer.assert_handoff_sendable()
                 with transfer.bot_fence():
                     result = transfer.forward() if args.action == 'forward' else transfer.rollback()
                 print(json.dumps(result))

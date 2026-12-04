@@ -40,6 +40,15 @@ class InterruptedTransfer(unittest.TestCase):
             with self.subTest(worker_marker=worker_marker):
                 self.exercise('unknown', worker_marker=worker_marker)
 
+    def test_missing_sender_terminal_refuses_before_stopping_original(self):
+        self.exercise('no-sender')
+
+    def test_dispatched_worker_refuses_before_stopping_original(self):
+        self.exercise('worker-sender')
+
+    def test_definite_send_rejection_restores_original_with_one_rollback(self):
+        self.exercise('reject-send')
+
     def exercise(self, fault, *, worker_marker=False, refusal_mode='read'):
         code = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(code / 'bin'))
@@ -60,13 +69,12 @@ class InterruptedTransfer(unittest.TestCase):
                 (root / 'bin' / utility).symlink_to(code / 'tests/fixtures/helm-publish-stall.sh')
             socket = str(root / 'tmux.sock')
             entry = str(code / 'bin/fm-helm-transfer.sh')
-            env = dict(os.environ, FM_HOME=str(home), FM_LOCK_HOLDER='claude',
+            keep = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'TMP', 'TEMP',
+                    'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'SHELL', 'TZ')
+            env = {key: os.environ[key] for key in keep if key in os.environ}
+            env.update(FM_HOME=str(home), FM_LOCK_HOLDER='claude',
                        HELM_FIXTURE_CODE=str(code), HELM_FIXTURE_ROOT=str(root),
                        HELM_FIXTURE_HOME=str(home))
-            for key in ('FM_STATE_OVERRIDE', 'FM_ROOT_OVERRIDE', 'FM_CONFIG_OVERRIDE',
-                        'FM_LOCK_RECEIPT', 'FM_TASK_ID', 'FM_TASK_INBOX',
-                        'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID'):
-                env.pop(key, None)
             if fault == 'escape':
                 env['HELM_FIXTURE_START_ESCAPE'] = '1'
             if fault == 'foreign':
@@ -94,11 +102,19 @@ class InterruptedTransfer(unittest.TestCase):
             run('tmux', '-S', socket, 'respawn-pane', '-k', '-t', pane, 'exec ' + command)
             operator = dict(env, HOME=str(root / 'user'),
                             ORCA_CLI_COMMAND=str(code / 'tests/fixtures/helm-orca.py'),
+                            ORCA_TERMINAL_HANDLE='portable-operator',
                             HELM_FIXTURE_DROP_SEND_REPLY='1')
+            if fault == 'no-sender':
+                operator.pop('ORCA_TERMINAL_HANDLE', None)
+            if fault == 'worker-sender':
+                operator['HELM_FIXTURE_WORKER_SENDER'] = '1'
+            if fault == 'reject-send':
+                operator['HELM_FIXTURE_REJECT_SEND'] = 'no_active_sender_terminal'
             if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
-            if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv', 'resume-refusal'):
+            if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv',
+                         'resume-refusal', 'no-sender', 'worker-sender', 'reject-send'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
             if fault == 'resume-refusal':
                 operator['HELM_FIXTURE_PRESTOPPED_CHILD'] = '1'
@@ -144,7 +160,9 @@ class InterruptedTransfer(unittest.TestCase):
                         stray_env['FM_TASK_ID'] = 'negative-worker-marker'
                     # Actual owned process, outside the seat tree. FM_HOME is
                     # census data only, never a coordinator admission grant.
-                    stray = subprocess.Popen(['/bin/sleep', '90'], env=stray_env)
+                    stray = subprocess.Popen(
+                        [sys.executable, '-c', 'import time; time.sleep(90)'],
+                        env=stray_env)
                 with output.open('w') as log:
                     forwarding = subprocess.Popen(
                         ['bash', entry, 'forward', '--socket', socket, '--pane', pane,
@@ -239,6 +257,34 @@ class InterruptedTransfer(unittest.TestCase):
                     back = run('bash', entry, 'rollback', environment=operator, check=False)
                     self.assertEqual(back.returncode, 0, back.stderr)
                     self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
+                if fault == 'no-sender':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0)
+                    self.assertIn('sender terminal', output.read_text())
+                    self.assertTrue(status()['alive'])
+                    self.assertEqual(status()['receipt'], original['receipt'])
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
+                    return
+                if fault == 'worker-sender':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0)
+                    self.assertIn('handoff', output.read_text())
+                    self.assertTrue(status()['alive'])
+                    self.assertEqual(status()['receipt'], original['receipt'])
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
+                    return
+                if fault == 'reject-send':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0, output.read_text())
+                    self.assertFalse(status().get('alive'), output.read_text())
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr + back.stdout)
+                    restored = status()
+                    self.assertEqual(restored['transport'], 'tmux')
+                    self.assertEqual(restored['session'], 'portable-original-crash')
+                    self.assertTrue(restored['alive'])
+                    self.assertNotEqual(restored['kernel']['pid'], original['kernel']['pid'])
+                    self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
                     return
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:

@@ -109,6 +109,16 @@ class Transfer:
         chats = self.orca('bot', 'chats', '--all', '--bot', self.tx['bot'])['chats']
         matches = [row for row in chats if row['id'] not in self.tx['chat_ids_before']
                    and self.tx['subject'] in row['title'] and not row.get('home')]
+        error = self.tx.get('send_error') if isinstance(self.tx.get('send_error'), dict) else {}
+        code = error.get('code') if isinstance(error.get('code'), str) else None
+        if not matches and code and not error.get('message_id'):
+            self.tx['send_resolved'] = {
+                'not_sent': True,
+                'code': code,
+                'evidence': 'orca error code with no message id and no Chat for this subject',
+            }
+            self.save()
+            return
         owner = self.h.owner() or self.h.pending()
         if len(matches) != 1 or (owner and owner.get('orca_session') != matches[0]['id']):
             raise Refused('send outcome unknown; keep target fenced, never issue a fresh send')
@@ -210,7 +220,7 @@ class Transfer:
                 'socket': self.args.socket, 'pane': pane['pane'], 'server': pane['server'],
                 'pane_option': self.tm('show-options', '-p', '-v', '-t', pane['pane'], 'remain-on-exit')}
 
-    def orca(self, *args, timeout=35):
+    def orca_call(self, *args, timeout=35):
         command = self.tx['orca'] if self.tx else self.orca_command()
         env = self.h.env()
         # Local operation only. Never route a home/pin on this host to a paired
@@ -220,12 +230,57 @@ class Transfer:
             env.pop(key, None)
         result = subprocess.run([command, *args, '--json'], env=env, capture_output=True,
                                 text=True, timeout=timeout)
+        response = {}
+        if result.stdout.strip():
+            with contextlib.suppress(json.JSONDecodeError):
+                parsed = json.loads(result.stdout)
+                if isinstance(parsed, dict):
+                    response = parsed
+        error = response.get('error') if isinstance(response.get('error'), dict) else {}
+        code = error.get('code') if isinstance(error.get('code'), str) else None
+        if not code:
+            match = re.match(r'error:\s*([A-Za-z0-9_-]+):', result.stderr.strip())
+            if match:
+                code = match.group(1)
+        return result, response, code
+
+    def orca(self, *args, timeout=35):
+        result, response, _code = self.orca_call(*args, timeout=timeout)
         if result.returncode:
             raise Refused('Orca operation failed; inspect journal, do not resend: ' + result.stderr.strip())
-        response = json.loads(result.stdout)
         if not response.get('ok') or 'result' not in response:
             raise Refused('Orca response is not an accepted receipt')
         return response['result']
+
+    def assert_handoff_sendable(self):
+        handle = os.environ.get('ORCA_TERMINAL_HANDLE')
+        if not handle:
+            raise Refused('no live sender terminal; run forward from a plain Orca terminal')
+        result, response, _code = self.orca_call('terminal', 'show', '--terminal', handle)
+        terminal = ((response.get('result') or {}).get('terminal')
+                    if isinstance(response.get('result'), dict) else None)
+        if result.returncode or not response.get('ok') or not isinstance(terminal, dict):
+            raise Refused('no live sender terminal; run forward from a plain Orca terminal')
+        if terminal.get('agentIdentity'):
+            raise Refused('dispatched worker may not send handoff; run forward from a plain Orca terminal')
+
+    def send_handoff(self):
+        result, response, code = self.orca_call(
+            'orchestration', 'send', '--type', 'handoff', '--to', 'bot:' + self.tx['bot'],
+            '--chat', 'new', '--subject', self.tx['subject'],
+            '--body-file', str(self.h.private / 'request.md'))
+        payload = response.get('result') if isinstance(response.get('result'), dict) else None
+        message_id = None
+        if payload:
+            message_id = payload.get('messageId') or payload.get('message_id')
+        if result.returncode or not response.get('ok') or payload is None:
+            with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
+                self.check()
+                self.tx['send_error'] = {'code': code, 'message_id': message_id}
+                self.save()
+            detail = result.stderr.strip() or json.dumps(response.get('error') or {})
+            raise Refused('Orca operation failed; inspect journal, do not resend: ' + detail)
+        return payload
 
     @staticmethod
     def orca_command():
@@ -452,6 +507,7 @@ class Transfer:
         pin = folder / 'firstmate-pin'
         original_pin = read(pin)
         prompt = read(Path(self.args.prompt_file))
+        self.assert_handoff_sendable()
         before = self.orca('bot', 'chats', '--bot', self.args.bot)['chats']
         with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             old = self.h.transaction()
@@ -489,9 +545,7 @@ class Transfer:
             text(self.h.private / 'request.md', request)
             self.tx['send_intent'] = True
             self.save()
-        accepted = self.orca('orchestration', 'send', '--type', 'handoff', '--to', 'bot:' + self.tx['bot'],
-                             '--chat', 'new', '--subject', self.tx['subject'],
-                             '--body-file', str(self.h.private / 'request.md'))
+        accepted = self.send_handoff()
         with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             self.check()
             self.tx['send_receipt'] = accepted
