@@ -8,7 +8,13 @@
 # report, decision, or PR the ask refers to, without added speaker labels or
 # direct address) and `{FIRSTMATE_SPEC}`
 # under `## Firstmate spec` (build instructions, which are never the captain's
-# intent). bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
+# intent). Keep the captain's stated boundaries and necessary context without
+# widening the ask into a general goal or coverage list: the intent subsection
+# is the reviewer's acceptance criteria. Fill the spec with only the required
+# build instructions and the narrow scope's exclusions; record unrequested
+# generalization, consistency sweeps or hardening as follow-up work instead.
+# Keep additions task-specific rather than repeating lifecycle instructions.
+# bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
 # subsections feed; bin/fm-spawn.sh refuses leftover placeholders and a
 # `## Captain's intent` line opening with a Captain label or address. Secondmate
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other

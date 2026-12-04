@@ -660,7 +660,11 @@ spawn_secondmate() {
     FM_STATE_OVERRIDE="$world/home/state" FM_DATA_OVERRIDE="$world/home/data" \
     FM_PROJECTS_OVERRIDE="$world/home/projects" FM_CONFIG_OVERRIDE="$world/home/config" \
     FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "${spawn_args[@]}" >/dev/null 2>&1 || true
+    "$ROOT/bin/fm-spawn.sh" "${spawn_args[@]}" >"$world/spawn.out" 2>&1 || {
+      local diagnostic
+      diagnostic=$(<"$world/spawn.out")
+      fail "secondmate spawn failed: $diagnostic"
+    }
 }
 
 meta_harness() { grep '^harness=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }
@@ -926,11 +930,50 @@ spawn_secondmate_capture() {
     "$ROOT/bin/fm-spawn.sh" "$id" "$home" "$@" --secondmate
 }
 
+# The public helper preserves existing launch settings and refuses malformed
+# optional fields before changing the settings or emitting arguments.
+test_secondmate_posture_validation() {
+  local w label out status
+  w="$TMP_ROOT/seat-posture-validation"
+  mkdir -p "$w/config"
+  printf '%s\n' "$w/map.json" > "$w/config/secondmate-seat-plugins"
+  for label in merge ui-alias bad-posture bad-deny unknown-setting; do
+    printf '%s\n' '{"env":{"EXISTING":"keep"},"skillOverrides":{"existing-skill":"on"},"hooks":{"SessionStart":[]}}' > "$w/settings.json"
+    cp "$w/settings.json" "$w/before.json" || fail "cannot snapshot settings fixture"
+    node - "$w/map.json" "$label" <<'JS' || fail "cannot write posture fixture"
+const fs = require('fs');
+const [file, label] = process.argv.slice(2);
+const launch = {plugin_dirs: [], settings: {env: {SEAT: 'trial'}, skillOverrides: {implement: 'on', research: 'name-only', 'writing-for-agents': 'user-invocable-only', unused: 'off'}}, disallowed_tools: ['WebFetch', 'WebSearch']};
+if (label === 'ui-alias') launch.settings.skillOverrides['writing-for-agents'] = 'user-only';
+if (label === 'bad-posture') launch.settings.skillOverrides.implement = 'sometimes';
+if (label === 'bad-deny') launch.disallowed_tools = ['Bash'];
+if (label === 'unknown-setting') launch.settings.disableAllHooks = true;
+fs.writeFileSync(file, JSON.stringify({seats: {'fm-trial': {launch}}}));
+JS
+    out=$(bash "$ROOT/bin/fm-secondmate-seat-plugins.sh" "$w/config" trial "$w/settings.json" 2>"$w/error"); status=$?
+    if [ "$label" = merge ]; then
+      expect_code 0 "$status" "all canonical native skill states should merge: $(<"$w/error")"
+      assert_equals "--disallowedTools 'WebFetch,WebSearch' " "$out" "only the configured web tools should be denied"
+      node - "$w/settings.json" <<'JS' || fail "posture lost existing launch settings"
+const assert = require('assert');
+const data = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
+assert.deepStrictEqual(data, {env: {EXISTING: 'keep', SEAT: 'trial'}, skillOverrides: {'existing-skill': 'on', implement: 'on', research: 'name-only', 'writing-for-agents': 'user-invocable-only', unused: 'off'}, hooks: {SessionStart: []}});
+JS
+    else
+      [ "$status" -ne 0 ] || fail "$label should refuse"
+      [ -z "$out" ] || fail "$label emitted arguments on refusal"
+      cmp -s "$w/before.json" "$w/settings.json" || fail "$label changed launch settings on refusal"
+      [ -s "$w/error" ] || fail "$label refused without a diagnostic"
+    fi
+  done
+  pass "secondmate posture preserves settings and refuses malformed optional fields without partial writes"
+}
+
 # Seat plugins are data-only launch deltas, independent of the harness pin.
 # Parse the emitted shell command, not production source, to verify argv quoting.
 test_secondmate_seat_plugins() {
   local label w sm launchlog out status harness
-  for label in mapped unmapped absent pi invalid missing; do
+  for label in posture mapped unmapped absent pi invalid missing; do
     w="$TMP_ROOT/seat-plugins-$label"
     sm="$w/sm"
     launchlog="$w/launch.log"
@@ -943,6 +986,10 @@ test_secondmate_seat_plugins() {
 const fs = require('fs');
 const [file, label] = process.argv.slice(2);
 const launch = {plugin_dirs: ["/plugins/one with spaces", "/plugins/two's & more"], settings: {env: {TRIAL_URL: 'http://127.0.0.1:6767', TRIAL_VERSION: 'v5'}}};
+if (label === 'posture') {
+  launch.settings.skillOverrides = {'implement': 'on', 'writing-for-agents': 'user-invocable-only'};
+  launch.disallowed_tools = ['WebFetch', 'WebSearch'];
+}
 fs.writeFileSync(file, JSON.stringify({seats: {[label === 'unmapped' ? 'fm-other' : 'fm-trial']: {launch}}}));
 if (label === 'invalid') fs.writeFileSync(file, '{broken');
 JS
@@ -965,13 +1012,16 @@ file, label, settings = sys.argv[1:]
 with open(file) as f:
     argv = shlex.split(f.read())
 dirs = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == '--plugin-dir']
-assert dirs == (["/plugins/one with spaces", "/plugins/two's & more"] if label == 'mapped' else []), dirs
+assert dirs == (["/plugins/one with spaces", "/plugins/two's & more"] if label in ('mapped', 'posture') else []), dirs
+deny = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == '--disallowedTools']
+assert deny == (['WebFetch,WebSearch'] if label == 'posture' else []), deny
 if label != 'pi':
     with open(settings) as f:
         data = json.load(f)
     assert data['feedbackDrafts'] == 'off'
     assert 'UserPromptSubmit' in data['hooks']
-    assert data.get('env', {}) == ({'TRIAL_URL': 'http://127.0.0.1:6767', 'TRIAL_VERSION': 'v5'} if label == 'mapped' else {})
+    assert data.get('env', {}) == ({'TRIAL_URL': 'http://127.0.0.1:6767', 'TRIAL_VERSION': 'v5'} if label in ('mapped', 'posture') else {})
+    assert data.get('skillOverrides', {}) == ({'implement': 'on', 'writing-for-agents': 'user-invocable-only'} if label == 'posture' else {})
 PY
     [ ! -e "$sm/config/secondmate-seat-plugins" ] || fail "seat map pointer was inherited"
   done
@@ -3025,6 +3075,7 @@ test_spawn_bare_backward_compat
 test_spawn_explicit_harness_wins
 test_spawn_unverified_secondmate_harness_refused
 test_spawn_cursor_secondmate_launches_with_its_primary_contract
+test_secondmate_posture_validation
 test_secondmate_seat_plugins
 test_spawn_backend_precedence_over_inherited_config
 test_spawn_explicit_backend_precedence_over_env_and_inherited_config
