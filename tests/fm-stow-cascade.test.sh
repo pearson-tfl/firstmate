@@ -407,6 +407,76 @@ test_no_cascade_without_secondmates_or_from_a_secondmate_home() {
   pass "the cascade stays silent with no secondmates and never runs from a secondmate home"
 }
 
+# AHR #6757 explicitly requires byte-level preservation and load-target checks.
+# The agent consumes SKILL.md as the public entry point, not reference.md.
+test_internal_stow_defaults_to_extract_or_pointer_checklist() {
+  python3 - "$ROOT" <<'PY' || fail "the internal stow checklist changed a rule or its load target"
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+folder = root / ".agents/skills/stow"
+entry = (folder / "SKILL.md").read_bytes()
+reference = (folder / "reference.md").read_bytes()
+frontmatter, body = entry.split(b"---\n", 2)[1:]
+# Pinned from the pre-extraction skill at d4bb7ce0331d712157fb463f3cc98a3d83c0414a.
+assert hashlib.sha256(reference).hexdigest() == (
+    "1df41ff4f4e043a3a3b33deaf25c4415e593e3adaf09a1e0996daa8ca9e1ecf1"
+), "the reference must retain the old body verbatim"
+assert hashlib.sha256(frontmatter).hexdigest() == (
+    "eb319896acfb0d316defd30f502249742dd75d338744d261b119e1a4664a2b5a"
+), "the skill name, description, and other frontmatter must remain byte-identical"
+assert b"name: stow\n" in frontmatter
+assert b"Use when the captain invokes /stow" in frontmatter
+assert len(entry) < 8192, "the default SKILL.md load must be the short checklist"
+assert not reference.startswith(b"---\n"), "the reference is not another skill entry point"
+original_lines = set(reference.decode().splitlines())
+pointers = []
+for line in body.decode().splitlines():
+    if not line or line in original_lines:
+        continue
+    assert re.search(r"\[[^\]]+\]\(reference\.md(?:#[a-z0-9-]+)?\)", line), (
+        "non-extract checklist line must be a one-line reference pointer: " + line
+    )
+    pointers.append(line)
+assert pointers, "the checklist must route to the retained contracts"
+# These are the ordered pass seams, not a second copy of the full procedure.
+steps = [
+    "1. Run `bin/fm-startup-memory-budget.sh report` before considering a write.",
+    "2. Read every current memory file completely:",
+    "3. Build one whole-file retention plan before editing,",
+    "4. Reinforce and stamp.",
+    "5. Evaluate every dated entry in each editable memory file against its tier clock.",
+    "6. Consolidate every editable memory file as needed,",
+    "When the total is still over budget after decay and consolidation,",
+    "8. Run `bin/fm-startup-memory-budget.sh report` again after the complete pass.",
+    "## Knowledge sweep and routing",
+    "## Open-record persistence",
+    "## Completion receipt",
+]
+text = body.decode()
+positions = [text.index(step) for step in steps]
+assert positions == sorted(positions), "the checklist must follow the retained pass order"
+for anchor in (
+    "memory-tiers-and-entry-markers",
+    "optional-pass-horizon-configstow-pass-horizon",
+    "required-startup-memory-pass",
+    "one-time-migration-of-unmarked-entries",
+    "over-budget-offload-to-jit-loaded-owners",
+    "automatic-cascade-to-secondmates",
+    "scope-exclusion-no-skill-storage-by-the-pass",
+):
+    assert f"reference.md#{anchor}" in text, f"missing contract pointer: {anchor}"
+assert "dated" in "\n".join(pointers), "routine dated entries must reach their contracts"
+assert "cascaded request" in "\n".join(pointers), "received cascade replies need their contract"
+print("ok - internal /stow loads the short checklist and preserves the reference contracts")
+PY
+  pass "internal stow defaults to an extract-or-pointer checklist with the original reference"
+}
+
+test_internal_stow_defaults_to_extract_or_pointer_checklist
 test_budget_is_enforced_per_home_and_never_summed
 test_every_registered_home_is_enumerated_exactly_once
 test_transport_routes_by_placement_and_liveness

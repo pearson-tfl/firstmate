@@ -290,6 +290,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/stow/reference.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/stuck-crewmate-recovery/SKILL.md",
       "audience": "agent-runtime"
     },
