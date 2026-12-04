@@ -842,7 +842,7 @@ hash_file_sha256() {
 hash_supervisor_instructions() {
   local router_hash contract_hash
   router_hash=$(hash_file_sha256 "$FM_ROOT/AGENTS.md") || return 1
-  if [ -e "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+  if [ -e "$FM_ROOT/.agents/firstmate-supervisor.md" ] || [ -L "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
     contract_hash=$(hash_file_sha256 "$FM_ROOT/.agents/firstmate-supervisor.md") || return 1
     printf '%s:%s\n' "$router_hash" "$contract_hash"
   else
@@ -876,11 +876,14 @@ agents_baseline_drifted() {  # <rebuilding-session-pid>
   return 0
 }
 
-# Only run-tier source pairs with both a stale native instruction cache and a
-# working Firstmate delivery path arrive here. Claude fresh-reads on reset, and
-# Codex has no tracked interactive reset delivery path.
+# A split contract is read as supervisor context, not auto-injected as native
+# project instructions, so rebuild delivery must include it even without drift.
+# Pre-split homes retain the existing version-scoped Pi cache-refresh behavior.
 agents_refresh_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
+  if [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+    case "$SESSION_SOURCE" in compact|clear) return 0 ;; esac
+  fi
   case "$PRIMARY_HARNESS:$SESSION_SOURCE" in
     pi:compact|pi-signed:compact) ;;
     *) return 1 ;;

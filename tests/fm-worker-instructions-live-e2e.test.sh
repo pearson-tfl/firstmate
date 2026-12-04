@@ -33,6 +33,7 @@ const root = process.env.FM_CAPTURE_ROOT;
 const binary = process.env.FM_PI_BIN || "pi";
 const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
 assert.equal(version.status, 0, version.stderr);
+console.log(`Instruction discovery guard: ${binary} ${version.stdout.trim()}`);
 const output = path.join(root, "prompt.txt");
 const result = spawnSync(binary, [
   "--print", "--offline", "--no-session", "--no-extensions", "--no-skills",

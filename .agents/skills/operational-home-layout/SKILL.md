@@ -9,7 +9,8 @@ metadata:
 # Operational home layout
 
 ```
-AGENTS.md            this file (CLAUDE.md is a real @AGENTS.md pointer to it)
+AGENTS.md            automatic-discovery seat selector (CLAUDE.md is a real @AGENTS.md pointer to it)
+.agents/firstmate-supervisor.md  complete contract loaded by primary firstmates and persistent secondmates
 CONTRIBUTING.md      contributor workflow and repo conventions
 README.md            public overview and development notes
 .github/workflows/   shared CI and PR enforcement, committed

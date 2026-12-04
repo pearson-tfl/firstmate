@@ -6,6 +6,32 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Seat-selected repository instructions
+
+Verified on Linux on 2026-12-04 with Pi 1.6.1 and Claude Code 2.1.337.
+`AGENTS.md` is the automatic-discovery seat selector, including through `CLAUDE.md`'s import; the complete supervisor contract lives at [`.agents/firstmate-supervisor.md`](../../.agents/firstmate-supervisor.md).
+Normal `fm-spawn` launches completed a tiny committed local task on Pi with `openai-codex/gpt-6.1-sol` and on Claude with its default `claude-sonnet-5-5`.
+Their recorded model context contained the selector, not the supervisor contract; neither worker read that contract or ran supervisor session start.
+A normally seeded and launched Pi secondmate read the entire supervisor contract and received the real session-start digest before idling.
+Full transcripts and task-specific commands remain private task evidence rather than maintained documentation.
+
+The token-free discovery guard refreshes the narrower Pi guarantee by observing the installed harness's assembled prompt before a provider request:
+
+```sh
+bin/fm-test-run.sh tests/fm-worker-instructions-live-e2e.test.sh
+```
+
+```text
+Instruction discovery guard: pi 1.6.1
+PASS: pi 1.6.1 auto-loads the seat router, not the supervisor contract
+ok - worker context excludes the full supervisor contract
+```
+
+The guard does not replace real task-completion and supervisor-start proofs.
+Cursor was not signed in on this host and has no behavioural proof here.
+Pi-signed, Codex CLI, OpenCode, Grok, Kimi, Gemini, Muse, Rovo, Oh My Pi, Antigravity, Devin, Command Code, Polytoken, Cortex, and Kiro were not exercised as workers in this proof; none is claimed independently verified by the Pi or Claude result.
+Those adapters retain their existing instruction-discovery and launch mechanisms; the relocated supervisor file is not an automatic instruction filename or a Claude import.
+
 ## Native launch readback
 
 Verified on 2026-12-02 on Linux with Claude Code 2.1.334, Pi 1.6.1, and omp 19.2.1.

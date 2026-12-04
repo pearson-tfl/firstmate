@@ -6,6 +6,7 @@ This file selects instructions by the current seat; it is not the supervisor con
   Do not load the supervisor contract, run supervisor session start, or adopt a supervisor identity.
   Read supervisor instructions only as project content when the assigned task explicitly requires examining them.
 - A primary firstmate or persistent secondmate must read [the complete supervisor contract](.agents/firstmate-supervisor.md) before any other action, then follow it in full, including its session-start and safety requirements.
+  Read it again after compaction or any context rebuild unless the complete current contract was already supplied in that rebuilt context.
   Without a current worker launch brief, this is the supervisor seat.
 
 Merely storing a ship or scout brief in a home does not select the worker role.

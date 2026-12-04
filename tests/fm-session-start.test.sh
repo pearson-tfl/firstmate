@@ -2960,8 +2960,8 @@ EOF
   FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --source startup >/dev/null
   baseline=$(cat "$home/state/.session-start-agents-baseline")
   compact_out=$(FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --reemit --source compact)
-  assert_not_contains "$compact_out" "CURRENT AGENTS.md - INSTRUCTION REFRESH" \
-    "an unchanged relocated contract was unnecessarily re-emitted"
+  assert_contains "$compact_out" "SUPERVISOR_CONTRACT=original" \
+    "compaction omitted an unchanged contract that is no longer native system context"
   printf 'SUPERVISOR_CONTRACT=updated\n' > "$root/.agents/firstmate-supervisor.md"
   compact_out=$(FM_FAKE_HARNESS=pi run_pi_session_start "$home" "$root" "$fakebin:$BASE_PATH" --reemit --source compact)
   assert_contains "$compact_out" "SUPERVISOR_CONTRACT=updated" \
