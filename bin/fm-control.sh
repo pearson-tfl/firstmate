@@ -104,8 +104,11 @@
 #              that no longer resolves or is signed out refuses before the old
 #              agent stops.
 #              A replacement omp secondmate likewise passes its per-secondmate
-#              omp profile pin (bin/fm-omp-profile-lib.sh) before the old agent
-#              stops.
+#              omp profile pin (bin/fm-omp-profile-lib.sh) and the launch owner's
+#              model/catalog and seeded-home checks via
+#              fm-spawn --relaunch --preflight-secondmate before the old agent
+#              stops. A proven-gone secondmate endpoint is recreated through
+#              the ordinary secondmate spawn layout.
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
@@ -1576,6 +1579,16 @@ do_relaunch() {
     note_line="note=none"
   fi
   safe_checkpoint
+  spawn_args=("$ID" --relaunch --harness "$TARGET_HARNESS")
+  [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
+  [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
+  if [ "$KIND" = secondmate ]; then
+    # Use the launch owner's actual resolver, including the mate's omp profile
+    # catalog, before any stop. The launch rechecks after exit under its locks.
+    FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
+      "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" --preflight-secondmate >/dev/null \
+      || die "replacement preflight for secondmate $ID failed; its agent was not stopped"
+  fi
   [ -z "$ACCOUNT_NUMBER" ] || account_preflight
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
@@ -1606,9 +1619,6 @@ do_relaunch() {
   # per-task harness wiring before arming the new one, so nothing to do here.
   RELAUNCH_TX="${BASHPID:-$$}.$(date -u +%Y%m%dT%H%M%SZ).$RANDOM"
   journal_write launching "${CHECKPOINT_LINES[@]}" "$note_line" "relaunch_tx=$RELAUNCH_TX"
-  spawn_args=("$ID" --relaunch --harness "$TARGET_HARNESS")
-  [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
-  [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ "$RESUME" = 0 ] || spawn_args+=(--resume-session "$RESUME_PROMPT")
   if FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then

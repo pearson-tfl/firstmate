@@ -77,6 +77,12 @@
 #   steering inbox. This never rewrites a project's instruction files or a
 #   secondmate's charter.
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>]
+#   --relaunch --preflight-secondmate checks the same launch configuration,
+#   model/profile/account and seeded home without stopping or launching an
+#   agent. It permits a live endpoint, applies only to recorded secondmates,
+#   and exits before home sync, inheritance, wiring or record publication.
+#   A proven-gone secondmate endpoint uses the ordinary --secondmate endpoint
+#   creation path while retaining relaunch's locks and record publication.
 #   --relaunch launches a replacement agent for an EXISTING task into that
 #   task's own recorded worktree, reusing its recorded endpoint when that
 #   endpoint still exists, instead of creating either from scratch. It is
@@ -1156,6 +1162,7 @@ WORKFLOWS=
 WORKFLOWS_SET=0
 TRACEPARENT_SET=0
 RELAUNCH=0
+PREFLIGHT_SECONDMATE=0
 # A relaunched task's recorded required skills (read under its meta lock).
 RELAUNCH_REQUIRED_SKILLS=
 # --resume-session <prompt-file>: relaunch onto the task's recorded agent
@@ -1256,6 +1263,7 @@ for a in "$@"; do
     KIND_SET=1
     ;;
   --relaunch) RELAUNCH=1 ;;
+  --preflight-secondmate) PREFLIGHT_SECONDMATE=1 ;;
   --resume-session) want_value=resume-session ;;
   --herdr-resume-lock-wait) HERDR_RESUME_LOCK_WAIT=1 ;;
   --harness) want_value=harness ;;
@@ -1430,6 +1438,10 @@ if [ "$RESUME_SESSION" -eq 1 ]; then
     echo "error: --resume-session prompt file '$RESUME_PROMPT_FILE' is not a readable file" >&2
     exit 1
   }
+fi
+if [ "$PREFLIGHT_SECONDMATE" -eq 1 ] && [ "$RELAUNCH" -ne 1 ]; then
+  echo "error: --preflight-secondmate requires --relaunch" >&2
+  exit 1
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
   [ "$BACKEND_SET" -eq 0 ] || {
@@ -2645,6 +2657,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     exit 1
   }
   fm_backend_validate_task_endpoint "$RELAUNCH_META" "$ID" || exit 1
+  if [ "$PREFLIGHT_SECONDMATE" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" kind)" != secondmate ]; then
+    echo "error: --preflight-secondmate requires a recorded secondmate" >&2
+    exit 1
+  fi
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   RELAUNCH_TARGET=$FM_BACKEND_VALIDATED_TARGET
   fm_backend_validate_spawn "$BACKEND" || exit 1
@@ -2730,6 +2746,12 @@ if [ "$RELAUNCH" -eq 1 ]; then
   case "$RELAUNCH_STATE" in
     dead) ;;
     missing) RELAUNCH_REBIND=1 ;;
+    alive)
+      [ "$PREFLIGHT_SECONDMATE" -eq 1 ] || {
+        echo "error: task $ID's endpoint reads 'alive'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh $ID exit)" >&2
+        exit 1
+      }
+      ;;
     *)
       echo "error: task $ID's endpoint reads '$RELAUNCH_STATE'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh $ID exit)" >&2
       exit 1
@@ -2738,16 +2760,6 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
-  # A secondmate whose endpoint is gone already has ONE owner for that
-  # recovery: the session-start liveness sweep respawns it with
-  # `fm-spawn.sh <id> --secondmate`, which stands its home's own workspace back
-  # up (bin/fm-bootstrap.sh; the secondmate-provisioning skill). Rebinding one
-  # here as well would be a second path to the same outcome, so this refuses
-  # and names the one that owns it.
-  if [ "$RELAUNCH_REBIND" -eq 1 ] && [ "$KIND" = secondmate ]; then
-    echo "error: secondmate $ID's recorded endpoint is gone; its recovery is owned by the secondmate respawn path, not by relaunch (run bin/fm-spawn.sh $ID --secondmate, or let the session-start liveness sweep do it)" >&2
-    exit 1
-  fi
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   LOADOUT_ROLE=$(fm_meta_get "$RELAUNCH_META" loadout)
@@ -4542,6 +4554,15 @@ if [ "$KIND" = secondmate ]; then
     SECONDMATE_PROJECTS=$SECONDMATE_REGISTRY_MATCH_PROJECTS
   fi
   WT="$PROJ_ABS"
+  # The control transaction runs this same resolver before stopping a mate.
+  # Everything after this point can mutate its home or create an endpoint.
+  if [ "$PREFLIGHT_SECONDMATE" -eq 1 ]; then
+    if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
+      echo "error: task $ID has a pending authoritative backlog close at $STATE/$ID.backlog-close" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   # Local-HEAD sync: before launch, fast-forward this secondmate's worktree to the
   # PRIMARY checkout's current default-branch commit, so a freshly spawned or
   # recovery-respawned secondmate always runs the primary's version (AGENTS.md
@@ -5376,7 +5397,10 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
 fi
 
 W="fm-$ID"
-if [ "$RELAUNCH" -eq 1 ]; then
+# A missing secondmate belongs in its own home's workspace, exactly as with
+# --secondmate, not in the worker reclaim layout. Keep the relaunch transaction
+# (and its absence proof) while sharing the ordinary endpoint creation below.
+if [ "$RELAUNCH" -eq 1 ] && { [ "$KIND" != secondmate ] || [ "$RELAUNCH_REBIND" -eq 0 ]; }; then
   # A secondmate's home already resolved WT above through the same validation a
   # fresh secondmate spawn uses; every other kind takes the recorded worktree.
   # Either way the worktree is REUSED, never re-created: its branch, commits and
@@ -5470,8 +5494,8 @@ EOF
     #
     # Herdr reaches here only on a PROVEN-gone pane: its every read is scoped to
     # the session the record names (fm_control_endpoint_absence_verdict owns
-    # that argument). every secondmate was already refused, and rex and tmux
-    # took the branches above, so there is no dispatch left to make.
+    # that argument). Secondmates use ordinary endpoint creation below, and
+    # rex and tmux took the branches above, so there is no dispatch left to make.
     #
     # This deliberately uses the FLAT container shape rather than Herdr's
     # presentation projection: projection is a presentation-only layout that is

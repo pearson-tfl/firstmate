@@ -453,10 +453,132 @@ test_secondmate_relaunch_pre_check_and_launch_match_the_same_project_rule() {
   out=$(run_control "$dir" "$id" relaunch --note "account rules"); rc=$?
   expect_code 0 "$rc" "a secondmate relaunch under a project rule should succeed"$'\n'"$out"
   [ "$(meta_field "$dir" "$id" account)" = cswap:5 ] || fail "the relaunch should land on the project's account: $out"
-  # The pre-check and the launch each prepare an account; both must be 5.
-  [ "$(tr '\n' ' ' < "$dir/cswap-runs")" = "5 5 " ] || fail "pre-check and launch should prepare the same account: $(cat "$dir/cswap-runs")"
+  # Control's account check, spawn's full preflight and launch agree.
+  [ "$(tr '\n' ' ' < "$dir/cswap-runs")" = "5 5 5 " ] || fail "pre-check and launch should prepare the same account: $(cat "$dir/cswap-runs")"
   pass "a secondmate relaunch's pre-check and launch match the same project rule"
 }
+
+# An omp secondmate's profile selects a different model catalog from the
+# unprofiled CLI. Drive the real control -> spawn chain, not a launch stub.
+make_omp_relaunch_secondmate() {
+  local dir id=sm-omp
+  dir=$(new_case sm-omp-profile "$id")
+  add_ship_task "$dir" "$id" omp
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" \
+    "$dir/home/config/secondmate-accounts/$id"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'omp\n' > "$dir/home/config/secondmate-harness"
+  printf 'speak4\n' > "$dir/home/config/secondmate-accounts/$id/omp-profile"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=omp\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\nomp_profile=speak4\n'
+  } > "$dir/home/state/$id.meta"
+  printf omp > "$dir/fake/command"
+  printf omp > "$dir/fake/becomes"
+  cat > "$dir/fakebin/omp" <<'SH'
+#!/usr/bin/env bash
+profile=
+if [ "${1:-}" = --profile ]; then profile=$2; shift 2; fi
+case "${1:-}" in
+  models)
+    if [ "$profile" = speak4 ]; then
+      printf '%s\n' '{"models":[{"provider":"openai-codex","id":"gpt-6-speak4","selector":"openai-codex/gpt-6-speak4"}]}'
+    else
+      printf '%s\n' '{"models":[{"provider":"openai-codex","id":"gpt-6-astra","selector":"openai-codex/gpt-6-astra"}]}'
+    fi ;;
+esac
+SH
+  chmod +x "$dir/fakebin/omp"
+  printf '%s\n' "$dir"
+}
+
+test_secondmate_omp_relaunch_preconditions_preserve_the_running_agent() {
+  local dir out rc id=sm-omp
+  dir=$(make_omp_relaunch_secondmate)
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --model openai-codex/gpt-6-astra); rc=$?
+  printf 'omp precondition repro: exit=%s agent=%s\n%s\n' "$rc" "$(cat "$dir/fake/command")" "$out"
+  expect_code 1 "$rc" "the model absent from the pinned profile must refuse"
+  [ "$(cat "$dir/fake/command")" = omp ] || fail "a rejected omp model stopped the secondmate"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch must send no lifecycle input"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "a refused relaunch changed the record"
+  pass "secondmate omp relaunch rejects an invalid profile model before stopping the agent"
+}
+
+test_secondmate_omp_relaunch_uses_its_profile_and_keeps_its_endpoint() {
+  local dir out rc id=sm-omp
+  dir=$(make_omp_relaunch_secondmate)
+  out=$(run_control "$dir" "$id" relaunch --model openai-codex/gpt-6-speak4); rc=$?
+  expect_code 0 "$rc" "a model listed only under the mate's profile must launch: $out"
+  [ "$(cat "$dir/fake/command")" = omp ] || fail "the replacement mate is not running"
+  [ "$(meta_field "$dir" "$id" model)" = openai-codex/gpt-6-speak4 ] || fail "lost the explicit model"
+  [ "$(meta_field "$dir" "$id" omp_profile)" = speak4 ] || fail "lost the mate's profile"
+  [ "$(meta_field "$dir" "$id" window)" = "fmses:fm-$id" ] || fail "ordinary relaunch changed endpoints"
+  assert_absent "$dir/fake/created-windows" "ordinary relaunch must reuse its endpoint"
+  assert_contains "$(cat "$dir/fake/literal")" "--profile 'speak4'" "replacement must run under the selected profile"
+  pass "secondmate omp relaunch validates and launches under the same profile"
+}
+
+test_secondmate_omp_relaunch_recovers_a_proven_gone_endpoint() {
+  local dir out rc id=sm-omp
+  dir=$(make_omp_relaunch_secondmate)
+  printf 'host_boot_id=boot-a\n' >> "$dir/home/state/$id.meta"
+  : > "$dir/fake/windows"
+  printf zsh > "$dir/fake/command"
+  out=$(FM_TEST_SEAM=1 FM_TEST_HOST_BOOT_ID=boot-b run_control "$dir" "$id" relaunch --model openai-codex/gpt-6-speak4); rc=$?
+  expect_code 0 "$rc" "a proven-gone secondmate must recover: $out"
+  [ "$(cat "$dir/fake/command")" = omp ] || fail "the recovered mate is not running"
+  [ "$(cat "$dir/fake/created-windows")" = "fm-$id" ] || fail "recovery must create exactly one endpoint"
+  [ "$(meta_field "$dir" "$id" home)" = "$dir/wt" ] || fail "recovery changed the mate's home"
+  [ "$(meta_field "$dir" "$id" omp_profile)" = speak4 ] || fail "recovery lost the mate's profile"
+  [ "$(meta_field "$dir" "$id" host_boot_id)" = boot-b ] || fail "recovery did not publish this boot"
+  [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail "recovery did not finish its transaction"
+  pass "secondmate omp relaunch restores a proven-gone endpoint through ordinary secondmate creation"
+}
+
+test_secondmate_relaunch_spawn_preflight_preserves_live_agent() {
+  local dir out rc invalid id=sm-omp
+  for invalid in profile model route home adviser; do
+    dir=$(make_omp_relaunch_secondmate)
+    case "$invalid" in
+      profile) printf 'INVALID\n' > "$dir/home/config/secondmate-accounts/$id/omp-profile" ;;
+      model) printf 'omp openai-codex/gpt-nope\n' > "$dir/home/config/secondmate-harness" ;;
+      route) printf 'omp antigravity-cli/gemini-4-neon\n' > "$dir/home/config/secondmate-harness" ;;
+      home) rm "$dir/wt/AGENTS.md" ;;
+      adviser) printf 'relative-key-file\n' > "$dir/home/config/compact-adviser" ;;
+    esac
+    cp "$dir/home/state/$id.meta" "$dir/meta-before"
+    out=$(run_control "$dir" "$id" relaunch); rc=$?
+    expect_code 1 "$rc" "invalid $invalid must refuse before stop: $out"
+    [ "$(cat "$dir/fake/command")" = omp ] || fail "invalid $invalid stopped the secondmate"
+    [ ! -s "$dir/fake/literal" ] || fail "invalid $invalid sent lifecycle input"
+    cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "invalid $invalid changed the record"
+    assert_absent "$dir/fake/created-windows" "invalid $invalid created an endpoint"
+  done
+  pass "secondmate relaunch checks profile, configured model, forbidden route, seeded home and launch config before stop"
+}
+
+test_secondmate_preflight_cannot_bypass_worker_launch_guards() {
+  local dir out rc
+  dir=$(new_case worker-preflight worker-preflight)
+  add_ship_task "$dir" worker-preflight claude
+  out=$(run_spawn "$dir" worker-preflight --relaunch --preflight-secondmate); rc=$?
+  expect_code 1 "$rc" "preflight must not apply to a worker: $out"
+  assert_contains "$out" 'requires a recorded secondmate' "preflight must be kind-limited"
+  out=$(run_spawn "$dir" worker-preflight --preflight-secondmate); rc=$?
+  expect_code 1 "$rc" "preflight must require an existing relaunch: $out"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "preflight touched the worker"
+  pass "secondmate preflight cannot waive worker or fresh-spawn launch guards"
+}
+
+test_secondmate_omp_relaunch_preconditions_preserve_the_running_agent
+test_secondmate_omp_relaunch_uses_its_profile_and_keeps_its_endpoint
+test_secondmate_omp_relaunch_recovers_a_proven_gone_endpoint
+test_secondmate_relaunch_spawn_preflight_preserves_live_agent
+test_secondmate_preflight_cannot_bypass_worker_launch_guards
 
 # --- 1. same-harness relaunch -----------------------------------------------
 
@@ -3185,7 +3307,7 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause() {
   pass "reclaim: a rebind refused from a plain shell reports the real cause, not a fabricated session mismatch"
 }
 
-test_herdr_reclaim_of_a_secondmate_names_its_own_owner() {
+test_herdr_reclaim_of_an_unseeded_secondmate_refuses_before_launch() {
   local dir out rc
   herdr_case_or_skip gone-herdr-secondmate rl76 fmlab '%none' || {
     echo "skip - herdr reclaim needs jq (the herdr adapter parses JSON with it)"
@@ -3195,11 +3317,11 @@ test_herdr_reclaim_of_a_secondmate_names_its_own_owner() {
   printf '%s\n' "kind=secondmate" "home=$dir/wt" >> "$dir/home/state/rl76.meta"
 
   out=$(run_spawn "$dir" rl76 --relaunch --harness claude); rc=$?
-  expect_code 1 "$rc" "a secondmate reclaim belongs to the secondmate respawn path"
-  assert_contains "$out" "--secondmate" "the refusal should name the path that owns this recovery"
+  expect_code 1 "$rc" "a secondmate reclaim must validate the seeded home before launch"
+  assert_contains "$out" "not a seeded secondmate home" "the refusal should name the missing home precondition"
   assert_not_contains "$(cat "$dir/fake/herdr-log")" "tab create" \
     "the refusal must happen before any endpoint is created"
-  pass "reclaim: a herdr secondmate whose endpoint is gone is sent to its own respawn owner"
+  pass "reclaim: an unseeded secondmate home refuses before creating an endpoint"
 }
 
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
@@ -3792,7 +3914,7 @@ test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session
 test_herdr_reclaim_refuses_an_agent_that_came_back
 test_herdr_reclaim_keeps_the_task_whole
-test_herdr_reclaim_of_a_secondmate_names_its_own_owner
+test_herdr_reclaim_of_an_unseeded_secondmate_refuses_before_launch
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
