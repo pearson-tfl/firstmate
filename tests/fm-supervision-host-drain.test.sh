@@ -169,6 +169,34 @@ test_dispatch_entry_scopes_rows_and_renders_the_away_tail() {
 # primary still needs the file; wherever the home does not run the host the
 # drain and the store's markers are exactly as before, and on Pi the branch
 # extension owns the same outcomes.
+test_branch_card_holds_count_without_losing_acknowledgements() {
+  local home drained task
+  home="$TMP_ROOT/drain-notion-held"
+  mkdir -p "$home/state" "$home/data" "$home/config"
+  : > "$home/config/supervision-host"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ship] active - Active question (hold-kind: captain) (hold: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+## Queued
+- [ ] card - Card question (hold-kind: captain) (hold: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+- [ ] local - Local question (hold-kind: captain) (hold: choose)
+EOF
+  for task in card card local active; do
+    FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task "$task" --verdict captain --summary "$task question detail" >/dev/null \
+      || fail "fixture outcome append failed"
+  done
+  drained=$(FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+  assert_contains "$drained" '1 held on Notion cards (not listed)' 'held replay not counted once per task'
+  assert_not_contains "$drained" 'card question detail' 'held outcome replay leaked'
+  assert_contains "$drained" 'local question detail' 'uncarded outcome lost'
+  assert_contains "$drained" 'active question detail' 'active outcome lost'
+  assert_contains "$drained" 'mark-processed --through 4' 'sequence boundary lost'
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-processed --through 4 >/dev/null || fail 'counted outcomes could not be acknowledged'
+  drained=$(FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+  assert_not_contains "$drained" 'BRANCH OUTCOMES' 'acknowledged count replayed'
+  pass 'drain: card-held replay counts preserve uncarded/active outcomes and acknowledgement boundaries'
+}
+
 test_branch_outcomes_only_on_a_host_home_off_pi() {
   local home drained fakes
   home="$TMP_ROOT/drain-scope"
@@ -589,6 +617,7 @@ fm_test_run \
   test_report_surface_enforces_actor_turn_and_scope \
   test_report_after_the_return_is_queued_for_main \
   test_dispatch_entry_scopes_rows_and_renders_the_away_tail \
+  test_branch_card_holds_count_without_losing_acknowledgements \
   test_branch_outcomes_only_on_a_host_home_off_pi \
   test_branch_outcomes_put_captain_first_and_collapse_routine_overflow \
   test_branch_outcomes_collapse_repeated_captain_outcomes_per_task \

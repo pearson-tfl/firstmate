@@ -2647,13 +2647,55 @@ fake_card() {  # <dir> <page-id> <data-source-id> <state> [in_trash] [property k
     "$2" "${5:-false}" "$3" "$prop" "$kind" "$kind" "$4" > "$1/$2.json"
 }
 
+test_card_cited_holds_leave_all_startup_projections() {
+  local rec root home fakebin out mode backend encoded rows
+  rec=$(new_world notion-context)
+  IFS='|' read -r root home fakebin <<< "$rec"
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  encoded=fm-hold-v1:$(printf 'Choose\ncccccccccccccccccccccccccccccccc' | perl -MMIME::Base64 -0777 -ne 'print encode_base64($_, "")')
+  cat > "$home/data/backlog.md" <<EOF
+## In flight
+- [ship] compact-startup - Compact startup digest https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (hold-kind: captain) (hold: pending)
+## Queued
+- [ ] held-queued - Held queued work (hold-kind: captain) (hold: https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+- [ ] extra-card - Extra card question (hold-kind: captain) (hold: $encoded) blocked-by: compact-startup
+- [ ] uncarded - Visible local question (hold-kind: captain) (hold: choose locally)
+EOF
+  printf 'kind=ship\nwindow=\n' > "$home/state/held-queued.meta"
+  printf 'needs-decision [key=url]: Held queued work\n' > "$home/state/held-queued.status"
+  printf 'needs-decision [key=id]: Extra card question\n' > "$home/state/extra-card.status"
+  printf 'needs-decision [key=captain-hold-extra-card-1]: Forwarded card detail\nblocked [key=other]: Parent local blocker\n' > "$home/state/parent.status"
+  printf 'needs-decision [key=local]: Visible local question\n' > "$home/state/uncarded.status"
+  rows=$(printf '%s\n' '  extra-card,queued,ship,firstmate,Extra card question,compact-startup,captain,later' '  uncarded,queued,ship,firstmate,Visible local question,none,captain,later')
+  for backend in tasks manual; do
+    [ "$backend" != manual ] || printf 'manual\n' > "$home/config/backlog-backend"
+    for mode in ordinary --reemit; do
+      if [ "$mode" = ordinary ]; then
+        out=$(FM_FAKE_TASKS_AXI_EXTRA_HELD="$rows" run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH")
+      else
+        out=$(FM_FAKE_TASKS_AXI_EXTRA_HELD="$rows" run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH" --reemit)
+      fi
+      assert_not_contains "$out" 'Held queued work' "$backend/$mode: held lane or backlog leaked"
+      assert_not_contains "$out" 'Extra card question' "$backend/$mode: orphan or backlog leaked"
+      assert_not_contains "$out" 'Forwarded card detail' "$backend/$mode: parent history leaked"
+      assert_contains "$out" '2 held on Notion cards (not listed)' "$backend/$mode: missing count"
+      assert_contains "$out" 'Visible local question' "$backend/$mode: uncarded item lost"
+      assert_contains "$out" 'Parent local blocker' "$backend/$mode: unrelated parent decision lost"
+      assert_contains "$out" 'Compact startup digest' "$backend/$mode: active row lost"
+    done
+  done
+  pass 'card-cited holds leave startup, reemit, lane/orphan/forwarded history and both backlog backends without board access'
+}
+
 test_captain_board_leaves_out_only_proven_items() {
   local rec root home fakebin out pages ds=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
   local open=11111111111111111111111111111111 done=22222222222222222222222222222222
   local trashed=33333333333333333333333333333333 elsewhere=44444444444444444444444444444444
   local master=77777777777777777777777777777777 m_open=55555555555555555555555555555555
   local m_done=66666666666666666666666666666666 missing=88888888888888888888888888888888
-  local encoded rows
+  local encoded rows hidden
   rec=$(new_world captain-board)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -2684,32 +2726,37 @@ EOF
     "master-done,queued,ship,firstmate,Master done,none,captain,https://www.notion.so/M-$m_done" \
     "read-fails,queued,ship,firstmate,Read fails,none,captain,https://app.notion.com/p/$missing" \
     "parked-card,queued,ship,firstmate,Parked with card,none,parked,https://app.notion.com/p/$open")
+  cat > "$home/data/backlog.md" <<EOF
+## Queued
+- [ ] on-board - On the board (hold: $encoded) (hold-kind: captain)
+- [ ] card-done - Card done (hold: https://app.notion.com/p/$done) (hold-kind: captain)
+- [ ] card-trashed - Card trashed (hold: https://www.notion.so/$trashed) (hold-kind: captain)
+- [ ] other-list - Other list (hold: https://app.notion.com/p/$elsewhere) (hold-kind: captain)
+- [ ] master-open - Master open (hold: https://www.notion.so/M-$m_open) (hold-kind: captain)
+- [ ] master-done - Master done (hold: https://www.notion.so/M-$m_done) (hold-kind: captain)
+- [ ] read-fails - Read fails (hold: https://app.notion.com/p/$missing) (hold-kind: captain)
+EOF
   run_board() {
     FM_FAKE_TASKS_AXI_EXTRA_HELD=$rows FM_FAKE_NTN_PAGES=$pages FM_LOCK_HOLDER=test-main \
       run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH" "$@"
   }
   for mode in ordinary --reemit; do
     if [ "$mode" = ordinary ]; then out=$(run_board); else out=$(run_board --reemit); fi
-    assert_contains "$out" "On the board" "$mode: a board-only hold without a Slack receipt was hidden"
-    assert_contains "$out" "Master open" "$mode: a Master-board-only hold without a Slack receipt was hidden"
-    assert_not_contains "$out" "captain-held item(s) left out" "$mode: board-only evidence was treated as dual posting"
-    for kept in "Card done" "Card trashed" "Other list" "No link" "Parked with card" "Held queued work" \
-      "Master done" "Read fails"; do
-      assert_contains "$out" "$kept" "$mode: an item not proven on the board was left out ($kept)"
+    for hidden in 'On the board' 'Master open' 'Card done' 'Card trashed' 'Other list' 'Master done' 'Read fails'; do
+      assert_not_contains "$out" "$hidden" "$mode: a cited card was listed ($hidden)"
+    done
+    assert_contains "$out" '7 held on Notion cards (not listed)' "$mode: missing syntactic count"
+    for kept in 'No link' 'Parked with card' 'Held queued work'; do
+      assert_contains "$out" "$kept" "$mode: noncaptain or uncarded hold lost ($kept)"
     done
     assert_contains "$out" "Compact startup digest" "$mode: an in-flight row was left out"
   done
   out=$(FM_FAKE_NTN_DOWN=1 run_board)
-  for kept in "On the board" "Card done" "No link"; do
-    assert_contains "$out" "$kept" "an unreachable board still left out a held item ($kept)"
-  done
-  assert_not_contains "$out" "captain-held item(s) left out" "an unreachable board hid a hold without a receipt"
+  assert_contains "$out" '7 held on Notion cards (not listed)' 'board outage changed syntactic count'
+  assert_contains "$out" 'No link' 'board outage lost uncarded hold'
   out=$(FM_FAKE_NTN_DOWN_DS=$master run_board)
-  for kept in "On the board" "Master open"; do
-    assert_contains "$out" "$kept" "an unreadable Master board still left out a held item ($kept)"
-  done
-  assert_not_contains "$out" "captain-held item(s) left out" "an unreadable Master board hid a hold without a receipt"
-  pass "board-only holds stay visible in ordinary and reemitted startup; dual-post receipt behavior has its own portable regression"
+  assert_contains "$out" '7 held on Notion cards (not listed)' 'Master board outage changed count'
+  pass 'card-cited holds count regardless of live board state or delivery receipt'
 }
 
 test_summary_fits_the_hook_output_preview() {
@@ -3433,6 +3480,7 @@ EOF
 }
 
 test_ordinary_startup_matches_public_output_fixture
+test_card_cited_holds_leave_all_startup_projections
 test_captain_board_leaves_out_only_proven_items
 test_startup_and_reemit_compact_only_waiting_lane_history
 test_startup_and_reemit_backlog_projection_and_overlap

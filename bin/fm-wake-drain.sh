@@ -18,7 +18,8 @@
 # presentation-path locks (default 10); queue mutation locks remain blocking.
 # --render-open-decisions folds and renders only decisions read-only, without
 # consuming wakes, taking presentation locks, or advancing any cursor.
-# bin/fm-hold-posted.py owns presentation omission for dual-posted holds.
+# fm-notion-held-lib.sh owns presentation-only card-cited hold counting;
+# the durable decision fold and acknowledgement paths are unchanged.
 set -u
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
@@ -36,6 +37,9 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-notion-held-lib.sh
+. "$SCRIPT_DIR/fm-notion-held-lib.sh"
+fm_notion_held_load
 
 DRAIN_TMP=
 DRAIN_VIEW_TMP=
@@ -480,7 +484,7 @@ EOF
 # common case.
 print_open_decisions_section() {
   local snapshot=${1:-} open task key verb note line item_bytes=220 global_bytes=4000
-  local output='' used=0 shown=0 omitted=0 bytes
+  local output='' used=0 shown=0 omitted=0 bytes notion_ids='' notion_count
 
   if [ "$RENDER_OPEN_DECISIONS" -eq 1 ]; then
     open=$(scan_open_decisions "$STATE") || return 1
@@ -490,15 +494,13 @@ print_open_decisions_section() {
     open=$(scan_open_decisions_incremental "$STATE") || return 1
   fi
   [ -n "$open" ] || return 0
-  # Never change the underlying fold: answers and board pickup retain all keys.
-  local filtered
-  if filtered=$(printf '%s\n' "$open" | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-    python3 "$SCRIPT_DIR/fm-hold-posted.py" filter-open); then
-    open=$filtered
-  fi
-
   while IFS=$(printf '\t') read -r task key verb note; do
     [ -n "$task" ] || continue
+    if fm_notion_held_match "$task" "$key"; then
+      notion_ids="$notion_ids$FM_NOTION_HELD_MATCH
+"
+      continue
+    fi
     line="$task"
     [ "$key" = default ] || line="$line [key=$key]"
     line="$line $verb: $note"
@@ -520,9 +522,11 @@ print_open_decisions_section() {
 $open
 EOF
 
-  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
+  notion_count=$(printf '%s' "$notion_ids" | sort -u | awk 'NF { n++ } END { print n + 0 }')
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || [ "$notion_count" -gt 0 ] || return 0
   printf 'OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):\n' || return 1
   printf '%s' "$output" || return 1
+  fm_notion_held_count "$notion_count" || return 1
   if [ "$omitted" -gt 0 ]; then
     printf 'OPEN DECISIONS: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
@@ -548,7 +552,7 @@ EOF
 # its wakes when the backlog tool is having a bad day.
 print_record_divergence_section() {
   local diverged task origin key title line shown=0 omitted=0 bound
-  local output='' used=0 bytes item_bytes=220 global_bytes=2000
+  local output='' used=0 bytes item_bytes=220 global_bytes=2000 notion=0
 
   # A non-positive bound is not a bound (bin/fm-timeout-lib.sh), so a bad
   # override falls back to the default rather than disabling the deadline.
@@ -563,6 +567,7 @@ print_record_divergence_section() {
 
   while IFS=$(printf '\t') read -r task origin key title; do
     [ -n "$task" ] || continue
+    if fm_notion_held_match "$task"; then notion=$((notion + 1)); continue; fi
     line="$task [key=$key] reads resolved in $origin's status log but is still held for the captain"
     [ -z "$title" ] || line="$line: $title"
     fm_cap_line_var "$line" $((item_bytes - 1))
@@ -580,9 +585,10 @@ print_record_divergence_section() {
 $diverged
 EOF
 
-  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || [ "$notion" -gt 0 ] || return 0
   printf 'RECORD DIVERGENCE (answered in the status log, still held in the backlog - nothing was closed automatically):\n' || return 1
   printf '%s' "$output" || return 1
+  fm_notion_held_count "$notion" || return 1
   if [ "$omitted" -gt 0 ]; then
     printf 'RECORD DIVERGENCE: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
@@ -636,7 +642,7 @@ EOF
 print_branch_outcomes_section() {
   local config rows through captain routine line seq task task_line target i
   local text='' used=0 shown=0 held=0 bytes item_bytes=600 captain_bytes=4000 routine_bytes=2000
-  local routine_lines='' routine_count=0 routine_shown=0
+  local routine_lines='' routine_count=0 routine_shown=0 notion_count=0
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
   [ "$ACTOR" = main ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
@@ -673,6 +679,8 @@ print_branch_outcomes_section() {
       held=$((held + 1))
       continue
     fi
+    # Keep sequence accounting intact, but do not replay a card-held question.
+    if fm_notion_held_match "$task"; then task_line=''; fi
     cap_outcome_line "$task_line" $((item_bytes - 1))
     i=0
     while [ "$i" -lt "$shown" ] && [ "${captain_tasks[$i]}" != "$task" ]; do i=$((i + 1)); done
@@ -694,10 +702,18 @@ ROWS
   if [ "$shown" -gt 0 ]; then
     text="BRANCH OUTCOMES (captain outcomes the supervision session recorded for you, one line per task, oldest first; each says what was true when it was recorded, so check the task's current state first, including its still-open decisions listed above under OPEN DECISIONS, and sort them into still open and already settled, such as a decision since answered, a PR since merged, or a task since finished - process the still-open ones as firstmate: tell the captain, land or merge what is ready, answer or escalate a decision, or act on a blocker; your reply to the captain covers only those, as if the settled ones had never been listed, and a settled one needs only the acknowledgement):
 "
-    for line in "${captain_lines[@]}"; do
-      text="$text$line
+    for ((i = 0; i < shown; i++)); do
+      if fm_notion_held_match "${captain_tasks[$i]}"; then
+        notion_count=$((notion_count + 1))
+      else
+        text="$text${captain_lines[$i]}
 "
+      fi
     done
+    if [ "$notion_count" -gt 0 ]; then
+      text="$text$(fm_notion_held_count "$notion_count")
+"
+    fi
     [ "$held" -eq 0 ] || text="${text}BRANCH OUTCOMES: $held newer captain outcome(s) are held back (byte cap); they follow on the next drain once these are acknowledged
 "
     text="${text}BRANCH OUTCOMES: after processing them run bin/fm-branch-outcome.sh mark-processed --through $target; until then every drain presents them again

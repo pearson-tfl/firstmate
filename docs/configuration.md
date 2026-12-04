@@ -87,12 +87,10 @@ A bot signal's text is third-party content for the owning home to triage, never 
 ## Captain's board (config/captain-board)
 
 A home can name the Notion card list where the captain sees the calls waiting on them.
-With the file present, the session-start digest and its re-emit leave out a captain-held backlog item only when its title or hold reason cites a Notion card that a live read confirms is open on that list, or on the Master board when the file also names it.
-An item with no such card, or a board that cannot be read, leaves no held item out, and one line in the held group says which happened; the held group's own count cap (`FM_SESSION_START_HELD_LIMIT`) still applies.
-Only tasks-axi backlogs are checked, and in-flight rows are never left out.
+Startup and wake-drain card-cited hold counting is independent of this file; [`bin/fm-notion-held-lib.sh`](../bin/fm-notion-held-lib.sh) owns that read-only presentation rule.
 The file also makes main give the captain card links or plain words instead of GitHub links in chat; `AGENTS.md` section 9 owns that rule.
 The file is local, gitignored, and not inherited by secondmate homes.
-[`fm-captain-board.sh --help`](../bin/fm-captain-board.sh) owns the file format and the proof, and [`bin/fm-session-start.sh`](../bin/fm-session-start.sh)'s header owns where the digest applies it.
+[`fm-captain-board.sh --help`](../bin/fm-captain-board.sh) owns the file format and live board proof, which remains available to delivery-receipt callers.
 
 ## Hung-forwarder detector notify (config/detector-notify)
 

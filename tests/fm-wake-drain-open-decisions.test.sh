@@ -51,6 +51,61 @@ test_empty_inbox_listing_does_not_turn_open_decisions_into_a_tool_error() {
   pass "OPEN DECISIONS exits 0; only the trailing empty-glob ls fails, and the steering list fixes that wrapper"
 }
 
+test_card_cited_holds_are_counted_without_board_access() {
+  local dir home out
+  dir=$(make_case notion-held)
+  home=$dir
+  out="$dir/drain.out"
+  mkdir -p "$home/data" "$home/config"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ship] active - Active question (hold: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) (hold-kind: captain)
+## Queued
+- [ ] card - Card question (hold: https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) (hold-kind: captain)
+- [ ] bare - Bare ID question (hold: cccccccccccccccccccccccccccccccc) (hold-kind: captain)
+- [ ] local - Local question (hold: choose) (hold-kind: captain)
+- [ ] parent-decision-legacy - Legacy card question (hold: dddddddddddddddddddddddddddddddd) (hold-kind: captain)
+EOF
+  printf 'needs-decision [key=one]: card detail\nblocked [key=two]: another card detail\n' > "$home/state/card.status"
+  printf 'needs-decision [key=captain-hold-bare-1]: forwarded bare detail\nneeds-decision [key=bare]: inventory bare detail\nneeds-decision [key=legacy]: legacy card detail\nblocked [key=unrelated]: unrelated blocker\n' > "$home/state/parent.status"
+  printf 'needs-decision [key=local]: local detail\n' > "$home/state/local.status"
+  printf 'needs-decision [key=active]: active detail\n' > "$home/state/active.status"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$DRAIN" > "$out" || fail "card hold drain failed"
+  assert_grep '3 held on Notion cards (not listed)' "$out" "card holds were not counted once per held item"
+  if grep -E 'card detail|forwarded bare detail|inventory bare detail' "$out"; then fail "card-linked decision leaked"; fi
+  assert_grep 'local detail' "$out" "uncarded decision disappeared"
+  assert_grep 'active detail' "$out" "in-flight decision disappeared"
+  assert_grep 'unrelated blocker' "$out" "unrelated parent decision disappeared"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$DRAIN" --render-open-decisions > "$out" || fail "read-only render failed"
+  assert_grep '3 held on Notion cards (not listed)' "$out" "read-only projection differs"
+  assert_grep 'card detail' "$home/state/card.status" "presentation changed durable decisions"
+  pass "card-linked captain holds count without a board, preserving active and unrelated decisions"
+}
+
+test_card_cited_record_divergence_is_counted() {
+  command -v tasks-axi >/dev/null 2>&1 || { skip 'divergence count needs tasks-axi'; return; }
+  local dir home out id
+  dir=$(make_case notion-divergence)
+  home=$dir
+  out="$dir/drain.out"
+  mkdir -p "$home/data" "$home/config"
+  fm_write_meta "$home/state/source.meta" 'kind=scout' 'harness=codex' 'spawn_gen=fixture'
+  for id in card-call local-call; do
+    FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" hold "$id" --title "$id title" --reason 'choose locally' --origin source >/dev/null || fail 'fixture hold failed'
+  done
+  # Change only the cited hold text, keeping the real origin binding intact.
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" hold card-call --kind captain --reason 'https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' >/dev/null || fail 'fixture card citation failed'
+  printf 'needs-decision [key=card-call]: card-call detail\nresolved [key=card-call]: dissolved\nneeds-decision [key=local-call]: local-call detail\nresolved [key=local-call]: dissolved\n' > "$home/state/source.status"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$DRAIN" > "$out" || fail 'divergence drain failed'
+  assert_grep 'RECORD DIVERGENCE' "$out" 'contradictions disappeared'
+  assert_grep '1 held on Notion cards (not listed)' "$out" 'card contradiction not counted'
+  if grep -F 'card-call title' "$out"; then fail 'card contradiction title leaked'; fi
+  assert_grep 'local-call title' "$out" 'uncarded contradiction disappeared'
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" show card-call | grep -F 'held: yes' >/dev/null || fail 'counting released a held item'
+  pass 'card-cited contradictions count without resolving either durable record'
+}
+
 test_buried_decision_still_surfaces() {
   local dir state out
   dir=$(make_case buried)
@@ -251,6 +306,8 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+test_card_cited_holds_are_counted_without_board_access
+test_card_cited_record_divergence_is_counted
 test_empty_inbox_listing_does_not_turn_open_decisions_into_a_tool_error
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker

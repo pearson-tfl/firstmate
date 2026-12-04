@@ -39,30 +39,31 @@ printf 'needs-decision [key=captain-hold-posted-1]: captain hold posted: choose\
 receipt record posted "$card" CTEST 1796083200.000001
 receipt record slack-only https://app.notion.com/p/22222222222222222222222222222222 CTEST 1796083200.000001
 [ "$(receipt proven)" = posted ]
-# Same page alone proves nothing about a different held task.
+# Startup counting is now syntactic and independent of receipts; the receipt
+# API above retains live board proof for its other callers.
 out=$(FM_SESSION_START_TIMEOUT=30 bash "$ROOT/bin/fm-session-start.sh" --render-backlog)
-printf '%s\n' "$out" | grep -F 'held: 3' >/dev/null
+printf '%s\n' "$out" | grep -F 'held: 0' >/dev/null
 if printf '%s\n' "$out" | grep -F '  posted,'; then exit 1; fi
-printf '%s\n' "$out" | grep -F '  board-only,' >/dev/null
+printf '%s\n' "$out" | grep -F '4 held on Notion cards (not listed)' >/dev/null
 printf 'manual\n' > "$FM_HOME/config/backlog-backend"
 out=$(bash "$ROOT/bin/fm-session-start.sh" --render-backlog)
-printf '%s\n' "$out" | grep -F 'shown 3 of 3 held' >/dev/null
+printf '%s\n' "$out" | grep -F '4 held on Notion cards (not listed)' >/dev/null
 if printf '%s\n' "$out" | grep '^- \[ \] posted '; then exit 1; fi
 rm "$FM_HOME/config/backlog-backend"
 out=$(bash "$ROOT/bin/fm-wake-drain.sh" --render-open-decisions)
 if printf '%s\n' "$out" | grep '^posted \[key=choice\]'; then exit 1; fi
-printf '%s\n' "$out" | grep -F 'board-only [key=choice]' >/dev/null
-printf '%s\n' "$out" | grep -F 'parent [key=unrelated]' >/dev/null
+printf '%s\n' "$out" | grep -F '4 held on Notion cards (not listed)' >/dev/null
+printf '%s\n' "$out" | grep -F 'parent [key=unrelated]'  >/dev/null
 if printf '%s\n' "$out" | grep -F 'captain-hold-posted-1'; then exit 1; fi
 # Ordinary drains use the same presentation policy without deleting the fold.
 out=$(bash "$ROOT/bin/fm-wake-drain.sh")
 if printf '%s\n' "$out" | grep '^posted \[key=choice\]'; then exit 1; fi
-printf '%s\n' "$out" | grep -F 'board-only [key=choice]' >/dev/null
-# Receipt is a presentation choice, never a resolution; a new decision is not
-# covered by the earlier Slack message even when it shares the task identity.
+printf '%s\n' "$out" | grep -F '4 held on Notion cards (not listed)' >/dev/null
+# Counting never resolves the underlying fold, including newly raised keys.
 printf 'blocked [key=new]: new problem\n' >> "$FM_HOME/state/posted.status"
 out=$(bash "$ROOT/bin/fm-wake-drain.sh" --render-open-decisions)
-printf '%s\n' "$out" | grep -F 'posted [key=new]' >/dev/null
+if printf '%s\n' "$out" | grep -F 'posted [key=new]'; then exit 1; fi
+printf '%s\n' "$out" | grep -F '4 held on Notion cards (not listed)' >/dev/null
 bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2/state/posted.status"' _ "$ROOT" "$FM_HOME" | grep -F 'choice' >/dev/null
 touch "$FM_HOME/board-down"
 [ -z "$(receipt proven)" ]

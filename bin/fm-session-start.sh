@@ -148,7 +148,7 @@
 #   - `done` rows are never listed. Retained completion history belongs to the
 #     reporting surfaces (bin/fm-bearings-snapshot.sh, /ahoy), and at startup it
 #     is pure weight - 10 done rows cost 3.3KB in an observed main-home digest.
-#   - Every in-flight and blocked row is listed (never bounded away), carrying
+#   - Every in-flight and non-card-held blocked row is listed, carrying
 #     blocked_by, hold_kind, and hold_until on tasks-axi (hold_reason is
 #     omitted and recoverable via bin/fm-tasks-axi.sh show <id> --full). Those
 #     are the rows AGENTS.md sections 7 and 10 make actionable at startup.
@@ -174,8 +174,8 @@
 # When manual mode is selected, or tasks-axi is unavailable or incompatible,
 # this script prints only backlog section headings and item title lines, so
 # title-line hold and blocked-by metadata remain visible while indented bodies
-# stay out of the startup digest; the same rules apply - blocked rows never
-# bounded, held rows under the held cap - recognized there from the title
+# stay out of the startup digest; the same rules apply after card-held counting:
+# blocked rows never bounded, held rows under the held cap, from the title
 # line's own hold/blocked-by markers.
 # Full bodies and hold reasons are targeted follow-up only:
 # `bin/fm-tasks-axi.sh show <id> --full` when compatible tasks-axi is
@@ -184,8 +184,8 @@
 # STATUS TAILS: declared paused/held lanes compact to their latest status event
 # (capped) plus the full log path, while active lanes and orphan logs print up
 # to FM_SESSION_START_STATUS_TAIL lines, each capped by bin/fm-line-cap-lib.sh.
-# Both bounds are safe because the section prints every task's full status log
-# path, and AGENTS.md section 8 treats a status line as a wake EVENT rather
+# Non-card-held tasks retain their full status log path, and AGENTS.md section 8
+# treats a status line as a wake EVENT rather
 # than current state - bin/fm-crew-state.sh owns current state.
 #
 # RUNTIME BOUND: the digest is now executed through a native session-open
@@ -253,11 +253,11 @@
 #             orphan logs, and all safety, wake, supervision and memory output
 #             remain in full.
 #
-# CAPTAIN'S BOARD. bin/fm-hold-posted.py owns which dual-posted holds may leave
-# the held group and its summary count; in-flight work still prints normally.
-# --render-backlog prints only this read-only section and its summary, without
-# acquiring ownership, draining wakes, or writing a digest/cursor. Board reads
-# use the existing config/captain-board contract.
+# NOTION HOLDS. fm-notion-held-lib.sh owns the local card-citation inventory.
+# Card-cited captain holds are counted, not listed, in backlog groups and lane
+# or orphan status history, without board configuration or live reads.
+# In-flight work still prints normally. --render-backlog prints only this
+# read-only section and its summary, without ownership or cursor writes.
 #
 #   --source  The native session-open source, supplied only by
 #             fm-sessionstart-run.sh. A genuine `startup` that owns the active
@@ -425,6 +425,9 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-notion-held-lib.sh
+. "$SCRIPT_DIR/fm-notion-held-lib.sh"
+fm_notion_held_load "$DATA/backlog.md"
 
 # Classify declared waits to compact their status history on every session start.
 # shellcheck source=bin/fm-classify-lib.sh
@@ -544,8 +547,7 @@ print_backlog_manual_compact() {
   local path=$1 reason=$2
   printf 'compact backlog listing (%s; done rows omitted; every in-flight and blocked title line kept; held bounded to %s; other queued bounded to %s; indented task bodies omitted)\n' \
     "$reason" "$HELD_LIMIT" "$QUEUED_LIMIT"
-  check_captain_board "$path"
-  awk -v ids="$BOARD_PROVEN" -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
+  awk -v ids="$FM_NOTION_HELD_IDS" -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
     BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
     function state_for_heading(line, heading) {
       heading = line
@@ -566,7 +568,7 @@ print_backlog_manual_compact() {
     state == "done" && /^[-*][[:space:]]+/ { done_total++; next }
     state == "queued" && /^[-*][[:space:]]+/ {
       id = $0; sub(/^[-*][[:space:]]+(\[.\][[:space:]]+)?/, "", id); sub(/[[:space:]].*/, "", id)
-      if (id in drop) next
+      if (id in drop) { notion_held++; next }
       queued_total++
       # Blocked first: a row both blocked and held is never cut by the held cap.
       if ($0 ~ /blocked-by:/) { gated++; print $0; next }
@@ -579,6 +581,7 @@ print_backlog_manual_compact() {
       next
     }
     END {
+      if (notion_held) printf "%d held on Notion cards (not listed)\n", notion_held
       plain_total = queued_total - gated - (held_total - held_shown)
       if (in_flight + queued_total + done_total == 0) {
         print "(no backlog item title lines found)"
@@ -661,24 +664,6 @@ print_deduped_held() {
   '
 }
 
-# fm-hold-posted.py owns dual-post receipts and their live board proof.
-check_captain_board() {
-  BOARD_NOTE=''
-  BOARD_PROVEN=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    python3 "$SCRIPT_DIR/fm-hold-posted.py" proven) || BOARD_PROVEN=''
-}
-
-# Drop listing rows whose id (first field) is in BOARD_PROVEN, then count them.
-omit_board_proven() {
-  [ -n "$BOARD_PROVEN" ] || { cat; return; }
-  awk -v ids="$BOARD_PROVEN" '
-    BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
-    /^  / { id = $0; sub(/^  /, "", id); sub(/,.*/, "", id); if (id in drop) { left++; next } }
-    { print }
-    END { printf "(%d captain-held item(s) left out: Slack receipt matches the current hold and its card is open on the board; bin/fm-tasks-axi.sh list --state held lists every held item)\n", left }
-  '
-}
-
 print_backlog_tasks_axi_compact() {
   local path=$1 in_flight held blocked ready err
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -690,11 +675,10 @@ print_backlog_tasks_axi_compact() {
   elif ! ready=$(tasks-axi ready --file "$path" 2>&1); then
     err=$ready
   else
-    check_captain_board "$path"
     BACKLOG_SUMMARY=$(
       printf 'in flight: %s; held: %s (bin/fm-tasks-axi.sh list --state held); blocked queued: %s; ready queued: %s' \
         "$(printf '%s\n' "$in_flight" | strip_axi_help | axi_row_ids | cap_words 30)" \
-        "$(print_deduped_held "$in_flight" "$held" | omit_board_proven | axi_row_count)" \
+        "$(print_deduped_held "$in_flight" "$held" | fm_notion_held_filter_toon | axi_row_count)" \
         "$(printf '%s\n' "$blocked" | strip_axi_help | axi_row_count)" \
         "$(printf '%s\n' "$ready" | awk '/^help\[/ { exit } /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { n++; next } { r = 0 } END { print n + 0 }')"
     )
@@ -706,10 +690,9 @@ print_backlog_tasks_axi_compact() {
     # IDs are the first field of tasks-axi listing rows. Do not parse titles
     # or reasons as CSV: those fields may contain quoted commas/newlines.
     # This listing requests no reason/body fields, so each identity is one row.
-    print_deduped_held "$in_flight" "$held" | omit_board_proven | print_held_bounded
-    [ -z "$BOARD_NOTE" ] || printf '%s\n' "$BOARD_NOTE"
+    print_deduped_held "$in_flight" "$held" | fm_notion_held_filter_toon | print_held_bounded
     printf '\nblocked queued:\n'
-    printf '%s\n' "$blocked" | strip_axi_help
+    printf '%s\n' "$blocked" | strip_axi_help | fm_notion_held_filter_toon
     printf '\nready queued (dispatchable now):\n'
     print_ready_queued_bounded "$ready"
     return 0
@@ -778,7 +761,7 @@ print_status_tail() {
     latest=$(last_status_line "$status")
     if status_is_paused_or_captain_held "$latest"; then
       printf 'status history compacted (declared paused/held; latest wake-EVENT, not current state; full log: %s):\n' "$status"
-      fm_cap_line "$latest"
+      printf '%s\n' "$latest" | fm_notion_held_filter_status "$(basename "$status" .status)" | while IFS= read -r line; do fm_cap_line "$line"; done
       return 0
     fi
   fi
@@ -790,7 +773,7 @@ print_status_tail() {
   # and the full log path above reaches the rest.
   while IFS= read -r line || [ -n "$line" ]; do
     fm_cap_line "$line"
-  done < <(tail -n "$STATUS_TAIL" "$status")
+  done < <(tail -n "$STATUS_TAIL" "$status" | fm_notion_held_filter_status "$(basename "$status" .status)")
 }
 
 # A display projection, never a replacement for the meta format or a current
@@ -1265,11 +1248,13 @@ summary_line 'backlog (%s): %s\n' "$FLEET_AT" "$BACKLOG_SUMMARY"
 LANES_AT=$(digest_line_ref)
 subsection "Work under way (state/*.meta)"
 META_FOUND=0
+NOTION_LANES=0
 LANES=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   META_FOUND=1
   id=$(basename "$meta" .meta)
+  if fm_notion_held_match "$id"; then NOTION_LANES=$((NOTION_LANES + 1)); continue; fi
   printf '\n--- %s ---\n' "$id"
   print_meta_summary "$meta"
 
@@ -1312,22 +1297,26 @@ for meta in "$STATE"/*.meta; do
   fi
 done
 [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+fm_notion_held_count "$NOTION_LANES"
 summary_line 'lanes (%s): %s\n' "$LANES_AT" "$(printf '%s' "${LANES:-none}" | cap_words 25)"
 
 ORPHANS_AT=$(digest_line_ref)
 subsection "Orphan status logs (state/*.status without matching .meta)"
 ORPHAN_STATUS_FOUND=0
+NOTION_ORPHANS=0
 ORPHANS=
 for status in "$STATE"/*.status; do
   [ -f "$status" ] || continue
   id=$(basename "$status" .status)
   [ -f "$STATE/$id.meta" ] && continue
   ORPHAN_STATUS_FOUND=1
+  if fm_notion_held_match "$id"; then NOTION_ORPHANS=$((NOTION_ORPHANS + 1)); continue; fi
   ORPHANS="$ORPHANS $id"
   printf '\n--- %s ---\n' "$id"
   print_status_tail "$status" 0
 done
 [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+fm_notion_held_count "$NOTION_ORPHANS"
 [ -z "$ORPHANS" ] || summary_line 'orphan status logs (%s): %s\n' "$ORPHANS_AT" "$(printf '%s' "$ORPHANS" | cap_words 10)"
 
 AFK_AT=$(digest_line_ref)
