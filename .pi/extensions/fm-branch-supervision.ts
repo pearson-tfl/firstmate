@@ -208,6 +208,8 @@ type OutcomeRow = {
   task: string;
   verdict: Verdict;
   summary: string;
+  // Delivery projections retain the stored text for sequence identity.
+  recordedSummary?: string;
   silent: boolean;
 };
 type VisibleOutcomeRecord = OutcomeRow & { version: 1 };
@@ -511,9 +513,11 @@ function parseOutcomeRow(value: unknown): OutcomeRow | null {
   if (row.verdict !== "routine" && row.verdict !== "captain") return null;
   if (typeof row.summary !== "string" || !row.summary) return null;
   if (row.silent !== undefined && typeof row.silent !== "boolean") return null;
+  if (row.recordedSummary !== undefined && typeof row.recordedSummary !== "string") return null;
   const silent = row.silent === true;
   if (silent && row.verdict !== "routine") return null;
-  return { seq: row.seq, task: row.task, verdict: row.verdict, summary: row.summary, silent };
+  return { seq: row.seq, task: row.task, verdict: row.verdict, summary: row.summary, silent,
+    ...(typeof row.recordedSummary === "string" ? { recordedSummary: row.recordedSummary } : {}) };
 }
 
 function parseVisibleOutcomeRecord(value: unknown): VisibleOutcomeRecord | null {
@@ -526,7 +530,7 @@ function sameOutcome(left: OutcomeRow, right: OutcomeRow): boolean {
   return left.seq === right.seq &&
     left.task === right.task &&
     left.verdict === right.verdict &&
-    left.summary === right.summary &&
+    (left.recordedSummary ?? left.summary) === (right.recordedSummary ?? right.summary) &&
     left.silent === right.silent;
 }
 

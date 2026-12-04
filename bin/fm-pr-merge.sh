@@ -176,6 +176,11 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
+# Read-only verification: fm-pr-merge.sh --check-only <task-id> <pr-url>
+# Runs the identical live forge verifier without task records, locks, polling,
+# waivers, or a merge command. Success is a current readiness observation, not
+# merge authority; a later merge always rechecks every guard normally.
+#
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
@@ -201,6 +206,13 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+
+CHECK_ONLY=false
+if [ "${1:-}" = --check-only ]; then
+  CHECK_ONLY=true
+  shift
+  [ "$#" -eq 2 ] || { echo "error: --check-only requires exactly a task id and PR URL" >&2; exit 2; }
+fi
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -453,6 +465,7 @@ if [ "$PROVIDER" = gitlab ]; then
 fi
 FM_PR_AWAY_POSTURE=false
 
+if [ "$CHECK_ONLY" = false ]; then
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: PR merge refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -500,6 +513,8 @@ fi
 if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
   echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
   exit 1
+fi
+
 fi
 
 # Reading the merge request state needs both tools. Report them together and
@@ -552,7 +567,7 @@ fi
 # The recorded head is read before bin/fm-pr-check.sh rewrites the metadata,
 # because that script re-records pr= and drops a pr_head= it cannot resolve.
 RECORDED_HEAD=
-if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
+if [ "$CHECK_ONLY" = false ] && { [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; }; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
 fi
 
@@ -1646,6 +1661,16 @@ forgejo_confirm_merged() {
   fi
   [ "$merged" = true ]
 }
+
+if [ "$CHECK_ONLY" = true ]; then
+  case "$PROVIDER" in
+    github) github_verify_mergeable ;;
+    gitlab) gitlab_verify_mergeable ;;
+    forgejo) forgejo_verify_mergeable ;;
+    *) exit 2 ;;
+  esac
+  exit "$?"
+fi
 
 # Record before either forge call. This arms the merge poll without claiming a
 # landed outcome, so even a provider read failure after a real merge cannot

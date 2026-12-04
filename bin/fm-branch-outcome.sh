@@ -6,7 +6,13 @@
 #   - Store: $STATE/branch-outcomes.jsonl, strictly APPEND-ONLY. One JSON
 #     object per line: {"seq":N,"epoch":N,"task":"...","wake":"...",
 #     "verdict":"routine"|"captain","summary":"...","silent":true|false,
-#     "statusEndpoint":N,"statusIdent":"..."}. Legacy rows without `silent`
+#     "statusEndpoint":N,"statusIdent":"..."}. An optional `mergeException`
+#     records the explicit irreversible/destructive exception owned by
+#     bin/fm-merge-ask-lib.sh; append accepts --merge-exception with that value.
+#     Green +yolo merge asks are refused on append; legacy delivery reads
+#     (unread, present, unprocessed) project them into owning-seat merge orders,
+#     preserving sequence, verdict, acknowledgement, and the original store.
+#     Legacy rows without `silent`
 #     or status provenance remain valid and are treated as visible. A silent
 #     row must have verdict `routine`; the branch prompt and delivery consumers
 #     own the additional no-change eligibility rule.
@@ -141,6 +147,8 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-merge-ask-lib.sh
+. "$SCRIPT_DIR/fm-merge-ask-lib.sh"
 
 STORE="$STATE/branch-outcomes.jsonl"
 CURSOR="$STATE/.branch-outcomes-cursor"
@@ -163,7 +171,7 @@ RECORDED_AGO_JQ='def recorded_ago: ([$now - .epoch, 0] | max) as $s
     else "\($s / 86400 | floor)d" end;'
 
 usage() {
-  echo "usage: fm-branch-outcome.sh append --task <id> --verdict routine|captain --summary <text> [--wake <text>] [--silent true|false] | unread | mark-read --through <seq> | unprocessed | mark-processed --through <seq> | present | processed-init [--held-lock] | list [--recent <n>] | lookup --seqs <n,...> | startup-replay | seed-tail" >&2
+  echo "usage: fm-branch-outcome.sh append --task <id> --verdict routine|captain --summary <text> [--wake <text>] [--silent true|false] [--merge-exception one-way-door:<reason>|unasked-delete:<reason>] | unread | mark-read --through <seq> | unprocessed | mark-processed --through <seq> | present | processed-init [--held-lock] | list [--recent <n>] | lookup --seqs <n,...> | startup-replay | seed-tail" >&2
   exit 2
 }
 
@@ -236,7 +244,10 @@ last_seq() { # [<file> [<first expected seq, or null for a bounded suffix>]]
   jq -Rse --argjson start "$start" '
     def valid:
       type == "object"
-      and (
+      and (if has("mergeException") then
+        (.mergeException | type == "string" and test("^(one-way-door|unasked-delete):[[:space:]]*[^[:space:]]"))
+        else true end)
+      and (del(.mergeException) | (
         keys == ["epoch", "seq", "summary", "task", "verdict", "wake"]
         or (keys == ["epoch", "seq", "silent", "summary", "task", "verdict", "wake"] and (.silent | type) == "boolean")
         or (
@@ -245,7 +256,7 @@ last_seq() { # [<file> [<first expected seq, or null for a bounded suffix>]]
           and ((.statusEndpoint | type) == "number" and .statusEndpoint >= 0 and .statusEndpoint <= 9007199254740991 and .statusEndpoint == (.statusEndpoint | floor))
           and ((.statusIdent | type) == "string" and (.statusIdent | test("[\\t\\n]") | not))
         )
-      )
+      ))
       and ((.seq | type) == "number" and .seq >= 1 and .seq <= 9007199254740991 and .seq == (.seq | floor))
       and ((.epoch | type) == "number" and .epoch >= 0 and .epoch == (.epoch | floor))
       and ((.task | type) == "string" and (.wake | type) == "string")
@@ -383,7 +394,7 @@ print_unread() {
     return 1
   fi
   [ -s "$STORE" ] || return 0
-  jq -c --argjson cursor "$cursor" 'select(.seq > $cursor)' "$STORE"
+  jq -c --argjson cursor "$cursor" 'select(.seq > $cursor)' "$STORE" | fm_merge_ask_project_outcomes
 }
 
 advance_cursor() { # <seq>
@@ -425,13 +436,16 @@ print_unprocessed() {
     return 1
   fi
   [ -s "$STORE" ] || return 0
+  (
+  set -o pipefail
   jq -cn --argjson processed "$processed" --argjson cursor "$cursor" --argjson now "$(date +%s)" \
     "$RECORDED_AGO_JQ"'(reduce inputs as $row ([];
         if length < 32 and $row.verdict == "captain" and $row.seq > $processed and $row.seq <= $cursor
         then . + [$row] else . end))[]
-      | ("… [summary abbreviated; read the full outcome with bin/fm-branch-outcome.sh lookup --seqs \(.seq)]") as $note
-      | .summary |= (if length > 1024 then .[:(1024 - ($note | length))] + $note else . end)
-      | . + {recordedAgo: recorded_ago}' "$STORE"
+      | . + {recordedAgo: recorded_ago}' "$STORE" | fm_merge_ask_project_outcomes | jq -c '
+      ("… [summary abbreviated; read the full outcome with bin/fm-branch-outcome.sh lookup --seqs \(.seq)]") as $note
+      | .summary |= (if length > 1024 then .[:(1024 - ($note | length))] + $note else . end)'
+  )
 }
 
 # Assumes $LOCK is already held. Callers that do not already hold it use the
@@ -503,6 +517,7 @@ case "$CMD" in
     SUMMARY=''
     WAKE=''
     SILENT=false
+    MERGE_EXCEPTION=''
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --task) TASK=${2:-}; shift 2 || usage ;;
@@ -510,6 +525,7 @@ case "$CMD" in
         --summary) SUMMARY=${2:-}; shift 2 || usage ;;
         --wake) WAKE=${2:-}; shift 2 || usage ;;
         --silent) SILENT=${2:-}; shift 2 || usage ;;
+        --merge-exception) MERGE_EXCEPTION=${2:-}; [ -n "$MERGE_EXCEPTION" ] || usage; shift 2 || usage ;;
         *) usage ;;
       esac
     done
@@ -522,6 +538,18 @@ case "$CMD" in
       echo "error: silent outcomes must have the routine verdict" >&2
       exit 2
     fi
+    MERGE_ASK_STATUS=0
+    # Validate the field even for routine rows; only captain asks are filtered.
+    fm_merge_ask_exception_valid "$MERGE_EXCEPTION" || usage
+    if [ "$VERDICT" = captain ]; then
+      fm_merge_ask_check "$TASK" "$SUMMARY" '' "$MERGE_EXCEPTION" || MERGE_ASK_STATUS=$?
+      case "$MERGE_ASK_STATUS" in
+        1) printf 'error: %s\n' "$FM_MERGE_ASK_ORDER" >&2; exit 1 ;;
+        2) exit 2 ;;
+      esac
+    fi
+    MERGE_EXCEPTION_JSON=''
+    [ -z "$MERGE_EXCEPTION" ] || MERGE_EXCEPTION_JSON=",\"mergeException\":\"$(json_escape "$MERGE_EXCEPTION")\""
     fm_lock_acquire_wait "$LOCK"
     if ! LAST_SEQ=$(last_seq); then
       fm_lock_release "$LOCK"
@@ -536,10 +564,10 @@ case "$CMD" in
     SEQ=$(( LAST_SEQ + 1 ))
     capture_status_position "$TASK"
     rm -f -- "$OUTCOME_INDEX_READY" || { fm_lock_release "$LOCK"; exit 1; }
-    printf '{"seq":%s,"epoch":%s,"task":"%s","wake":"%s","verdict":"%s","summary":"%s","silent":%s,"statusEndpoint":%s,"statusIdent":"%s"}\n' \
+    printf '{"seq":%s,"epoch":%s,"task":"%s","wake":"%s","verdict":"%s","summary":"%s","silent":%s,"statusEndpoint":%s,"statusIdent":"%s"%s}\n' \
       "$SEQ" "$(date +%s)" "$(json_escape "$TASK")" "$(json_escape "$WAKE")" \
       "$VERDICT" "$(json_escape "$SUMMARY")" "$SILENT" "$CAPTURED_STATUS_ENDPOINT" \
-      "$(json_escape "$CAPTURED_STATUS_IDENT")" >> "$STORE"
+      "$(json_escape "$CAPTURED_STATUS_IDENT")" "$MERGE_EXCEPTION_JSON" >> "$STORE"
     write_outcome_tail || echo "warning: outcome $SEQ was stored but its display tail copy could not be refreshed" >&2
     # A task with neither a live meta nor a status log is retired: the branch
     # reports the teardown it just performed, and writing the index here would
@@ -617,7 +645,7 @@ case "$CMD" in
         --argjson now "$(date +%s)" "$RECORDED_AGO_JQ"'
         select(.seq > $cursor or (.verdict == "captain" and .seq > $processed))
         | . + {unread: (.seq > $cursor)}
-        | if .verdict == "captain" then . + {recordedAgo: recorded_ago} else . end' "$STORE"; then
+        | if .verdict == "captain" then . + {recordedAgo: recorded_ago} else . end' "$STORE" | fm_merge_ask_project_outcomes; then
       fm_lock_release "$LOCK"
       exit 1
     fi

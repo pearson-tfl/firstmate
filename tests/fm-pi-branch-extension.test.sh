@@ -1186,6 +1186,52 @@ EOF
   pass "requested and unsolicited healthy outcomes keep distinct delivery and event ownership"
 }
 
+test_projected_merge_order_keeps_crash_recovery_sequence_identity() {
+  local repo home out status
+  repo="$TMP_ROOT/merge-projection-root"
+  home="$TMP_ROOT/merge-projection-home"
+  mkdir -p "$home/state" "$home/config" "$home/data" "$home/fakebin"
+  install_pi_branch_extension_fixture "$repo"
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *statusCheckRollup*) printf '%s\n' '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","statusCheckRollup":[]}' ;;
+  *rules/branches*) printf '[]\n' ;;
+  'api repos/'*) printf '%s\n' '{"protected":false}' ;;
+  *) exit 99 ;;
+esac
+SH
+  chmod +x "$home/fakebin/gh"
+  PATH="$home/fakebin:$PATH" PLUGIN="$repo/.pi/extensions/fm-branch-supervision.ts" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    DRIVER_PRELUDE="$DRIVER_PRELUDE" node --input-type=module > "$TMP_ROOT/node-output" 2>&1 <<'EOF'
+import { writeFileSync } from "node:fs";
+const prelude = process.env.DRIVER_PRELUDE;
+await eval(`(async () => { ${prelude}; globalThis.__t = { fire, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home }; })()`);
+const { fire, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home } = globalThis.__t;
+const summary = "Merge https://github.com/acme/sample/pull/42?";
+// The ask predates the new intake protection, and its visible entry persisted
+// before the cursor could advance. A later upgrade must still identify it.
+const seq = Number(outcomeScript(["append", "--task", "fix", "--verdict", "captain", "--summary", summary]));
+mainEntries.push({ type: "custom", customType: "fm-branch-visible-outcome",
+  data: { version: 1, seq, task: "fix", verdict: "captain", summary, silent: false } });
+writeFileSync(`${home}/data/projects.md`, "- sample [direct-PR +yolo] - sample\n");
+await fire("session_start", {}, defaultSessionCtx);
+if (outcomeScript(["unread"]) !== "") throw new Error("a projected owner order conflicted with its original visible entry");
+const request = sentToMain.filter((sent) => sent.message.customType === "fm-branch-process").at(-1)?.message.content ?? "";
+if (!request.includes("Merge order for the owning seat") || request.includes(summary)) {
+  throw new Error(`processing did not replace the captain merge ask: ${request}`);
+}
+if (mainEntries.filter((entry) => entry.customType === "fm-branch-visible-outcome").length !== 1) {
+  throw new Error("projection duplicated a persisted sequence");
+}
+process.exit(0);
+EOF
+  status=$?
+  out=$(cat "$TMP_ROOT/node-output")
+  expect_code 0 "$status" "projected merge orders must recover the original sequence without duplicating entries: $out"
+  pass "merge-order projection preserves crash-recovery identity and reaches main without the original ask"
+}
+
 test_captain_outcome_is_exactly_once_across_crash_reload_and_unrelated_response() {
   local repo home out status
   repo="$TMP_ROOT/visible-outcome-recovery-root"
@@ -1806,7 +1852,7 @@ test_branch_default_on_heartbeat_afk_and_fallback() {
   home="$TMP_ROOT/gating-home"
   mkdir -p "$home/state" "$home/config" "$broken/bin"
   install_pi_branch_extension_fixture "$repo"
-  cp "$ROOT/bin/fm-branch-outcome.sh" "$ROOT/bin/fm-classify-lib.sh" \
+  cp "$ROOT/bin/fm-branch-outcome.sh" "$ROOT/bin/fm-merge-ask-lib.sh" "$ROOT/bin/fm-pr-lib.sh" "$ROOT/bin/fm-classify-lib.sh" \
     "$ROOT/bin/fm-lease.sh" "$ROOT/bin/fm-lease-lib.sh" "$ROOT/bin/fm-timeout-lib.sh" \
     "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$ROOT/bin/fm-wake-grant.sh" "$broken/bin/"
   cat > "$broken/bin/fm-branch-prompt.sh" <<'SH'
@@ -6238,6 +6284,7 @@ test_outcomes_tool_uses_stock_execution_and_export_consumers
 test_real_pi_picker_primitives_stay_bounded_and_searchable
 test_branch_dispatch_two_stage_filter_and_prefix_contract
 test_requested_healthy_outcome_and_unsolicited_routine_outcome_delivery
+test_projected_merge_order_keeps_crash_recovery_sequence_identity
 test_captain_outcome_is_exactly_once_across_crash_reload_and_unrelated_response
 test_captain_outcome_processing_turn_is_sequence_keyed_and_re_presented
 test_abbreviated_processing_request_points_to_full_outcome

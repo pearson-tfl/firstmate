@@ -14,6 +14,54 @@ set -u
 TMP_ROOT=$(fm_test_tmproot fm-branch-supervision)
 fm_git_identity fmtest fmtest@example.invalid
 
+test_merge_asks_are_refused_and_legacy_delivery_becomes_owner_orders() {
+  local home url out rc snapshot command
+  home="$TMP_ROOT/merge-asks"
+  url=https://github.com/acme/sample/pull/42
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/fakebin"
+  printf '%s\n' '- sample [direct-PR +yolo] - sample' > "$home/data/projects.md"
+  printf 'project=/isolated/sample\npr=%s\n' "$url" > "$home/state/fix.meta"
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *statusCheckRollup*) printf '%s\n' '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}' ;;
+  *rules/branches*) printf '[]\n' ;;
+  'api repos/'*) printf '%s\n' '{"protected":false}' ;;
+  *) exit 99 ;;
+esac
+SH
+  chmod +x "$home/fakebin/gh"
+  rc=0
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task fix --verdict captain --summary "Merge $url?" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "green +yolo merge ask entered the captain outcome store"
+  assert_contains "$out" 'fm-pr-merge.sh fix' "refusal did not name the owning merge action"
+  assert_absent "$home/state/branch-outcomes.jsonl" "refused append changed the store"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task fix --verdict captain --summary "Merge $url?" \
+    --merge-exception 'one-way-door:rotates a production credential' >/dev/null || fail "one-way door was refused"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" present) || fail "exception presentation failed"
+  assert_contains "$out" 'Merge https://' "explicit one-way door did not reach the captain"
+  # A pre-upgrade row is a real input fixture, not a mutation of production code.
+  jq -cn --arg url "$url" '{seq:2,epoch:1,task:"fix",wake:"",verdict:"captain",summary:("Merge " + $url + "?"),silent:false}' \
+    >> "$home/state/branch-outcomes.jsonl"
+  snapshot=$(cat "$home/state/branch-outcomes.jsonl")
+  for command in unread present; do
+    out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" "$command") || fail "$command failed"
+    assert_contains "$out" 'Merge order for the owning seat' "$command leaked the legacy merge question"
+    assert_contains "$(printf '%s\n' "$out" | jq -r 'select(.seq == 1) | .summary')" 'Merge https://' "projection lost the irreversible call"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-read --through 2 || fail "mark-read failed"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" unprocessed) || fail "unprocessed failed"
+  assert_contains "$out" 'Merge order for the owning seat' "processing replay leaked a merge question"
+  [ "$(cat "$home/state/branch-outcomes.jsonl")" = "$snapshot" ] || fail "projection rewrote append-only history"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_TEST_HARNESS=claude "$ROOT/bin/fm-wake-drain.sh") || fail "drain failed"
+  assert_contains "$out" 'Merge order for the owning seat' "drain did not present the owner order"
+  assert_not_contains "$out" "$url?" "drain leaked a captain merge question"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-processed --through 2 || fail "projected row was not acknowledgeable"
+  pass "merge asks are refused; legacy captain delivery becomes an owner order without changing history or acknowledgement"
+}
+
 # --- byte-stable branch prompt ------------------------------------------------
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor() {
@@ -1618,6 +1666,7 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
+test_merge_asks_are_refused_and_legacy_delivery_becomes_owner_orders
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail
 test_outcome_tail_keeps_whole_newest_rows_within_its_byte_budget

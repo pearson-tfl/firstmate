@@ -88,6 +88,67 @@ run_captain() {  # <home> <command args...>
     FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" "$@"
 }
 
+test_yolo_merge_asks_use_live_readiness_before_holding() {
+  local home url out rc show variant
+  home=$(make_home yolo-merge-asks)
+  url=https://github.com/acme/sample/pull/42
+  printf '%s\n' '- sample [direct-PR +yolo] - sample' > "$home/data/projects.md"
+  printf 'project=/isolated/sample\npr=%s\nyolo=off\n' "$url" > "$home/state/fix.meta"
+  configure_merged_github "$home"
+  mv "$home/fakebin/gh" "$home/fakebin/gh-green"
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *statusCheckRollup*)
+    "${0%/*}/gh-green" "$@" | jq --arg variant "$(cat "${0%/*}/variant")" '
+      if $variant == "red" then .statusCheckRollup[0].conclusion = "FAILURE"
+      elif $variant == "pending" then .statusCheckRollup[0].status = "IN_PROGRESS"
+      else . end'
+    ;;
+  *rules/branches*)
+    if [ "$(cat "${0%/*}/variant")" = missing ]; then
+      printf "%s\n" '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"not-reported"}]}}]'
+    else printf "[]\n"; fi
+    ;;
+  *) exec "${0%/*}/gh-green" "$@" ;;
+esac
+SH
+  chmod +x "$home/fakebin/gh"
+  printf 'green\n' > "$home/fakebin/variant"
+  export FM_TEST_GH_LOG="$home/gh.log" FM_TEST_GH_AXI_LOG="$home/gh-axi.log"
+  rc=0
+  out=$(run_captain "$home" hold approve --title 'Merge fix' --origin fix --reason "Merge $url?" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "green registered +yolo merge ask reached the captain"
+  assert_contains "$out" 'fm-pr-merge.sh fix' "refusal did not direct the owning task to merge"
+  if tasks_in "$home" show approve >/dev/null 2>&1; then fail "refused merge ask created a captain task"; fi
+  assert_not_contains "$(cat "$home/gh.log")" 'pr merge' "readiness check performed a merge"
+  assert_absent "$home/state/.control-fix.lock" "read-only check acquired a task lock"
+  for variant in red pending missing; do
+    printf '%s\n' "$variant" > "$home/fakebin/variant"
+    run_captain "$home" hold "$variant" --title 'Merge fix' --origin fix --reason "Merge $url?" >/dev/null \
+      || fail "$variant checks lost the captain ask"
+    show=$(tasks_in "$home" show "$variant" --full)
+    assert_contains "$show" 'hold_kind: captain' "$variant checks did not retain the ask"
+  done
+  printf 'green\n' > "$home/fakebin/variant"
+  run_captain "$home" hold irreversible --title 'Merge fix' --origin fix --reason "Merge $url?" \
+    --merge-exception 'one-way-door:sends an irreversible external message' >/dev/null || fail "one-way door lost its ask"
+  show=$(tasks_in "$home" show irreversible --full)
+  assert_contains "$show" 'hold_kind: captain' "one-way door was not held"
+  run_captain "$home" hold delete --title 'Merge fix' --origin fix --reason "Merge $url?" \
+    --merge-exception 'unasked-delete:removes customer records' >/dev/null || fail "unasked delete lost its ask"
+  rc=0
+  run_captain "$home" hold invalid --title 'Merge fix' --origin fix --reason "Merge $url?" \
+    --merge-exception 'one-way-door:   ' >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "empty exception reason bypassed merge-ask protection"
+  printf '%s\n' '- sample [direct-PR] - sample' > "$home/data/projects.md"
+  run_captain "$home" hold attended --title 'Merge fix' --origin fix --reason "Merge $url?" >/dev/null || fail "yolo-off ask was refused"
+  show=$(tasks_in "$home" show attended --full)
+  assert_contains "$show" 'hold_kind: captain' "yolo-off merge ask was not held"
+  unset FM_TEST_GH_LOG FM_TEST_GH_AXI_LOG
+  pass "merge asks use registered yolo and live checks; explicit irreversible/delete decisions survive"
+}
+
 # Completes <id>'s captain-call inventory through a separate held task, because
 # the origin task is never accepted as its own inventory entry.
 complete_through_sibling() {  # <home> <origin-id>
@@ -5042,6 +5103,7 @@ test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
 test_completion_gate_attests_and_transfers
 test_answer_records_and_closes
+test_yolo_merge_asks_use_live_readiness_before_holding
 test_release_frees_held_work
 test_hold_stamp_precedes_hold_visibility
 test_interrupted_answer_preserves_hold_age

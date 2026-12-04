@@ -21,7 +21,11 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--merge-exception one-way-door:<reason>|unasked-delete:<reason>]
+# A green +yolo merge ask is refused before backlog or parent-channel mutation,
+# directing the owning seat to fm-pr-merge. bin/fm-merge-ask-lib.sh owns the
+# classification and explicit irreversible/destructive exception field.
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
@@ -249,6 +253,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 # shellcheck source=bin/fm-notion-card-lib.sh
 . "$SCRIPT_DIR/fm-notion-card-lib.sh"
+# shellcheck source=bin/fm-merge-ask-lib.sh
+. "$SCRIPT_DIR/fm-merge-ask-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note>
@@ -1082,6 +1088,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local merge_exception='' merge_ask_status=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1091,12 +1098,21 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --merge-exception) shift; merge_exception=${1:-}; [ -n "$merge_exception" ] || fail "--merge-exception requires a value" ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
   [ -n "$reason" ] || fail "reason must not be empty"
+  fm_merge_ask_check "${origin:-$id}" "$title
+$reason" "$repo" "$merge_exception" || merge_ask_status=$?
+  case "$merge_ask_status" in
+    1) fail "$FM_MERGE_ASK_ORDER" ;;
+    2) exit 2 ;;
+  esac
+  [ -z "$merge_exception" ] || reason="$reason
+Merge exception: $merge_exception"
   if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/captain-board" ]; then
     [ -n "$(fm_notion_card_id "$reason" reason)" ] \
       || fail "--reason is missing a Notion card link (Notion page URL or bare 32-hex page id)"
