@@ -937,13 +937,14 @@ test_secondmate_posture_validation() {
   w="$TMP_ROOT/seat-posture-validation"
   mkdir -p "$w/config"
   printf '%s\n' "$w/map.json" > "$w/config/secondmate-seat-plugins"
-  for label in merge bad-posture bad-deny unknown-setting; do
+  for label in merge ui-alias bad-posture bad-deny unknown-setting; do
     printf '%s\n' '{"env":{"EXISTING":"keep"},"skillOverrides":{"existing-skill":"on"},"hooks":{"SessionStart":[]}}' > "$w/settings.json"
     cp "$w/settings.json" "$w/before.json" || fail "cannot snapshot settings fixture"
     node - "$w/map.json" "$label" <<'JS' || fail "cannot write posture fixture"
 const fs = require('fs');
 const [file, label] = process.argv.slice(2);
-const launch = {plugin_dirs: [], settings: {env: {SEAT: 'trial'}, skillOverrides: {implement: 'on', 'writing-for-agents': 'user-only'}}, disallowed_tools: ['WebFetch', 'WebSearch']};
+const launch = {plugin_dirs: [], settings: {env: {SEAT: 'trial'}, skillOverrides: {implement: 'on', research: 'name-only', 'writing-for-agents': 'user-invocable-only', unused: 'off'}}, disallowed_tools: ['WebFetch', 'WebSearch']};
+if (label === 'ui-alias') launch.settings.skillOverrides['writing-for-agents'] = 'user-only';
 if (label === 'bad-posture') launch.settings.skillOverrides.implement = 'sometimes';
 if (label === 'bad-deny') launch.disallowed_tools = ['Bash'];
 if (label === 'unknown-setting') launch.settings.disableAllHooks = true;
@@ -951,12 +952,12 @@ fs.writeFileSync(file, JSON.stringify({seats: {'fm-trial': {launch}}}));
 JS
     out=$(bash "$ROOT/bin/fm-secondmate-seat-plugins.sh" "$w/config" trial "$w/settings.json" 2>"$w/error"); status=$?
     if [ "$label" = merge ]; then
-      expect_code 0 "$status" "a valid posture should merge"
+      expect_code 0 "$status" "all canonical native skill states should merge: $(<"$w/error")"
       assert_equals "--disallowedTools 'WebFetch,WebSearch' " "$out" "only the configured web tools should be denied"
       node - "$w/settings.json" <<'JS' || fail "posture lost existing launch settings"
 const assert = require('assert');
 const data = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
-assert.deepStrictEqual(data, {env: {EXISTING: 'keep', SEAT: 'trial'}, skillOverrides: {'existing-skill': 'on', implement: 'on', 'writing-for-agents': 'user-only'}, hooks: {SessionStart: []}});
+assert.deepStrictEqual(data, {env: {EXISTING: 'keep', SEAT: 'trial'}, skillOverrides: {'existing-skill': 'on', implement: 'on', research: 'name-only', 'writing-for-agents': 'user-invocable-only', unused: 'off'}, hooks: {SessionStart: []}});
 JS
     else
       [ "$status" -ne 0 ] || fail "$label should refuse"
@@ -986,7 +987,7 @@ const fs = require('fs');
 const [file, label] = process.argv.slice(2);
 const launch = {plugin_dirs: ["/plugins/one with spaces", "/plugins/two's & more"], settings: {env: {TRIAL_URL: 'http://127.0.0.1:6767', TRIAL_VERSION: 'v5'}}};
 if (label === 'posture') {
-  launch.settings.skillOverrides = {'implement': 'on', 'writing-for-agents': 'user-only'};
+  launch.settings.skillOverrides = {'implement': 'on', 'writing-for-agents': 'user-invocable-only'};
   launch.disallowed_tools = ['WebFetch', 'WebSearch'];
 }
 fs.writeFileSync(file, JSON.stringify({seats: {[label === 'unmapped' ? 'fm-other' : 'fm-trial']: {launch}}}));
@@ -1020,7 +1021,7 @@ if label != 'pi':
     assert data['feedbackDrafts'] == 'off'
     assert 'UserPromptSubmit' in data['hooks']
     assert data.get('env', {}) == ({'TRIAL_URL': 'http://127.0.0.1:6767', 'TRIAL_VERSION': 'v5'} if label in ('mapped', 'posture') else {})
-    assert data.get('skillOverrides', {}) == ({'implement': 'on', 'writing-for-agents': 'user-only'} if label == 'posture' else {})
+    assert data.get('skillOverrides', {}) == ({'implement': 'on', 'writing-for-agents': 'user-invocable-only'} if label == 'posture' else {})
 PY
     [ ! -e "$sm/config/secondmate-seat-plugins" ] || fail "seat map pointer was inherited"
   done
