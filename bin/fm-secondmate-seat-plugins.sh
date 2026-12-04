@@ -5,7 +5,8 @@
 # seats["fm-<secondmate-id>"]. An absent entry is inert. A selected entry has
 # {"launch":{"plugin_dirs":["/absolute/plugin", "~/plugin"],
 #            "settings":{"env":{"NAME":"value"}}}}.
-# launch.settings may also carry skillOverrides (skill name -> on|off|user-only);
+# launch.settings may carry skillOverrides (skill name ->
+# on|name-only|user-invocable-only|off);
 # launch.disallowed_tools may list WebFetch and/or WebSearch. Both are optional:
 # the map producer owns the seat's skill posture and typed-command exceptions.
 # Merges env and skillOverrides into generated per-launch settings (preserving
@@ -40,8 +41,8 @@ try {
   }
   const {plugin_dirs: dirs, settings: {env, skillOverrides}} = delta.launch;
   if (skillOverrides !== undefined && (!object(skillOverrides) ||
-      Object.entries(skillOverrides).some(([name, value]) => !name || /[\r\n\0]/.test(name) || !['on', 'off', 'user-only'].includes(value)))) {
-    throw new Error(`${seat}: skillOverrides must map skill names to on, off or user-only`);
+      Object.entries(skillOverrides).some(([name, value]) => !name || /[\r\n\0]/.test(name) || !['on', 'name-only', 'user-invocable-only', 'off'].includes(value)))) {
+    throw new Error(`${seat}: skillOverrides must map skill names to on, name-only, user-invocable-only or off`);
   }
   const denied = delta.launch.disallowed_tools;
   if (denied !== undefined && (!Array.isArray(denied) || denied.some(tool => !['WebFetch', 'WebSearch'].includes(tool)))) {
