@@ -1851,7 +1851,8 @@ EOF
 secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed post and always returns 0
   local rc=0 noted="$STATE/.secondmate-down-noted-$1"
   [ ! -e "$noted" ] || return 0
-  "$SCRIPT_DIR/fm-inbox.sh" note --request-id "secondmate-down-$1-$2" -- \
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-inbox.sh" note --request-id "secondmate-down-$1-$2" -- \
     "EMERGENCY: second mate $1 is down ($FM_SM_LIVE_CAUSE; $FM_SM_LIVE_WHERE); automatic relaunch is being attempted now and its outcome follows separately." \
     >/dev/null 2>&1 || rc=$?
   # Exit 3 means the note was saved but its wake was not announced.

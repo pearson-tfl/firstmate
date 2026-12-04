@@ -58,6 +58,41 @@ count_wakes() {
   fi
 }
 
+# --- home selection must be explicit before any code-root writes ------------
+
+code_root="$TMP_ROOT/no-home-code"
+mkdir -p "$code_root/state"
+cp -R "$ROOT/bin" "$code_root/bin"
+for home_mode in unset empty; do
+  home_env=(env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE)
+  [ "$home_mode" != empty ] || home_env+=(FM_HOME=)
+  set +e
+  out=$("${home_env[@]}" bash "$code_root/bin/fm-inbox.sh" note "must not disappear" 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "$home_mode FM_HOME must refuse note"
+  assert_contains "$out" "FM_HOME is not set" "refusal must name the missing home"
+  assert_equals "" "$(find "$code_root/state" -mindepth 1 -print)" \
+    "refusing a note must write neither an inbox record nor a wake"
+done
+pass "unset and empty FM_HOME refuse note without writing to the code root"
+
+for subcommand in announce reply receipts ready say status ask list drain; do
+  set +e
+  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    bash "$code_root/bin/fm-inbox.sh" "$subcommand" 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "$subcommand must refuse the implicit code-root home"
+  assert_contains "$out" "FM_HOME is not set" "$subcommand must require an explicit home"
+done
+assert_equals "" "$(find "$code_root/state" -mindepth 1 -print)" \
+  "home-dependent subcommands must leave the code root untouched"
+out=$(env -u FM_HOME bash "$code_root/bin/fm-inbox.sh" --help) \
+  || fail "help must work without FM_HOME"
+assert_contains "$out" "FM_HOME" "help must explain home selection"
+pass "every home-dependent subcommand requires FM_HOME while help remains available"
+
 # --- task steering records: an empty listing is success, not a glob error ---
 
 home=$(make_home task-list)
@@ -77,8 +112,8 @@ done
 printf 'handled\n' > "$task_inbox/handled/001.msg"
 printf 'unrelated\n' > "$task_inbox/ignored.note"
 mkdir "$task_inbox/003.msg"
-out=$(run_inbox "$home" list --task-inbox "$task_inbox") \
-  || fail "listing pending steering records should succeed"
+out=$(env -u FM_HOME bash "$INBOX_BIN" list --task-inbox "$task_inbox") \
+  || fail "explicitly addressed steering listings must work without FM_HOME"
 expected=$(printf '%s\n' "$task_inbox/002.msg" "$task_inbox/010.msg" \
   "$task_inbox/999.msg" "$task_inbox/1000.msg")
 assert_equals "$expected" "$out" "only pending message files should print, in numeric order"
@@ -88,8 +123,9 @@ pass "task inbox listing is read-only and orders pending records across sequence
 # --- human note path is unchanged without the new flags ---------------------
 
 home=$(make_home human)
-out=$(run_inbox "$home" note "hello from the terminal") \
-  || fail "plain note should succeed"
+out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
+  bash "$INBOX_BIN" note "hello from the terminal") \
+  || fail "plain note with only FM_HOME should succeed"
 assert_contains "$out" "queued " "plain note should print queued <id>"
 assert_contains "$out" "firstmate will pick this up at its next check." \
   "plain note should keep its human announcement line"

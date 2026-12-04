@@ -3425,6 +3425,24 @@ drain_liveness_wakes() {
     > /dev/null 2>&1 || true
 }
 
+test_secondmate_down_note_with_default_home() {
+  local dir pid
+  dir=$(make_secondmate_liveness_case liveness-default-home)
+  ln -s "$ROOT/bin" "$dir/bin"
+  env -u FM_HOME PATH="$dir/fakebin:$PATH" FM_ROOT_OVERRIDE="$dir" \
+    FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" FM_DATA_OVERRIDE="$dir/data" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" TMUX='' FM_BACKEND=tmux \
+    FM_TMUX_CALL_LOG="$dir/tmux.log" FM_FAKE_TMUX_CURRENT_COMMAND=zsh \
+    FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    bash "$WATCH" > "$dir/watch.out" 2> "$dir/watch.err" &
+  pid=$!
+  wait_for_exit "$pid" 300 || fail "the default-home watcher did not finish its liveness scan"
+  [ "$(grep -rlF 'EMERGENCY: second mate sm1 is down' "$dir/state/inbox" 2>/dev/null | wc -l | tr -d ' ')" -eq 1 ] \
+    || fail "the default-home watcher lost its emergency note: $(cat "$dir/watch.out" "$dir/watch.err")"
+  pass "watch resolves and passes its default home explicitly to emergency inbox notes"
+}
+
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once() {
   local dir state pid out ledger
   dir=$(make_secondmate_liveness_case liveness-dead)
@@ -3963,6 +3981,7 @@ test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
+test_secondmate_down_note_with_default_home
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking

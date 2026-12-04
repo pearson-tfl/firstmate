@@ -95,7 +95,8 @@
 # `drain && listing`, so a real drain failure is not hidden by the listing.
 #
 # Environment:
-#   FM_HOME              operational home whose state/ and data/ are used.
+#   FM_HOME              explicit operational home whose state/ and data/ are used.
+#                       Required except for help and list --task-inbox <directory>.
 #
 # PRIVACY: `say` sends your audio and `ask` sends your question to Bedrock.
 # `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list` and `drain`
@@ -124,9 +125,32 @@ done
 unset _extra
 export PATH
 
+# Help and explicitly addressed steering listings need no operational home.
+# Handle them before resolving or reading any home state or configuration.
+case "${1:-}" in
+  ''|-h|--help|help)
+    awk 'NR == 1 { next }
+         /^#/ { sub(/^# ?/, ""); print; next }
+         { exit }' "${BASH_SOURCE[0]}"
+    exit 0
+    ;;
+  list)
+    if [ "$#" -eq 3 ] && [ "$2" = --task-inbox ] && [ -n "$3" ]; then
+      [ -d "$3" ] || exit 0
+      find "$3" -maxdepth 1 -type f -name '*.msg' | sort -V
+      exit 0
+    fi
+    ;;
+esac
+
+# Same explicit-home check as fm-send: never silently target the code root.
+if [ -z "${FM_HOME+x}" ] || [ -z "${FM_HOME:-}" ]; then
+  echo "error: FM_HOME is not set; fm-inbox refuses to resolve targets without an explicit firstmate home" >&2
+  exit 1
+fi
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="$(cd "$SELF_DIR/.." && pwd)"
-FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 INBOX="$STATE/inbox"
@@ -1113,13 +1137,7 @@ PY
 # ---------------------------------------------------------------- list / drain
 
 cmd_list() {
-  if [ "$#" -gt 0 ]; then
-    [ "$#" -eq 2 ] && [ "$1" = --task-inbox ] && [ -n "$2" ] \
-      || die "usage: fm-inbox.sh list [--task-inbox <directory>]"
-    [ -d "$2" ] || return 0
-    find "$2" -maxdepth 1 -type f -name '*.msg' | sort -V
-    return
-  fi
+  [ "$#" -eq 0 ] || die "usage: fm-inbox.sh list [--task-inbox <directory>]"
   [ -d "$INBOX" ] || { printf '(inbox empty)\n'; return 0; }
   local any=0
   for f in "$INBOX"/*.note; do
@@ -1164,14 +1182,5 @@ case "${1:-}" in
   ask)      shift; cmd_ask "$@" ;;
   list)     shift; cmd_list "$@" ;;
   drain)    shift; cmd_drain "$@" ;;
-  ''|-h|--help|help)
-    # The whole header block, found rather than counted: everything after the
-    # shebang up to the first line that is not a comment. A fixed line range
-    # silently truncates this help the next time the header grows, and the last
-    # thing to fall off the end is the PRIVACY paragraph, which is the one place
-    # a new operator is told which subcommands send anything off this host.
-    awk 'NR == 1 { next }
-         /^#/ { sub(/^# ?/, ""); print; next }
-         { exit }' "${BASH_SOURCE[0]}" ;;
   *) die "unknown subcommand: $1 (try --help)" ;;
 esac
