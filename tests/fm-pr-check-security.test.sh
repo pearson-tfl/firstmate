@@ -138,6 +138,17 @@ SH
   chmod +x "$fake_root/bin/fm-guard.sh"
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
+# A conditional REST read (-i) gets a header block and one page.
+case " $* " in
+  *" -i "*)
+    args=()
+    for arg in "$@"; do [ "$arg" = -i ] || args+=("$arg"); done
+    out=$("$0" "${args[@]}") || exit
+    case "${args[1]:-}" in *'?'*) out=$(jq -c '.[0]' <<< "$out") ;; esac
+    printf 'HTTP/2.0 200 OK\n\n%s\n' "$out"
+    exit 0
+    ;;
+esac
 printf 'host=%s\n' "${GH_HOST:-}" >> "$FM_TEST_GH_LOG"
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in

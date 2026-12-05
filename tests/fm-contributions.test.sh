@@ -122,6 +122,21 @@ forge_home() {
   cat > "$home/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 set -eu
+# A conditional REST read (-i, -H If-None-Match) answers like GitHub: headers,
+# a blank line and one page, a Link next header when more pages exist, and
+# 304 Not Modified on stderr when the ETag still matches.
+include=0 match=''
+args=()
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -i) include=1 ;;
+    -H) match=${2#If-None-Match: }; shift ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+set -- ${args[@]+"${args[@]}"}
+respond() {
 case "$*" in
   'pr view '*headRefOid,reviewDecision*)
     jq -n --arg head "$(cat "$FORGE/head")" '{headRefOid:$head,reviewDecision:"APPROVED"}' ;;
@@ -146,6 +161,21 @@ case "$*" in
   'api repos/o/r') printf '{"permissions":{"push":false}}\n' ;;
   *) printf 'unexpected gh fixture call: %s\n' "$*" >&2; exit 1 ;;
 esac
+}
+[ "$include" = 1 ] || { respond "$@"; exit; }
+out=$(respond "$@")
+pages=1
+case "$*" in *'?'*) pages=$(jq length <<< "$out"); out=$(jq -c '.[0]' <<< "$out") ;; esac
+etag="\"$(printf '%s' "$out" | cksum | cut -d' ' -f1)\""
+if [ "$match" = "$etag" ]; then
+  printf '%s\n' "$*" >> "$FORGE/not-modified"
+  printf 'HTTP/2.0 304 Not Modified\nEtag: %s\n\n' "$etag"
+  printf 'gh: HTTP 304\n' >&2
+  exit 1
+fi
+printf 'HTTP/2.0 200 OK\nEtag: %s\n' "$etag"
+[ "$pages" -le 1 ] || printf 'Link: <https://api.github.com/next>; rel="next"\n'
+printf '\n%s\n' "$out"
 SH
   chmod +x "$home/fakebin/gh"
 }
@@ -827,7 +857,14 @@ wrap_forge() { # home: log gh calls and apply per-call faults from $FORGE/fault
   cat > "$home/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 set -eu
-printf '%s\n' "$*" >> "$FORGE/calls"
+# Faults and the call log see the read itself, without conditional-read flags.
+plain=() skip=0
+for arg in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case $arg in -i) ;; -H) skip=1 ;; *) plain+=("$arg") ;; esac
+done
+plain=${plain[*]-}
+printf '%s\n' "$plain" >> "$FORGE/calls"
 fault=$(cat "$FORGE/fault" 2>/dev/null || true)
 case "$fault" in latency) sleep "${FORGE_LATENCY:-2}" ;; esac
 # Concurrent forge callers each advance one shared clock. Truncating it in
@@ -841,7 +878,7 @@ clock_bump() {
   printf '%s\n' "$(( $(cat "$FORGE/clock") + $1 ))" > "$tmp"
   mv -f "$tmp" "$FORGE/clock"
 }
-case "$fault:$*" in
+case "$fault:$plain" in
   # Advance once before the parallel read wave; its readers share this clock.
   reserve:'api repos/o/r/issues/9') clock_bump 6 ;;
   slow-wave:'api repos/o/r/pulls/8') sleep 3 ;;
@@ -1939,8 +1976,65 @@ test_arm_plumbs_the_reply_age_into_the_check_shim() {
   pass 'arm copies a configured reply age into the generated check'
 }
 
+test_unchanged_reads_are_conditional() {
+  local home out
+  home=$(new_home etag-unchanged)
+  forge_home "$home"
+  wrap_forge "$home"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'first poll failed'
+  [ ! -e "$home/forge/not-modified" ] || fail 'a first read was answered from an empty cache'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'second poll failed'
+  # core, comments, reviews, inline, check-runs, statuses and repo: every REST read.
+  [ "$(wc -l < "$home/forge/not-modified")" -eq 7 ] \
+    || fail "an unchanged PR was not re-read conditionally: $(cat "$home/forge/not-modified" 2>/dev/null)"
+  jq -e '.records[0].error == null and .records[0].observation.head != null' "$home/data/delivery/contributions.json" >/dev/null \
+    || fail 'a cached answer did not yield a clean observation'
+  jq -n '[{id:41,user:{login:"maintainer"},author_association:"OWNER",body:"please rebase",
+    html_url:"https://github.com/o/r/pull/8#issuecomment-41",updated_at:"2026-09-16T08:01:00Z"}]' > "$home/forge/comments.json"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'third poll failed'
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" pending)
+  printf '%s' "$out" | jq -e 'length == 1 and .[0].type == "comment" and .[0].author == "maintainer"' >/dev/null \
+    || fail "a comment arriving after a cached read was missed: $out"
+  pass 'an unchanged contribution is re-read with free conditional requests and a change is still seen'
+}
+
+test_multi_page_list_is_read_in_full_and_not_cached() {
+  local home out
+  home=$(new_home etag-pages)
+  forge_home "$home"
+  wrap_forge "$home"
+  # Two JSON documents are two pages: the first names a next page.
+  { printf '[]\n'
+    jq -n '[{id:42,user:{login:"maintainer"},author_association:"OWNER",body:"second page",
+      html_url:"https://github.com/o/r/pull/8#issuecomment-42",updated_at:"2026-09-16T08:01:00Z"}]'; } > "$home/forge/comments.json"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'paged poll failed'
+  grep -Fxq 'api repos/o/r/issues/8/comments?per_page=100 --paginate --slurp' "$home/forge/calls" \
+    || fail "a multi-page list was not read in full: $(cat "$home/forge/calls")"
+  [ ! -e "$home/state/contributions-etags/repos_o_r_issues_8_comments_per_page_100.etag" ] \
+    || fail 'a multi-page list was cached'
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" pending)
+  printf '%s' "$out" | jq -e 'length == 1 and .[0].body == "second page"' >/dev/null \
+    || fail "a second-page comment was missed: $out"
+  pass 'a multi-page list is read in full and never cached'
+}
+
+test_full_first_page_is_not_cached() {
+  local home
+  home=$(new_home etag-full-page)
+  forge_home "$home"
+  # A full page of 100 can gain a second page while page one stays unchanged.
+  jq -n '[range(100) | {id:.,user:{login:"author"},author_association:"OWNER",body:"own",
+    html_url:"https://github.com/o/r/pull/8#issuecomment-1",updated_at:"2026-09-16T08:01:00Z"}]' > "$home/forge/comments.json"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'full-page poll failed'
+  [ ! -e "$home/state/contributions-etags/repos_o_r_issues_8_comments_per_page_100.etag" ] \
+    || fail 'a full first page was cached'
+  [ -e "$home/state/contributions-etags/repos_o_r_pulls_8_reviews_per_page_100.etag" ] \
+    || fail 'a short single-page list was not cached'
+  pass 'a full first page is never cached'
+}
+
 failures=0
-for test_name in test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_unchanged_reads_are_conditional test_multi_page_list_is_read_in_full_and_not_cached test_full_first_page_is_not_cached test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"

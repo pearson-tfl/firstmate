@@ -95,6 +95,10 @@
 # output (control characters dropped, at most 160 characters), or the
 # structural check that refused the observation. A later good read clears the
 # record's error, so the unavailable line is the copy that outlives it.
+# Every REST read is conditional: it sends the ETag of the last good answer
+# and reuses that answer, kept in state/contributions-etags/, when GitHub says
+# 304 Not Modified, which costs nothing from the hourly REST allowance. Lists
+# that may span pages are never cached; entries unused for two days are pruned.
 # FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) bounds freshness.
 # A supported URL whose last good observation is merged or closed is final: it is
 # never re-read, stays fresh, and every owner's saved row converges on that
@@ -373,6 +377,11 @@ forge() {
       rm -f -- "$out"
       return "$FORGE_BOUND_RC"
     fi
+    # Only etag_read sends If-None-Match, so only it can see 304 Not Modified.
+    if [ "$rc" -eq 1 ] && [ "$(sed -n 1p "$forge_err")" = 'gh: HTTP 304' ]; then
+      rm -f -- "$out"
+      return 3
+    fi
     # Keep the failing read's own words; the retry and cleanup discard its error file.
     why=$(printf '%s read exited %s with %ss of budget left: %s' "$(basename "$forge_err" .err)" "$rc" \
       "$((DEADLINE - $(date +%s)))" "$(sed -n '/[^[:space:]]/{p;q;}' "$forge_err" | tr -d '\000-\037\177' | cut -c1-160)")
@@ -386,6 +395,50 @@ forge() {
     failed_rc=$rc
     failed_why=$why
   done
+}
+
+etag_read() { # endpoint [paginate] -> JSON; paginate prints the --paginate --slurp page array
+  # A conditional read: a 304 Not Modified does not count against the
+  # account's hourly REST allowance and reuses the body cached with its ETag.
+  # Only a provably complete answer is cached: a list whose first page names
+  # a next page is read again in full, and a full first page (100 items) is
+  # never cached, since a 101st item adds a page without changing page one.
+  local endpoint=$1 paginate=${2:-} key etag='' rc=0 raw headers body
+  local -a conditional=()
+  key="$ETAGS/$(printf '%s' "$endpoint" | tr -c 'A-Za-z0-9._-' '_')"
+  if [ -s "$key.etag" ] && [ -s "$key.json" ] && IFS= read -r etag < "$key.etag"; then
+    conditional=(-H "If-None-Match: $etag")
+  fi
+  raw=$(mktemp "$TMP/etag-read.XXXXXX")
+  forge api "$endpoint" -i ${conditional[@]+"${conditional[@]}"} > "$raw" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    touch -- "$key.json"
+    cat -- "$key.json"
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return "$rc"
+  headers="$raw.headers"; body="$raw.body"
+  awk -v h="$headers" 'body { print; next } { sub(/\r$/, "") } /^$/ { body = 1; next } { print > h }' "$raw" > "$body"
+  if [ -n "$paginate" ] && grep -iq '^link:.*rel="next"' "$headers"; then
+    rm -f -- "$key.etag" "$key.json"
+    forge api "$endpoint" --paginate --slurp
+    return
+  fi
+  etag=$(sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "$headers" | head -n 1)
+  if [ -n "$paginate" ]; then jq -c '[.]' "$body" > "$raw.json"; else jq -c . "$body" > "$raw.json"; fi \
+    || { printf 'etag read of %s returned unreadable JSON\n' "$endpoint" >> "$TMP/why"; : > "$TMP/forge-unavailable"; return 1; }
+  rm -f -- "$key.etag"
+  if [ -n "$paginate" ] && ! jq -e '.[0] | (if type == "array" then . else (.check_runs // []) end) | length < 100' \
+      "$raw.json" >/dev/null; then
+    etag=''
+  fi
+  # The ETag is written last, so a cached ETag always has its body beside it.
+  if printf '%s' "$etag" | grep -Eqx '(W/)?"[^"[:cntrl:]]*"' \
+    && cp -- "$raw.json" "$key.json.tmp" && mv -f -- "$key.json.tmp" "$key.json" \
+    && printf '%s\n' "$etag" > "$key.etag.tmp"; then
+    mv -f -- "$key.etag.tmp" "$key.etag"
+  fi
+  cat -- "$raw.json"
 }
 
 unobserved() { # why: a structural check, not a forge read, refused the observation
@@ -411,23 +464,23 @@ observe() { # canonical GitHub URL -> normalized JSON
   case "$kind" in pull) endpoint="repos/$part/pulls/$number" ;; issues) endpoint="repos/$part/issues/$number" ;; *) return 1 ;; esac
   rm -f -- "$TMP/budget-exhausted" "$TMP/forge-unavailable" "$TMP/why"
   BUDGET_EXHAUSTED=0
-  FORGE_ERR="$TMP/core.err" forge api "$endpoint" > "$TMP/core.json" || return 1
+  FORGE_ERR="$TMP/core.err" etag_read "$endpoint" > "$TMP/core.json" || return 1
   jq -e '(.state == "open" or .state == "closed") and (.user.login | type == "string")' "$TMP/core.json" >/dev/null \
     || unobserved 'core read returned an unexpected shape' || return 1
   if [ "$kind" = pull ]; then
     head=$(jq -er '.head.sha | select(test("^[a-fA-F0-9]{40}$"))' "$TMP/core.json") \
       || unobserved 'core read named no head commit' || return 1
-    FORGE_ERR="$TMP/comments.err" forge api "repos/$part/issues/$number/comments?per_page=100" --paginate --slurp > "$TMP/comments.json" &
+    FORGE_ERR="$TMP/comments.err" etag_read "repos/$part/issues/$number/comments?per_page=100" paginate > "$TMP/comments.json" &
     local comments_pid=$!
-    FORGE_ERR="$TMP/reviews.err" forge api "$endpoint/reviews?per_page=100" --paginate --slurp > "$TMP/reviews.json" &
+    FORGE_ERR="$TMP/reviews.err" etag_read "$endpoint/reviews?per_page=100" paginate > "$TMP/reviews.json" &
     local reviews_pid=$!
-    FORGE_ERR="$TMP/inline.err" forge api "$endpoint/comments?per_page=100" --paginate --slurp > "$TMP/inline.json" &
+    FORGE_ERR="$TMP/inline.err" etag_read "$endpoint/comments?per_page=100" paginate > "$TMP/inline.json" &
     local inline_pid=$!
-    FORGE_ERR="$TMP/checks.err" forge api "repos/$part/commits/$head/check-runs?filter=all&per_page=100" --paginate --slurp > "$TMP/checks.json" &
+    FORGE_ERR="$TMP/checks.err" etag_read "repos/$part/commits/$head/check-runs?filter=all&per_page=100" paginate > "$TMP/checks.json" &
     local checks_pid=$!
-    FORGE_ERR="$TMP/statuses.err" forge api "repos/$part/commits/$head/statuses?per_page=100" --paginate --slurp > "$TMP/statuses.json" &
+    FORGE_ERR="$TMP/statuses.err" etag_read "repos/$part/commits/$head/statuses?per_page=100" paginate > "$TMP/statuses.json" &
     local statuses_pid=$!
-    FORGE_ERR="$TMP/repo.err" forge api "repos/$part" > "$TMP/repo.json" &
+    FORGE_ERR="$TMP/repo.err" etag_read "repos/$part" > "$TMP/repo.json" &
     local repo_pid=$!
     local -a pids=("$comments_pid" "$reviews_pid" "$inline_pid" "$checks_pid" "$statuses_pid" "$repo_pid")
     printf '[]\n' > "$TMP/threads.json"
@@ -489,9 +542,9 @@ observe() { # canonical GitHub URL -> normalized JSON
       || unobserved 'observation could not be assembled' || return 1
   else
     label=${FM_CONTRIBUTIONS_READY_LABEL:-ready-for-pr}
-    FORGE_ERR="$TMP/comments.err" forge api "repos/$part/issues/$number/comments?per_page=100" --paginate --slurp > "$TMP/comments.json" &
+    FORGE_ERR="$TMP/comments.err" etag_read "repos/$part/issues/$number/comments?per_page=100" paginate > "$TMP/comments.json" &
     local comments_pid=$!
-    FORGE_ERR="$TMP/issue-events.err" forge api "repos/$part/issues/$number/events?per_page=100" --paginate --slurp > "$TMP/issue-events.json" &
+    FORGE_ERR="$TMP/issue-events.err" etag_read "repos/$part/issues/$number/events?per_page=100" paginate > "$TMP/issue-events.json" &
     local events_pid=$!
     wait_forges "$comments_pid" "$events_pid" || return 1
     jq -e 'type == "array" and all(.[]; type == "array")' "$TMP/comments.json" >/dev/null \
@@ -584,6 +637,9 @@ poll() {
   local task url old kind error observed why
   local -a row
   acquire
+  ETAGS="$STATE/contributions-etags"
+  (umask 077; mkdir -p -- "$ETAGS") || fail 'etag cache unavailable'
+  find "$ETAGS" -type f -mtime +2 -delete 2>/dev/null || true
   get_input
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"

@@ -41,6 +41,7 @@ model() {
   fi
   cat "$FORGE/pr-$n.json"
 }
+respond() {
 case "$1 $2" in
   'api graphql')
     n=
@@ -78,6 +79,15 @@ case "$1 $2" in
   'api repos/o/r/commits/'*)
     case "$2" in *check-runs*) printf '[{"check_runs":[]}]\n' ;; *) printf '[[]]\n' ;; esac ;;
   *) printf 'unexpected gh fixture call: %s\n' "$*" >&2; exit 1 ;;
+esac
+}
+# A REST read with -i (a conditional read) gets a header block and one page.
+case " $* " in
+  *' -i '*)
+    out=$(respond "$@")
+    case "$2" in *'?'*) out=$(jq -c '.[0]' <<< "$out") ;; esac
+    printf 'HTTP/2.0 200 OK\n\n%s\n' "$out" ;;
+  *) respond "$@" ;;
 esac
 SH
   # gh-axi resolves the open PR for a branch, as fm-teardown.sh's lookup reads it.
