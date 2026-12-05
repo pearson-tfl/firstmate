@@ -8,6 +8,7 @@
 #                                         [--effort <level>]
 #                                         (--note <text> | --note-file <path>)
 #        fm-control.sh <task-id> resume [--note <text> | --note-file <path>]
+#                                       [--backend <name>]
 #        fm-control.sh <task-id> account <cswap-number>
 #
 # account resumes the identical Claude conversation on the chosen subscription,
@@ -161,6 +162,20 @@
 #              An agent already stopped with `exit` is simply relaunched
 #              on its session.
 #              relaunch stays the default restart from the brief.
+#              resume --backend <name> MOVES a secondmate seat to another
+#              runtime backend on that same session: the seat's agent is
+#              stopped, then a fresh endpoint opened on <name> (its own Orca
+#              terminal in the home's entry, or its own tmux window) resumes
+#              the recorded session, and the record follows once the
+#              launch owner publishes it. Nothing is closed: the old endpoint
+#              stays as the fallback, and no other terminal on the
+#              destination is touched. Before the stop it refuses unless at
+#              most one live process runs the session on this host, and before
+#              the launch unless none does (fm-orca-agent-check.py
+#              session-census; a harness it cannot attribute refuses). A destination
+#              without replacement support refuses. On Orca the old terminal
+#              ends with its agent, so only a move off tmux keeps a fallback
+#              window. The journal records it as move_from=.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -327,6 +342,9 @@ MODEL_SET=0
 EFFORT_SET=0
 NOTE=
 NOTE_SET=0
+MOVE_BACKEND=
+MOVE_SET=0
+MOVE_FROM=
 ACCOUNT_NUMBER=
 ACCOUNT_BACKUP=
 TARGET_ACCOUNT_ROOT=
@@ -347,6 +365,7 @@ for control_arg in "$@"; do
       model) NEW_MODEL=$control_arg; MODEL_SET=1 ;;
       effort) NEW_EFFORT=$control_arg; EFFORT_SET=1 ;;
       note) NOTE=$control_arg; NOTE_SET=1 ;;
+      backend) MOVE_BACKEND=$control_arg; MOVE_SET=1 ;;
       note_file)
         [ -f "$control_arg" ] || die "--note-file '$control_arg' is not a readable file"
         NOTE=$(cat "$control_arg")
@@ -364,6 +383,8 @@ for control_arg in "$@"; do
     --effort) control_want_value=effort ;;
     --effort=*) NEW_EFFORT=${control_arg#--effort=}; EFFORT_SET=1 ;;
     --note) control_want_value=note ;;
+    --backend) control_want_value=backend ;;
+    --backend=*) MOVE_BACKEND=${control_arg#--backend=}; MOVE_SET=1 ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
@@ -390,6 +411,9 @@ case "$VERB" in
       || die "--harness, --model, --effort, and --note apply to 'relaunch' only"
     ;;
 esac
+[ "$MOVE_SET" = 0 ] || [ "$VERB" = resume ] \
+  || die "--backend applies to 'resume' only: a backend move carries the recorded session"
+[ "$MOVE_SET" = 0 ] || [ -n "$MOVE_BACKEND" ] || die "--backend requires a non-empty value"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
 [ "$EFFORT_SET" = 0 ] || [ -n "$NEW_EFFORT" ] || die "--effort requires a non-empty value"
@@ -483,6 +507,17 @@ FM_COMPOSER_HARNESS=$HARNESS
 fm_backend_validate "$BACKEND" || exit 1
 # Orca's stop postcondition reads its adapter directly (agent_gone below).
 [ "$BACKEND" != orca ] || fm_backend_source orca || exit 1
+if [ -n "$MOVE_BACKEND" ]; then
+  [ "$KIND" = secondmate ] \
+    || die "task $ID is a $KIND; only a secondmate seat moves to another backend (a worker is relaunched where it runs)"
+  [ "$MOVE_BACKEND" != "$BACKEND" ] \
+    || die "task $ID is already on $BACKEND; use plain 'resume' to resume it there"
+  fm_backend_validate "$MOVE_BACKEND" || exit 1
+  if ! fm_control_backend_state_verified "$MOVE_BACKEND" || ! fm_control_backend_relaunch_supported "$MOVE_BACKEND"; then
+    die "backend '$MOVE_BACKEND' cannot prove a launched agent or host a replacement, so $ID cannot move there"
+  fi
+  fm_backend_source "$MOVE_BACKEND" || exit 1
+fi
 if [ "$BACKEND" = t3code ]; then
   fm_backend_runtime_check t3code || exit 1
 fi
@@ -1553,6 +1588,17 @@ reconcile_orca_restore() {
   return 0
 }
 
+# move_session_census <allowed> <when>: refuse a backend move while more than
+# <allowed> live processes on this host run the recorded session.
+move_session_census() {
+  local pids count
+  pids=$(python3 "$SCRIPT_DIR/fm-orca-agent-check.py" session-census "$HARNESS" "$RESUME_SESSION_ID" 2>&1) \
+    || die "cannot move $ID: ${pids#error: }; refusing rather than risking a second live copy of session $RESUME_SESSION_ID"
+  count=$(printf '%s\n' "$pids" | grep -c '[0-9]' || true)
+  [ "$count" -le "$1" ] \
+    || die "session $RESUME_SESSION_ID of $ID runs in $count live processes ($(printf '%s' "$pids" | tr '\n' ' ')) $2; refusing to start a second live copy on $MOVE_BACKEND"
+}
+
 do_relaunch() {
   local exit_result state note_line elapsed
   local -a spawn_args
@@ -1562,7 +1608,13 @@ do_relaunch() {
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
   [ "$RESUME" = 0 ] || resume_preflight
-  reconcile_orca_restore && return 0
+  if [ -n "$MOVE_BACKEND" ]; then
+    # At most the seat's own agent may run the session before it stops.
+    move_session_census 1 "before the seat's own agent stops"
+    MOVE_FROM="$BACKEND:$T"
+  else
+    reconcile_orca_restore && return 0
+  fi
 
   case "$KIND" in
     ship|scout)
@@ -1595,6 +1647,7 @@ do_relaunch() {
   fi
   safe_checkpoint
   spawn_args=("$ID" --relaunch --harness "$TARGET_HARNESS")
+  [ -z "$MOVE_BACKEND" ] || spawn_args+=(--backend "$MOVE_BACKEND")
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   if [ "$KIND" = secondmate ]; then
@@ -1613,6 +1666,7 @@ do_relaunch() {
   if [ "$RESUME" = 1 ]; then
     if [ -z "$ACCOUNT_NUMBER" ]; then write_resume_prompt; else : > "$RESUME_PROMPT"; fi
     note_line="$note_line"$'\n'"resume_session=$RESUME_SESSION_ID"
+    [ -z "$MOVE_FROM" ] || note_line="$note_line"$'\n'"move_from=$MOVE_FROM"
   fi
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
 
@@ -1629,6 +1683,9 @@ do_relaunch() {
     exit_result=$(do_exit) || exit $?
   fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
+  # The seat's own agent is proven stopped, so any copy still running is a
+  # second one; the record still names the fallback endpoint.
+  [ -z "$MOVE_BACKEND" ] || move_session_census 0 "after the seat's own agent stopped"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
   # per-task harness wiring before arming the new one, so nothing to do here.
@@ -1652,6 +1709,8 @@ do_relaunch() {
     if fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
        && [ -n "$FM_BACKEND_VALIDATED_TARGET" ]; then
       T=$FM_BACKEND_VALIDATED_TARGET
+      # A move republishes the record on its destination backend.
+      BACKEND=$FM_BACKEND_VALIDATED_BACKEND
     else
       die "the replacement agent for $ID was launched, but task $ID's republished record no longer passes endpoint validation (the refusal above names the row), so this transaction cannot say which endpoint to confirm it on; reconcile $META before any further control action"
     fi
@@ -1697,6 +1756,10 @@ do_relaunch() {
   RELAUNCH_ACTIVE=0
   if [ -n "$ACCOUNT_NUMBER" ]; then
     echo "account-moved $ID account=cswap:$ACCOUNT_NUMBER session=$RESUME_SESSION_ID composer_backup=$ACCOUNT_BACKUP"
+    return 0
+  fi
+  if [ -n "$MOVE_FROM" ]; then
+    echo "moved $ID harness=$TARGET_HARNESS session=$RESUME_SESSION_ID from=$MOVE_FROM backend=$BACKEND endpoint=$T worktree=$WT"
     return 0
   fi
   if [ "$RESUME" = 1 ]; then

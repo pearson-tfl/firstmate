@@ -3890,6 +3890,204 @@ SH
 
 test_account_move_resumes_restores_and_persists
 
+# A fake Orca for a secondmate home entry that already holds a FOREIGN terminal
+# (term-audit) beside the seat's own. A launch sent into term-seat starts a
+# real fixture agent process carrying the resumed session on that handle, so
+# the exact-session postcondition reads a real kernel process.
+make_move_orca_stub() {  # <case-dir> <home> [seat-handle]
+  local dir=$1 seat=${3:-term-seat}
+  printf '%s' "$2" > "$dir/fake/orca-home"
+  printf '%s' "$seat" > "$dir/fake/orca-seat"
+  cat > "$dir/agent.c" <<'C'
+#include <unistd.h>
+int main(void) { sleep(120); return 0; }
+C
+  cc "$dir/agent.c" -o "$dir/fake/claude" || fail 'compile move fixture agent'
+  cat > "$dir/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+D=$FM_FAKE_DIR
+home=$(cat "$D/orca-home"); seat=$(cat "$D/orca-seat")
+printf '%s\n' "$*" >> "$D/orca-log"
+ok() { printf '{"ok":true,"result":%s}\n' "$1"; }
+case "$1 $2" in
+  'status --json') ok '{"runtime":{"reachable":true,"state":"ready"}}' ;;
+  'repo show') exit 1 ;;
+  'repo add') ok '{"repo":{"id":"repo-home","kind":"folder"}}' ;;
+  'worktree show') ok "{\"worktree\":{\"id\":\"repo-home::$home\",\"path\":\"$home\"}}" ;;
+  'terminal create') : > "$D/orca-created"; ok "{\"terminal\":{\"handle\":\"$seat\"}}" ;;
+  'terminal read')
+    if [ -f "$D/orca-exited" ]; then ok '{"terminal":{"status":"exited","source":"screen","tail":[]}}'
+    elif [ -f "$D/orca-agent.pid" ] && kill -0 "$(cat "$D/orca-agent.pid")" 2>/dev/null; then
+      ok '{"terminal":{"status":"running","source":"screen","tail":["────────────────","❯ ","────────────────","  ? for shortcuts"]}}'
+    else ok '{"terminal":{"status":"running","source":"screen","tail":["seat$"]}}'; fi ;;
+  'terminal show') ok "{\"terminal\":{\"handle\":\"$seat\",\"worktreeId\":\"repo-home::$home\",\"worktreePath\":\"$home\",\"executionHostId\":\"local\",\"tabId\":\"tab-1\",\"leafId\":\"leaf-1\"}}" ;;
+  'terminal list') ok "{\"terminals\":[{\"handle\":\"$seat\",\"worktreeId\":\"repo-home::$home\",\"worktreePath\":\"$home\",\"executionHostId\":\"local\",\"connected\":true,\"orphaned\":false},{\"handle\":\"term-audit\",\"worktreeId\":\"repo-home::$home\",\"worktreePath\":\"$home\",\"executionHostId\":\"local\",\"connected\":true,\"orphaned\":false}]}" ;;
+  'agent list')
+    if [ -f "$D/orca-agent.pid" ] && kill -0 "$(cat "$D/orca-agent.pid")" 2>/dev/null; then
+      ok '{"agents":[{"kind":"terminal","paneKey":"tab-1:leaf-1","state":"idle"}]}'
+    else ok '{"agents":[]}'; fi ;;
+  'terminal send')
+    text=
+    while [ $# -gt 0 ]; do [ "$1" = --text ] && text=$2; shift; done
+    case "$text" in
+      ". '"*)
+        ORCA_TERMINAL_HANDLE=$seat "$D/claude" --resume "$FM_FAKE_SESSION" >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$D/orca-agent.pid" ;;
+      /exit)
+        kill "$(cat "$D/orca-agent.pid")" 2>/dev/null; : > "$D/orca-exited" ;;
+    esac
+    ok '{}' ;;
+  'terminal wait') ok '{"wait":{"status":"exited"}}' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca-ide"
+}
+
+stop_move_fixture_agents() {  # <case-dir>
+  local f
+  for f in "$1/fake/orca-agent.pid" "$1/fake/elsewhere.pid"; do
+    [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
+  done
+  return 0
+}
+
+# new_move_seat <case-name> <id> <session> -> echoes a case dir holding a live
+# claude secondmate on tmux with a recorded session.
+new_move_seat() {
+  local dir sm id=$2
+  dir=$(new_case "$1" "$id")
+  sm="$dir/smhome"
+  mkdir -p "$sm/bin" "$sm/data" "$sm/state" "$dir/home/config"
+  git -C "$sm" init -q -b main || fail 'could not initialize scratch secondmate'
+  sm=$(cd "$sm" && pwd -P)
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '# charter\n' > "$sm/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$sm"
+    echo "project=$sm"
+    echo "home=$sm"
+    echo "projects="
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "agent_session_id=$3"
+  } > "$dir/home/state/$id.meta"
+  printf '%s' "$sm" > "$dir/fake/cwd"
+  make_move_orca_stub "$dir" "$sm"
+  printf '%s\n' "$dir"
+}
+
+test_resume_moves_a_tmux_seat_to_orca_keeping_its_session_and_fallback() {
+  local dir out rc id=mv1 sid=0f9e8d7c-1111-4222-8333-4444555566aa
+  dir=$(new_move_seat move-orca "$id" "$sid")
+  out=$(FM_FAKE_SESSION=$sid FM_CONTROL_LAUNCH_WAIT=5 run_control "$dir" "$id" resume --backend orca); rc=$?
+  stop_move_fixture_agents "$dir"
+  expect_code 0 "$rc" "a tmux seat should move to Orca on its recorded session"$'\n'"$out"
+  assert_contains "$out" "moved $id harness=claude session=$sid from=tmux:fmses:fm-$id backend=orca endpoint=term-seat" \
+    "the outcome should name the session, the fallback and the new endpoint"
+  assert_contains "$(cat "$dir/fake/literal")" "/exit" "the tmux agent must be stopped before the Orca copy starts"
+  [ "$(meta_field "$dir" "$id" backend)" = orca ] || fail "the record must move to Orca"
+  [ "$(meta_field "$dir" "$id" terminal)" = term-seat ] || fail "the record must name the seat's own Orca terminal"
+  [ "$(meta_field "$dir" "$id" agent_session_id)" = "$sid" ] || fail "the move must keep the recorded session"
+  assert_grep "terminal create --worktree id:repo-home::$(meta_field "$dir" "$id" home)" "$dir/fake/orca-log" \
+    "the seat terminal must open in the home's Orca entry"
+  if grep -E 'terminal (send|close|wait|switch).*term-audit' "$dir/fake/orca-log"; then
+    fail "the foreign terminal in the destination entry must stay untouched"
+  fi
+  if grep -q 'terminal close' "$dir/fake/orca-log"; then fail "a move closes no terminal"; fi
+  if grep -qx "kill-window.*\|kill-pane.*" "$dir/fake/keys" 2>/dev/null; then fail "the tmux fallback must not be killed"; fi
+  assert_grep "fm-$id" "$dir/fake/windows" "the tmux fallback window must survive the move"
+  [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail "the move journal should end complete"
+  [ "$(journal_field "$dir" "$id" move_from)" = "tmux:fmses:fm-$id" ] || fail "the journal must keep the fallback endpoint"
+  pass "fm-control resume --backend orca: moves a tmux seat onto Orca on the same session, beside a foreign terminal, keeping the tmux fallback"
+}
+
+test_resume_move_refuses_while_the_session_runs_elsewhere() {
+  local dir out rc id=mv2 sid=0f9e8d7c-1111-4222-8333-4444555566bb
+  dir=$(new_move_seat move-elsewhere "$id" "$sid")
+  "$dir/fake/claude" --resume "$sid" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$dir/fake/elsewhere.pid"
+  # A second copy is already live, beside the tmux agent the record names.
+  "$dir/fake/claude" --session-id "$sid" >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$dir/fake/elsewhere.pid"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(FM_FAKE_SESSION=$sid run_control "$dir" "$id" resume --backend orca); rc=$?
+  xargs kill < "$dir/fake/elsewhere.pid" 2>/dev/null
+  rm -f "$dir/fake/elsewhere.pid"
+  stop_move_fixture_agents "$dir"
+  expect_code 1 "$rc" "a move must refuse while the session runs in more than one place"$'\n'"$out"
+  assert_contains "$out" "second live copy" "the refusal must say why"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "a refused move must not stop the seat"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "a refused move must leave the record untouched"
+  assert_absent "$dir/fake/orca-created" "a refused move must open no destination terminal"
+  pass "fm-control resume --backend orca: refuses before stopping anything while the session is live elsewhere"
+}
+
+test_resume_move_refuses_a_copy_left_live_after_the_stop() {
+  local dir out rc id=mv3 sid=0f9e8d7c-1111-4222-8333-4444555566cc
+  dir=$(new_move_seat move-after-stop "$id" "$sid")
+  # One copy outside the recorded endpoint: allowed before the stop (it could
+  # be the seat itself), but still live once the seat's own agent is stopped.
+  "$dir/fake/claude" --resume "$sid" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$dir/fake/elsewhere.pid"
+  out=$(FM_FAKE_SESSION=$sid run_control "$dir" "$id" resume --backend orca); rc=$?
+  stop_move_fixture_agents "$dir"
+  expect_code 1 "$rc" "a move must refuse when the session is still live after the stop"$'\n'"$out"
+  assert_contains "$out" "second live copy" "the refusal must say why"
+  [ "$(meta_field "$dir" "$id" window)" = "fmses:fm-$id" ] || fail "the record must stay on the tmux fallback"
+  [ -z "$(meta_field "$dir" "$id" backend)" ] || fail "the record must stay on tmux"
+  assert_absent "$dir/fake/orca-created" "no destination terminal may open while another copy runs"
+  pass "fm-control resume --backend orca: refuses to launch while a copy outlives the seat's own stop"
+}
+
+test_resume_moves_an_orca_seat_back_to_tmux() {
+  local dir out rc id=mv4 sid=0f9e8d7c-1111-4222-8333-4444555566dd sm
+  dir=$(new_move_seat move-back "$id" "$sid")
+  sm=$(meta_field "$dir" "$id" home)
+  sed -i.bak "s|^window=.*|window=fm-$id|" "$dir/home/state/$id.meta"
+  printf 'backend=orca\nterminal=term-seat\norca_worktree_id=repo-home::%s\n' "$sm" >> "$dir/home/state/$id.meta"
+  ORCA_TERMINAL_HANDLE=term-seat "$dir/fake/claude" --resume "$sid" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$dir/fake/orca-agent.pid"
+  : > "$dir/fake/windows"
+  out=$(FM_FAKE_SESSION=$sid run_control "$dir" "$id" resume --backend tmux); rc=$?
+  stop_move_fixture_agents "$dir"
+  expect_code 0 "$rc" "an Orca seat should move back to tmux on its recorded session"$'\n'"$out"
+  assert_contains "$out" "moved $id harness=claude session=$sid from=orca:term-seat backend=tmux" "the outcome should name both sides"
+  assert_grep "/exit" "$dir/fake/orca-log" "the Orca agent must be stopped first"
+  [ -z "$(meta_field "$dir" "$id" backend)" ] || fail "the record must move to tmux"
+  [ -z "$(meta_field "$dir" "$id" terminal)" ] || fail "the Orca terminal row must leave the record"
+  assert_contains "$(cat "$dir/fake/literal")" "--resume '$sid'" "tmux must resume the recorded session"
+  if grep -q 'terminal close' "$dir/fake/orca-log"; then fail "a move closes no terminal"; fi
+  pass "fm-control resume --backend tmux: the same path moves an Orca seat back to tmux on its session"
+}
+
+test_resume_move_refuses_what_it_cannot_carry() {
+  local dir out rc id=mv5 sid=0f9e8d7c-1111-4222-8333-4444555566ee
+  dir=$(new_move_seat move-refusals "$id" "$sid")
+  out=$(run_control "$dir" "$id" resume --backend tmux); rc=$?
+  expect_code 1 "$rc" "a move to the recorded backend must refuse"
+  assert_contains "$out" "already on tmux" "the refusal must name the recorded backend"
+  out=$(run_control "$dir" "$id" relaunch --backend orca); rc=$?
+  expect_code 1 "$rc" "only resume moves a backend"
+  out=$(run_control "$dir" "$id" resume --backend t3code); rc=$?
+  expect_code 1 "$rc" "a destination without replacement support must refuse"
+  sed -i.bak 's/^kind=secondmate$/kind=scout/' "$dir/home/state/$id.meta"
+  out=$(run_control "$dir" "$id" resume --backend orca); rc=$?
+  expect_code 1 "$rc" "only a secondmate seat moves backend"
+  assert_contains "$out" "secondmate" "the refusal must name the supported kind"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "no refusal may stop the seat"
+  assert_absent "$dir/fake/orca-created" "no refusal may open a destination terminal"
+  pass "fm-control resume --backend: refuses a same-backend, non-resume, unsupported-destination or non-seat move before stopping anything"
+}
+
 test_ambiguous_stop_refuses_with_nonzero_status() {
   local dir out rc before verb
   dir=$(new_case ambiguous-stop rlomp)
@@ -3989,3 +4187,8 @@ test_resume_refuses_before_stop_without_a_session_or_resume_form
 test_resume_uses_the_config_dir_that_holds_the_session
 test_relaunch_reuses_recorded_loadout_and_workflows
 test_relaunch_refuses_a_slot_another_task_now_holds
+test_resume_moves_a_tmux_seat_to_orca_keeping_its_session_and_fallback
+test_resume_move_refuses_while_the_session_runs_elsewhere
+test_resume_move_refuses_a_copy_left_live_after_the_stop
+test_resume_moves_an_orca_seat_back_to_tmux
+test_resume_move_refuses_what_it_cannot_carry

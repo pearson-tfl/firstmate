@@ -9,6 +9,9 @@ read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
 an empty list. A pane carrying the exact live native session is picked over
 the recorded handle, and any pane with an unverified agent process refuses;
 a changed handle requires that identity.
+Census: session-census <claude|codex> <session-id>; print the PID of every
+live process of that harness running the session on any endpoint, one per line
+(nothing when none), exit 0; an unreadable process or another harness exits 2.
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
@@ -100,12 +103,12 @@ def check_shell(handle, pid, tty, workspace):
     return 'shell'
 
 
-def check(handle, harness, session=''):
-    if not handle or harness not in ('claude', 'codex'):
-        return 'unverified'
+def agents(harness):
+    """Yield (item, actual-harness) for this user's live claude/codex processes.
+
+    item is None for a process whose facts could not be read.
+    """
     rows = subprocess.check_output(['ps', '-axo', 'pid=,uid=,comm='], text=True, timeout=5)
-    matches = []
-    unreadable = False
     for line in rows.splitlines():
         fields = line.strip().split(None, 2)
         if len(fields) != 3 or fields[1] != str(os.geteuid()):
@@ -119,29 +122,60 @@ def check(handle, harness, session=''):
         try:
             item = process(int(pid))
         except OSError:
-            unreadable = True
+            yield None, None
             continue
-        if not item or item['env'].get('ORCA_TERMINAL_HANDLE') != handle:
+        if not item:
             continue
         argv = item['argv']
         executable = Path(argv[0]).name
         if executable in ('node', 'bun'):
             executable = Path(argv[1]).name if len(argv) > 1 else ''
         if name not in ('claude', 'codex') and executable not in ('claude', 'codex', 'claude.js', 'codex.js'):
-            # A stranger on this handle is not an agent-free shell.
-            return 'unverified'
-        actual = 'claude' if 'claude' in (name, executable.removesuffix('.js')) else 'codex'
+            yield item, ''
+            continue
+        yield item, 'claude' if 'claude' in (name, executable.removesuffix('.js')) else 'codex'
+
+
+def carries(item, harness, session):
+    flags = ('--resume', '--session-id') if harness == 'claude' else ('resume',)
+    argv = item['argv']
+    return any(arg in flags and i + 1 < len(argv) and argv[i + 1] == session
+               for i, arg in enumerate(argv))
+
+
+def check(handle, harness, session=''):
+    if not handle or harness not in ('claude', 'codex'):
+        return 'unverified'
+    matches = []
+    unreadable = False
+    for item, actual in agents(harness):
+        if item is None:
+            unreadable = True
+            continue
+        if item['env'].get('ORCA_TERMINAL_HANDLE') != handle:
+            continue
+        # A stranger on this handle is not an agent-free shell.
         if actual != harness or item['stopped']:
             return 'unverified'
-        if session:
-            flags = ('--resume', '--session-id') if harness == 'claude' else ('resume',)
-            if not any(arg in flags and i + 1 < len(argv) and argv[i + 1] == session
-                       for i, arg in enumerate(argv)):
-                return 'unverified'
+        if session and not carries(item, harness, session):
+            return 'unverified'
         matches.append(item['pid'])
     if len(matches) == 1 and not unreadable:
         return 'alive'
     return 'unverified' if matches or unreadable else 'empty'
+
+
+def session_census(harness, session):
+    """PIDs of this user's live <harness> processes running <session>, on any endpoint."""
+    if harness not in ('claude', 'codex') or not session:
+        raise ValueError(f'session census cannot attribute {harness} processes')
+    pids = []
+    for item, actual in agents(harness):
+        if item is None:
+            raise OSError('unreadable agent process; cannot prove where the session runs')
+        if actual == harness and carries(item, harness, session):
+            pids.append(item['pid'])
+    return pids
 
 
 def restore_pick(worktree, workspace, recorded, harness='', session=''):
@@ -182,6 +216,13 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['session-census'] and len(sys.argv) == 4:
+        try:
+            print('\n'.join(str(pid) for pid in session_census(*sys.argv[2:])))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print('error: ' + str(error), file=sys.stderr)
+            raise SystemExit(2)
+        raise SystemExit(0)
     if sys.argv[1:2] == ['restore-pick']:
         try:
             rc = restore_pick(*sys.argv[2:])

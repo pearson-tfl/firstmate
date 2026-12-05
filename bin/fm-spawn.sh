@@ -114,6 +114,10 @@
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
+#   --relaunch --resume-session --backend <name> moves a recorded secondmate to
+#   another backend on its session (bin/fm-control.sh resume --backend owns the
+#   transaction): the agent-free recorded endpoint is kept, not adopted, and a
+#   fresh seat endpoint is created on <name> as for a proven-gone one.
 #   A Claude --relaunch --resume-session honors FM_CONTROL_RESUME_CONFIG_DIR
 #   from fm-control.sh resume: `default` launches the ordinary store
 #   (CLAUDE_CONFIG_DIR unset); any other value is the unique config dir that
@@ -1444,8 +1448,8 @@ if [ "$PREFLIGHT_SECONDMATE" -eq 1 ] && [ "$RELAUNCH" -ne 1 ]; then
   exit 1
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
-  [ "$BACKEND_SET" -eq 0 ] || {
-    echo "error: --relaunch reuses the task's recorded backend; --backend cannot override it" >&2
+  [ "$BACKEND_SET" -eq 0 ] || [ "$RESUME_SESSION" -eq 1 ] || [ "$PREFLIGHT_SECONDMATE" -eq 1 ] || {
+    echo "error: --relaunch reuses the task's recorded backend; --backend cannot override it (only a secondmate --resume-session move takes one)" >&2
     exit 1
   }
   [ "$KIND_SET" -eq 0 ] || {
@@ -2822,6 +2826,28 @@ if [ "$RELAUNCH" -eq 1 ]; then
       echo "error: task $ID records no valid orca_worktree_id, so a fresh Orca terminal cannot be opened in its worktree; refusing to relaunch" >&2
       exit 1
     }
+  fi
+  # A backend move (bin/fm-control.sh resume --backend) leaves the agent-free
+  # recorded endpoint untouched as the fallback and opens ONE fresh seat
+  # endpoint on the destination through the ordinary secondmate creation path,
+  # exactly as a proven-gone endpoint does; the published record rebinds there.
+  if [ "$BACKEND_SET" -eq 1 ]; then
+    [ "$KIND" = secondmate ] || {
+      echo "error: task $ID is a $KIND; only a secondmate seat moves to another backend" >&2
+      exit 1
+    }
+    [ "$BACKEND_ARG" != "$BACKEND" ] || {
+      echo "error: task $ID is already on $BACKEND; a move needs another backend" >&2
+      exit 1
+    }
+    fm_backend_validate_spawn "$BACKEND_ARG" || exit 1
+    if ! fm_control_backend_state_verified "$BACKEND_ARG" || ! fm_control_backend_relaunch_supported "$BACKEND_ARG"; then
+      echo "error: backend '$BACKEND_ARG' cannot prove a launched agent or host a replacement; refusing to move $ID there" >&2
+      exit 1
+    fi
+    BACKEND=$BACKEND_ARG
+    fm_backend_source "$BACKEND" || exit 1
+    RELAUNCH_REBIND=1
   fi
   # With no explicit harness, a relaunch reuses the harness already recorded
   # for this task. It must NOT fall through to the fresh-spawn config

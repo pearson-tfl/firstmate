@@ -70,6 +70,12 @@ An agent already stopped with `exit` is simply launched again on its session.
 One exception is a Herdr-backed Pi relaunch that keeps the pane's bound session (below): the bound reference is the runtime's, not one the spawn pinned, so it records no id and `resume` refuses for that task.
 Claude transcript-store selection and failed-Orca `terminal=` rebind on resume are owned by [`bin/fm-control.sh`](../bin/fm-control.sh) (`resume`).
 `resume` refuses before anything stops for a task with no recorded id, a raw launch command, or any other adapter: codex, grok, gemini, devin, commandcode, cortex, and kiro resume only from a session id printed at exit (kiro also has a cwd-scoped `--resume`, and its sessions live under the per-task `KIRO_HOME`), polytoken resumes only from a session id held in its own sessions registry, opencode continues the most recent session for the cwd, and omp, kimi, and agy have no verified general pane-resume contract.
+`resume --backend <name>` moves a secondmate seat to another runtime backend on that same session, for example from a tmux fallback window back into its Orca home terminal.
+It opens only the seat's own endpoint on the destination, touches no other terminal there, closes nothing, and keeps the old endpoint as the fallback; the record follows only once the launch owner publishes the new endpoint.
+It refuses before anything stops while the session runs in more than one live process on this host, and before the launch while any copy outlives the seat's own stop.
+An Orca agent ends its own terminal, so only a move off tmux leaves a fallback window.
+A fresh `fm-spawn.sh --secondmate` onto another backend is not a move: it overwrites the record, starts a new conversation, and leaves the old agent running untracked.
+[`bin/fm-control.sh`](../bin/fm-control.sh) (`resume`) owns the transaction.
 `relaunch` stays the default restart, on a freshly minted session id.
 `relaunch` uses the brief on disk - not a harness-private session - as the durable instruction when the backend can prove the old agent stopped and the composer is empty; Devin on Herdr currently fails that composer check and refuses.
 T3 Code cannot host a fresh replacement agent in a thread, so `relaunch` refuses before stopping anything.

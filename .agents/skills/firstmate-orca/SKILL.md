@@ -33,6 +33,7 @@ Before switching or spawning against Orca:
 - Confirm the Orca runtime is running and the backend readiness checks pass before expecting spawn to work.
 - Inspect active `state/*.meta` records before changing backend selection.
 - Treat a backend switch as affecting future spawns only; existing tasks keep their recorded backend.
+  To move one secondmate seat onto or off Orca on its own conversation, use `bin/fm-control.sh <id> resume --backend <name>` ([`docs/agent-control.md`](../../../docs/agent-control.md) `resume`), never a fresh `--secondmate` spawn, which starts a new conversation beside the old one.
 - Reconcile watcher wakes before unrelated work, especially if Orca tasks are already in flight.
 
 ## Spawn

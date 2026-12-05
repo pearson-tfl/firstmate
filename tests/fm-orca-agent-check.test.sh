@@ -101,6 +101,15 @@ expect_code 1 "$rc" "another pane cannot carry the agent: $out"
 [ "$out" = empty ] || fail "other pane: $out"
 out=$(check term-exact claude other-session); rc=$?
 expect_code 2 "$rc" "a different session must refuse adoption: $out"
+# A backend move asks where the session runs at all, on any endpoint or none.
+out=$(check session-census claude "$session"); rc=$?
+expect_code 0 "$rc" "census must find the live session: $out"
+[ "$out" = "$pid" ] || fail "census must print exactly the live session's pid, got '$out'"
+out=$(check session-census claude 22222222-2222-4222-8222-222222222222); rc=$?
+expect_code 0 "$rc" "census of an absent session must succeed empty: $out"
+[ -z "$out" ] || fail "census of an absent session must print nothing, got '$out'"
+out=$(check session-census pi "$session" 2>&1); rc=$?
+expect_code 2 "$rc" "census must refuse a harness whose processes it cannot attribute: $out"
 # The recorded pane can still be listed (an idle shell left behind) while the
 # recorded session runs in another pane of the same workspace. The live session
 # wins, so no restore resumes a second copy into the recorded shell.
