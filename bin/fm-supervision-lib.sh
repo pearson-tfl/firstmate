@@ -132,7 +132,7 @@ fm_park_output_new() {
 # sweep for the next park.
 # shortcut: a dead hook's reused pid keeps its file until that pid exits.
 fm_park_output_sweep() {
-  local state=$1 prefix=".$2-park-output." owner=$3 f rest pid log tmp lock i=0
+  local state=$1 prefix=".$2-park-output." owner=$3 f rest pid m log tmp lock i=0
   log="$state/.park-output-sweep.log"
   lock="$state/.park-output-sweep.lock"
   while ! fm_lock_try_acquire "$lock"; do
@@ -145,7 +145,8 @@ fm_park_output_sweep() {
     rest=${f##*/"$prefix"}
     case "$rest" in
       *.*) pid=${rest%%.*} ;;
-      *) [ "$(fm_path_age "$f")" -gt 28800 ] || continue
+      *) # An unreadable mtime proves no age, so the file stays.
+         m=$(fm_path_mtime "$f") && [ "$(( $(date +%s) - m ))" -gt 28800 ] || continue
          pid=$owner ;;
     esac
     case "$pid" in
