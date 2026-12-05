@@ -3202,10 +3202,20 @@ The fake-Orca cases execute the real staged launch file under synthetic personal
 ### Orca explicit terminal handle send
 
 `fm-send.sh` reaching an Orca terminal that no task metadata records was observed on 2026-12-05 against Orca 1.4.290 (`orca status --json` `result.runtime.appVersion`, `state` `ready`) on the Linux paired server.
-The target was a stand-in terminal from `orca terminal create --title fm-send-standin --command <stand-in> --keep-open --json`, whose stand-in prints a rule and a bare `❯` row, reads one line, and appends it to a log.
+The target was a stand-in terminal running a composer stand-in that prints a rule and a bare `❯` row, reads one line, and appends it to a log.
 `FM_HOME` was a scratch home with an empty `state/`.
 
 ```sh
+cat > "$stand_in" <<'SH'
+#!/usr/bin/env bash
+while :; do
+  printf '\n────────────────────\n❯ '
+  IFS= read -r line || exit 0
+  printf 'got: %s\n' "$line" >> "$1"
+done
+SH
+chmod +x "$stand_in"
+term=$(orca terminal create --worktree path:"$PWD" --title fm-send-standin --command "$stand_in $stand_in_log" --keep-open --json | jq -r .result.terminal.handle)
 FM_HOME=$scratch bin/fm-send.sh "$term" 'hello from fm-send'; echo "live handle rc=$?"
 FM_HOME=$scratch bin/fm-send.sh term_00000000-0000-0000-0000-000000000000 'hello' 2>&1 | grep -o "not a live orca endpoint"
 FM_HOME=$scratch bin/fm-send.sh mainseat 'hello' 2>&1 | grep -o "is not resolvable"
@@ -3222,7 +3232,6 @@ got: hello from fm-send
 ```
 
 The live handle took the typed plane with a confirmed submit and created no task inbox, while a stale handle and a bare guess were refused before anything was typed.
-Before the change the same live handle was refused as not resolvable, and it was delivered only once a scratch `state/*.meta` recorded it as `terminal=`.
 `tests/fm-backend-orca.test.sh` pins both the delivery and the stale-handle refusal.
 
 ### Real-Orca lane
