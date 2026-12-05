@@ -4190,6 +4190,7 @@ test_resume_moves_an_orca_seat_back_to_tmux() {
 
 # new_orca_agy_seat <case-name> <id> -> a live agy secondmate on Orca, the
 # shape whose stop refused on the Mac on 2026-12-05.
+# shellcheck disable=SC2031
 new_orca_agy_seat() {
   local dir sm id=$2
   dir=$(new_move_seat "$1" "$id" 0f9e8d7c-1111-4222-8333-4444555566ee)
