@@ -1174,6 +1174,40 @@ test_exit_names_a_picker_that_renders_after_the_submit() {
   pass "fm-control exit: a picker that renders after the submit returned is named when the stop wait times out"
 }
 
+# The reported restart: a busy Claude seat with many background tasks is
+# interrupted, then /exit opens a picker taller than a bounded composer read
+# (Orca keeps the bottom 20 rows), so the read shows no heading. The stand-in
+# pane serves that window. Exit must name the picker, not time out claiming the
+# outcome is unknown while the agent sits in it.
+test_busy_exit_names_a_picker_taller_than_the_read() {
+  local dir out rc gen i enters
+  dir=$(new_case tall-picker)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" t1)
+  printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/t1.meta"
+  {
+    for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
+      printf '  shell · Watch lane %s\n' "$i"
+    done
+    printf '%s\n' '  ❯ 1. Exit and stop tasks' '    2. Move to background and exit' \
+      '    3. Stay' '  Enter to confirm · Esc to cancel'
+  } > "$dir/fake/after-enter"
+  printf '1' > "$dir/fake/after-enter-late"
+  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
+    "$CONTROL" t1 exit 2>&1); rc=$?
+  expect_code 1 "$rc" "a tall picker should refuse"$'\n'"$out"
+  [ "$(keys_sent "$dir" | head -1)" = Escape ] || fail "the busy seat should be interrupted first, got: $(keys_sent "$dir")"
+  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
+    "the refusal should name the dialog"
+  assert_not_contains "$out" "did not stop within" \
+    "a recognised picker must not fall back to the generic timeout message"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 1 ] || fail "only the submitting Enter should be sent, got $enters"
+  pass "fm-control exit: a busy seat's picker taller than a bounded read is named, not reported as an unknown stop"
+}
+
 test_idle_agent_is_not_interrupted() {
   local dir out rc gen
   dir=$(new_case idle)
@@ -1466,6 +1500,7 @@ test_exit_drops_meta_busy_gen_with_the_sidecar
 test_exit_refuses_an_open_background_picker
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit
+test_busy_exit_names_a_picker_taller_than_the_read
 test_interrupt_without_acknowledgement_preserves_busy_state
 test_muse_interrupt_confirms_adapter_acknowledgement
 test_interrupt_revalidates_agent_after_acknowledgement_wait

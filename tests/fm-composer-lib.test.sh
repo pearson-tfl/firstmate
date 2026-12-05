@@ -1918,7 +1918,45 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
   pass "picker text quoted above a normal composer is not read as a live picker"
 }
 
+# The bottom 20 rows Orca's composer read returned for the picker of a Claude
+# Code 2.1.337 seat with 18 background shells (Orca 1.4.290): the heading and
+# the first items sit above the window, so only the option block and footer
+# identify the picker.
+tall_exit_picker_window() {
+  local i
+  for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
+    printf '  shell · Watch lane %s\n' "$i"
+  done
+  printf '%s\n' \
+    '  ❯ 1. Exit and stop tasks' \
+    '    2. Move to background and exit' \
+    '    3. Stay' \
+    '  Enter to confirm · Esc to cancel'
+}
+
+test_tall_exit_picker_is_named_without_its_heading() {
+  local screen out rc
+  screen=$(tall_exit_picker_window)
+  fm_composer_blocking_dialog_possible "$screen" || fail "the prefilter rejected the picker's bottom window"
+  out=$(fm_composer_blocking_dialog "$screen"); rc=$?
+  [ "$rc" -eq 0 ] || fail "the picker's bottom window should match without its heading"
+  [ "$out" = 'Claude background-task exit picker' ] || fail "dialog name was '$out'"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '' '')"); rc=$?
+  [ "$rc" -eq 0 ] || fail "blank rows below the footer should still match"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '╭──────────────╮' '│ > next steer │' '╰──────────────╯')"); rc=$?
+  [ "$rc" -eq 1 ] || fail "the option block quoted above a normal composer must not match"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    '  ❯ 1. Exit and stop tasks' '    3. Stay' '  Enter to confirm · Esc to cancel')"); rc=$?
+  [ "$rc" -eq 1 ] || fail "an option block missing a recorded row must not match"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    '    1. Exit and stop tasks' '  ❯ 2. Move to background and exit' '    3. Stay' \
+    '  Enter to confirm · Esc to cancel')"); rc=$?
+  [ "$rc" -eq 1 ] || fail "a block whose selected row is not Exit and stop tasks must not match"
+  pass "a picker taller than a bounded composer read is named from its option block and footer"
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
+test_tall_exit_picker_is_named_without_its_heading
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_prefilter_never_rejects_the_dialog
 test_dialog_note_skips_the_match_when_no_sink_is_set

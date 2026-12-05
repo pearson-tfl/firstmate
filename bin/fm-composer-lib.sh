@@ -2314,14 +2314,24 @@ EOF
 # and prints nothing.
 # Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
 # is still running opens this picker, and its selected row is Exit and stop tasks.
+# The picker lists one row per background task, so on a seat with many of them
+# a bounded bottom read (Orca's 20 rows) loses the heading. Its option block
+# then stands in for it: the three recorded option rows, selection on the first,
+# as the last non-blank rows above the footer (Claude Code 2.1.337, Orca 1.4.290).
 fm_composer_blocking_dialog() {  # <screen> -> dialog name
   local screen=${1-}
   [ -n "$screen" ] || return 1
   if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
     heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
+    /[^ \t\r]/ { r1 = r2; r2 = r3; r3 = r4; r4 = $0 }
+    END {
+      if (r4 !~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) exit 1
+      if (selected) exit 0
+      exit !(r1 ~ /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ \
+        && r2 ~ /^[ \t]*2\. Move to background and exit[ \t\r]*$/ \
+        && r3 ~ /^[ \t]*3\. Stay[ \t\r]*$/)
+    }
   '; then
     printf '%s' 'Claude background-task exit picker'
     return 0
@@ -2332,10 +2342,11 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
 # fm_composer_blocking_dialog_possible: a fork-free prefilter for a caller that
 # checks many screens per poll. Returns 1 only when the screen cannot be the
 # dialog fm_composer_blocking_dialog names: it has no escape sequence (which
-# the full check strips) and lacks the heading words; 0 means run the full check.
+# the full check strips) and lacks both the heading words and the selected
+# option's words; 0 means run the full check.
 fm_composer_blocking_dialog_possible() {  # <screen>
   case ${1-} in
-    *$'\033'*|*Background*work*is*running*) return 0 ;;
+    *$'\033'*|*Background*work*is*running*|*Exit*and*stop*tasks*) return 0 ;;
   esac
   return 1
 }

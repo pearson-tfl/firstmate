@@ -314,6 +314,25 @@ test_composer_state_stale_banner_never_wins() {
   pass "fm_backend_orca_composer_state: a stale startup banner cannot outrank the live composer row"
 }
 
+# The window Orca's 20-row composer read returned for the exit picker of a real
+# Claude Code 2.1.337 seat with 18 background shells (Orca 1.4.290): the heading
+# is above it, and the picker must still reach the dialog sink exit reads.
+test_composer_state_notes_a_picker_taller_than_the_read() {
+  local out sink tail i
+  orca_case composer-tall-picker
+  tail=
+  for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do tail="$tail\"  shell · Watch lane $i\","; done
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":[%s"  ❯ 1. Exit and stop tasks","    2. Move to background and exit","    3. Stay","  Enter to confirm · Esc to cancel"]}}}\n' "$tail" > "$RESP/1.out"
+  sink="$CASE_DIR/dialog"
+  : > "$sink"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" FM_COMPOSER_DIALOG_SINK="$sink" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_composer_state term-123' "$ROOT" )
+  [ "$out" != empty ] || fail "an open picker must never read as an empty composer"
+  [ "$(cat "$sink")" = 'Claude background-task exit picker' ] \
+    || fail "the picker should be noted in the dialog sink, got '$(cat "$sink")'"
+  pass "fm_backend_orca_composer_state: a picker taller than the 20-row read is still noted as a blocking dialog"
+}
+
 test_send_text_submit_retries_when_composer_stays_pending() {
   local out log_text enter_count
   orca_case send-submit-pending
@@ -2448,6 +2467,7 @@ test_runtime_check_refuses_unready_orca_status
 test_send_text_submit_verifies_empty_composer_after_enter
 test_send_text_submit_borderless_claude_confirms
 test_composer_state_stale_banner_never_wins
+test_composer_state_notes_a_picker_taller_than_the_read
 test_send_text_submit_retries_when_composer_stays_pending
 test_composer_state_popup_placeholder_fill_is_pending
 test_composer_state_bare_shell_prompt_is_unknown

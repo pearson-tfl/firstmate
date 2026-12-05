@@ -2073,6 +2073,9 @@ Typing `/exit` while a background shell is still running opens a picker whose se
 That screen still classifies as pending, the same verdict as unsubmitted composer text.
 A second Enter would confirm the selected row.
 The picker is recognised by its recorded structure only: the heading on its own line, then the selected row alone on its row, with `Enter to confirm · Esc to cancel` as the last non-blank row.
+Measured 2026-12-05 against Claude Code 2.1.337 (Haiku 5.5) in a scratch Orca 1.4.290 terminal on Linux: the picker lists one row per background task between its heading and its options, and with 18 background shells Orca's 20-row composer read began below the heading.
+Exit then waited out its stop timeout and reported `exit=unconfirmed` with the agent still alive in the picker.
+The picker is therefore also recognised without its heading when its last non-blank rows are exactly `❯ 1. Exit and stop tasks`, `2. Move to background and exit`, `3. Stay`, and the footer; with that rule the same 18-shell seat was refused as blocked on the picker.
 The same strings quoted above a normal composer, as a diff, this note, or a test fixture shows them, are not a picker.
 Submit retries now stop after the Enter that opened the picker and report unknown.
 A typed submit to a pane that already shows the picker types nothing and sends no Enter.
