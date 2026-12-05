@@ -8,8 +8,9 @@
 # with no corr argument it answers the single open marked request in this
 # mate's steering inbox, and it refuses at write time a reply it cannot
 # correlate - no open request, several open requests (pass the one you are
-# answering), or an explicit corr already answered on the parent channel (a
-# stale reply). Correlation is by token, never by task or time. A hand-written
+# answering), or an explicit corr already answered on the parent channel while
+# another request is open (a stale reply); with none open, that call appends a
+# follow-up such as a correction. Correlation is by token, never by task or time. A hand-written
 # status line can also resolve the parent record under the same reply gates.
 # A done answering a request that named required skills is subject to the
 # proof gate owned by bin/fm-required-skill-lib.sh; the refusal names the exact

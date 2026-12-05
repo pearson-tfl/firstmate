@@ -1989,6 +1989,33 @@ test_helper_carries_corr_and_refuses_uncorrelated_replies() {
   pass "the helper carries corr by itself and refuses uncorrelated, overlapping, and stale replies"
 }
 
+# A mate correcting a sent reply appends a new line through the helper; the
+# parent's remote relay stops at any change to bytes it has already read.
+test_helper_appends_a_correction_without_touching_sent_lines() {
+  local remote rstate log corr size before
+  remote="$TMP_ROOT/remote-correction-home-$RANDOM"
+  rstate="$remote/state"
+  log="$rstate/parent-replies.status"
+  mkdir -p "$rstate"
+  printf '%s\n' rmate > "$remote/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\n' > "$remote/.fm-secondmate-parent"
+  corr=$(fm_pending_reply_new_id)
+  deliver_marked "$rstate/parent-route" rmate "$corr" "restart check" handled
+  FM_HOME="$remote" "$REPORT" "done" "no new work after the 23:07Z restart" \
+    || fail "the first reply must be written"
+  size=$(wc -c < "$log")
+  before=$(cksum < "$log")
+
+  FM_HOME="$remote" "$REPORT" "done" "$corr" "correction: the restart was at 20:07Z, not 23:07Z" \
+    || fail "a correction to the answered request must be accepted while nothing else is open"
+  [ "$(head -c "$size" "$log" | cksum)" = "$before" ] \
+    || fail "a correction must leave every byte already on the parent channel unchanged"
+  [ "$(wc -l < "$log")" -eq 2 ] || fail "a correction must be one new appended line"
+  tail -1 "$log" | grep -F "corr=$corr" | grep -Fq "20:07Z" \
+    || fail "the correction line must carry the request's corr and the corrected fact"
+  pass "the helper appends a correction to an answered request without rewriting the sent line"
+}
+
 test_helper_scales_to_a_large_handled_inbox() {
   local remote rstate inbox n=3000 i corr open skilled err rc elapsed bound=60
   remote="$TMP_ROOT/large-inbox-home"
@@ -2338,6 +2365,7 @@ test_same_basename_reply_resolves_after_recovery_failure
 test_child_status_wrong_home_is_not_copied
 test_mechanical_helper_writes_parent_channel
 test_helper_carries_corr_and_refuses_uncorrelated_replies
+test_helper_appends_a_correction_without_touching_sent_lines
 test_helper_scales_to_a_large_handled_inbox
 test_remote_parent_replies_is_not_wrong_home
 test_local_parent_replies_is_wrong_home_evidence
