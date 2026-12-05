@@ -285,7 +285,13 @@ _fm_composer_agy_text() {  # <screen> <styled>
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
+    # Borderless, so no side-border strip: a typed `||` row stays text.
+    if [ "$styled" = 1 ]; then
+      content=$(printf '%s\n' "$raw" | fm_composer_strip_ghost)
+    else
+      content=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
+    fi
+    fm_composer_normalize_trim_var content
     if [ "$seen" = 0 ] && [ -n "$content" ]; then
       case "$content" in '>'*) content=${content#>} ;; *) return 1 ;; esac
       seen=1

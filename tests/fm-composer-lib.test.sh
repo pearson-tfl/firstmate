@@ -1533,6 +1533,8 @@ test_agy_box_reads_by_structure_only_in_the_stop_step() {
   [ "$out" = pending ] || fail "agy box text in the stop step should read pending, got '$out'"
   out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_extract_selected_content "$caps" "$(_agy_screen '> fix the docs')")
   [ "$out" = 'fix the docs' ] || fail "the stop step should read agy's text without its glyph, got '$out'"
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen $'> \n||')")
+  [ "$out" = pending ] || fail "a typed '||' row in the borderless agy box is text, not a border, got '$out'"
   out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen 'fix the docs')")
   [ "$out" = unknown ] || fail "a pair whose row lacks agy's glyph is not agy's composer, got '$out'"
   out=$(FM_COMPOSER_HARNESS=agy fm_composer_classify_screen "$caps" "$(_agy_screen '> ')")

@@ -177,6 +177,34 @@ done
 [ -n "$cancelled" ] || fail "a single Escape never cancelled the real agy turn"
 pass "a single Escape cancels the real agy turn"
 
+# fm-control's stop step reads agy's composer by structure
+# (fm_composer_agy_stop_scope): the settled idle box must read empty, a typed
+# doorbell pending with its text intact, and one Ctrl+U must clear it, under
+# the cursorless Orca capabilities the Mac seat uses.
+stop_read() {
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 "$1" \
+    "$(printf 'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20')" "$(capture | tail -20)"
+}
+stop_state=
+for _ in $(seq 1 40); do
+  stop_state=$(stop_read fm_composer_classify_screen)
+  [ "$stop_state" = empty ] && break
+  sleep 0.5
+done
+[ "$stop_state" = empty ] || fail "agy $("$AGY_BIN" --version 2>/dev/null): the stop step read the idle box as '$stop_state', not empty"
+doorbell=": Firstmate instruction waiting: list with bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\" in your 'guard.inbox' steering inbox, read/act in numeric order, mv to handled/."
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "$doorbell" || fail "could not type the doorbell"
+sleep 1
+[ "$(stop_read fm_composer_classify_screen)" = pending ] \
+  || fail "agy $("$AGY_BIN" --version 2>/dev/null): the stop step did not read a typed doorbell as pending"
+[ "$(stop_read fm_composer_extract_selected_content | tr -d '[:space:]')" = "$(printf '%s' "$doorbell" | tr -d '[:space:]')" ] \
+  || fail "agy $("$AGY_BIN" --version 2>/dev/null): the stop step did not read the typed doorbell's exact text"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" C-u || fail "could not send Ctrl+U to agy"
+sleep 1
+[ "$(stop_read fm_composer_classify_screen)" = empty ] \
+  || fail "agy $("$AGY_BIN" --version 2>/dev/null): one Ctrl+U did not clear the typed doorbell"
+pass "fm-control's stop step reads the real agy box and Ctrl+U clears a doorbell"
+
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "/quit" \
   || fail "could not type the agy exit command"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter \
