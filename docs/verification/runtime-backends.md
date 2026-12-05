@@ -2800,6 +2800,31 @@ ok - kernel liveness requires a live process on the exact handle/session; owner 
 
 These checks do not claim a production seat restart on the macOS Orca app.
 
+### Orca second-mate backend move
+
+Verified on 2026-12-05 against Orca 1.4.290 (headless `orca serve`) on Linux x86_64, with Claude Code 2.1.337 and tmux, on a disposable second mate whose home held a second, foreign Orca terminal:
+
+```sh
+FM_HOME=<parent> bin/fm-spawn.sh <seat> <seat-home> claude --secondmate --backend tmux
+FM_HOME=<parent> bin/fm-control.sh <seat> resume --backend orca
+python3 bin/fm-orca-agent-check.py <new-terminal> claude <session-id>
+python3 bin/fm-orca-agent-check.py session-census claude <session-id>
+```
+
+A codeword given to the seat on tmux was answered from the resumed conversation on Orca.
+The record moved to `backend=orca` with the same `agent_session_id=`, and the journal kept `move_from=tmux:<session>:fm-<seat>`.
+The exact-session check printed `alive` for the new terminal, the census printed one PID, and that process carried the new terminal's `ORCA_TERMINAL_HANDLE`.
+The foreign terminal kept its handle and its screen unchanged, and the tmux window stayed, holding its shell.
+`fm-control.sh <seat> exit` then printed `stopped`, Orca read the seat terminal `exited`, and the census printed nothing.
+Representative output:
+
+```text
+moved <seat> harness=claude session=<session-id> from=tmux:firstmate:fm-<seat> backend=orca endpoint=term_<uuid> worktree=<seat-home>
+alive
+```
+
+This does not claim a move on the macOS Orca app, or for a Codex seat.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.
