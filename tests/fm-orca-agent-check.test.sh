@@ -101,6 +101,17 @@ expect_code 1 "$rc" "another pane cannot carry the agent: $out"
 [ "$out" = empty ] || fail "other pane: $out"
 out=$(check term-exact claude other-session); rc=$?
 expect_code 2 "$rc" "a different session must refuse adoption: $out"
+# The recorded pane can still be listed (an idle shell left behind) while the
+# recorded session runs in another pane of the same workspace. The live session
+# wins, so no restore resumes a second copy into the recorded shell.
+row() { printf '{"handle":"%s","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","connected":true,"orphaned":false}' "$1"; }
+listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-exact)]}}"
+out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
+expect_code 0 "$rc" "the pane running the recorded session must be picked: $out"
+[ "$out" = $'term-exact\tfalse' ] || fail "a listed recorded shell must not outrank the live session: $out"
+out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude other-session); rc=$?
+expect_code 0 "$rc" "with no live session the recorded pane stays the target: $out"
+[ "$out" = $'term-stale\tfalse' ] || fail "recorded pane expected without a live session: $out"
 # Drive the owner API, not an internal rebind helper: a stale address adopts
 # the live restored pane without exit, input, or creating another terminal.
 mkdir -p "$T/home/state" "$T/home/config" "$T/fakebin"

@@ -3505,6 +3505,57 @@ test_secondmate_liveness_tick_relaunches_missing_endpoint() {
   pass "watch liveness: a missing secondmate endpoint is relaunched without a pre-kill"
 }
 
+# An outside tool resumed an Orca seat's exact session in a new terminal of its
+# recorded workspace and closed the old one, so the recorded handle reads
+# exited. The watcher's timed relaunch reaches fm-spawn.sh's restore guard,
+# which hands the live pane to fm-control.sh resume while the watcher itself
+# still holds the seat's control lock: the nested owner action must run under
+# that lock, rebind the record, and start nothing. A real native process
+# carries the kernel handle/session identity; Orca is the boundary fixture.
+test_secondmate_liveness_tick_rebinds_orca_seat_resumed_in_a_new_terminal() {
+  local dir state pid out home agent sid=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b
+  dir=$(make_secondmate_liveness_case liveness-orca-resumed)
+  state="$dir/state"
+  home="$TMP_ROOT/liveness-orca-resumed-mate"
+  printf '%s\n' 'window=fm-sm1' 'endpoint_task_id=sm1' 'kind=secondmate' 'harness=claude' \
+    'backend=orca' "home=$home" "worktree=$home" "project=$home" \
+    "orca_worktree_id=repo-sm1::$home" 'terminal=term-old' "agent_session_id=$sid" > "$state/sm1.meta"
+  printf 'claude\n' > "$dir/config/secondmate-harness"
+  printf '#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n' > "$dir/agent.c"
+  cc "$dir/agent.c" -o "$dir/claude" || fail 'compile native identity fixture'
+  cat > "$dir/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-new","worktreeId":"repo-sm1::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca-ide"
+  ORCA_TERMINAL_HANDLE=term-new "$dir/claude" --resume "$sid" >/dev/null 2>&1 &
+  agent=$!
+
+  run_liveness_leg "$dir" orca-resumed FM_ORCA_LOG="$dir/orca.log" RESTORE_WORKSPACE="$home" \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=60 CLAUDE_CONFIG_DIR=''; pid=$LIVENESS_PID
+  wait_for_exit "$pid" 300 \
+    || fail "the watcher did not exit on its liveness outcome: $(cat "$dir/watch-orca-resumed.out" "$dir/watch-orca-resumed.err" "$state/.secondmate-relaunch-sm1" 2>&1)"
+  out=$(cat "$dir/watch-orca-resumed.out" "$dir/watch-orca-resumed.err")
+  kill "$agent" 2>/dev/null || true
+  wait "$agent" 2>/dev/null || true
+  assert_not_contains "$out" "another lifecycle action is already running" \
+    "the watcher's own control lock must not refuse the restore it started"
+  assert_contains "$out" "check: secondmate sm1 auto-relaunched after recorded endpoint confidently missing (backend=orca)" \
+    "the restored seat should be reconciled as a successful recovery"
+  assert_grep 'terminal=term-new' "$state/sm1.meta" "the record must rebind to the pane running the recorded session"
+  if grep -Eq '^terminal (create|close|send|switch)' "$dir/orca.log"; then
+    fail "reconciling a live seat must not open, close, or type into a terminal: $(cat "$dir/orca.log")"
+  fi
+  [ ! -e "$state/.control-sm1.lock" ] || fail "the liveness episode must release the control lock it took"
+  pass "watch liveness: an Orca seat resumed in a new terminal is rebound under the watcher's own lock, nothing started"
+}
+
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking() {
   local dir state pid out home id
   dir=$(make_secondmate_liveness_case liveness-several)
@@ -3984,6 +4035,7 @@ test_drain_rotates_orphaned_scratch
 test_secondmate_down_note_with_default_home
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
+test_secondmate_liveness_tick_rebinds_orca_seat_resumed_in_a_new_terminal
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking
 test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched
 test_secondmate_liveness_tick_cadence_gates_the_probe

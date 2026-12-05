@@ -2258,6 +2258,17 @@ fm_pid_descends_from() {  # <pid> <ancestor>
   return 1
 }
 
+# True when <lockdir>'s live recorded holder is a strict ancestor of this
+# process: the lifecycle episode that holds a task's control lock (fm-control,
+# a liveness check) reached this entrypoint through its own children, wrappers
+# such as fm_run_timed included. Any other holder is a concurrent action.
+fm_lock_held_by_ancestor() {  # <lockdir>
+  local owner
+  owner=$(cat "$1/pid" 2>/dev/null) || return 1
+  case "$owner" in ''|*[!0-9]*|0|1) return 1 ;; esac
+  fm_pid_alive "$owner" && fm_pid_descends_from "$PPID" "$owner"
+}
+
 # True while the CURRENT ledger claim is open and healthy - the defer predicate
 # both Stop participants use. The generation-claim contract above owns the full
 # predicate and its reachability and stuck proofs. fm_path_age reports an

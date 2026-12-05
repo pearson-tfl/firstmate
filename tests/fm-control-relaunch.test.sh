@@ -3738,11 +3738,17 @@ test_resume_uses_the_config_dir_that_holds_the_session() {
   mv "$dir/home/state/$id.meta.restored" "$dir/home/state/$id.meta"
 
   printf '{}\n' > "$recorded/projects/proj/$sid.jsonl"
+  cp "$dir/home/state/$id.meta" "$dir/meta-two"
   : > "$dir/fake/literal"
   out=$(run_control "$dir" "$id" resume); rc=$?
   expect_code 1 "$rc" "a session in two config dirs must refuse"$'\n'"$out"
   assert_contains "$out" "$recorded" "the refusal must name the recorded config dir"
   assert_contains "$out" "$ordinary" "the refusal must name the ordinary config dir"
+  assert_contains "$out" "account=cswap:1 and account_root=$recorded" \
+    "the refusal must name the record rows that may be stale"
+  assert_contains "$out" "account_root=$(cd "$ordinary" && pwd -P) " \
+    "the refusal must name the account_root value that would match the other copy"
+  cmp -s "$dir/home/state/$id.meta" "$dir/meta-two" || fail "an ambiguous-transcript refusal must not rewrite the record"
   assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "an ambiguous transcript must not stop the agent"
   rm -f "$ordinary/projects/proj/$sid.jsonl" "$recorded/projects/proj/$sid.jsonl"
   : > "$dir/fake/literal"

@@ -151,7 +151,10 @@
 #              command, the record carries no session id, or a Claude
 #              transcript is missing or present in more than one config dir
 #              (recorded account_root versus ordinary ~/.claude;
-#              bin/fm-claude-session.py transcript-root names both paths).
+#              bin/fm-claude-session.py transcript-root names both paths, and
+#              the two-dir refusal also names the record's account and
+#              account_root rows and the account_root that would match the
+#              other copy, without rewriting the record).
 #              A unique transcript launches under that store even when the
 #              recorded account pin names another. A failed resume on Orca
 #              rebinds terminal= to the unique live pane Orca still lists.
@@ -411,9 +414,13 @@ ID=$RAW_ID
 fm_lease_guard "$ID" "lifecycle control (fm-control)"
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 trap control_cleanup EXIT
-fm_lock_try_acquire "$CONTROL_LOCK" \
-  || die "another lifecycle action is already running for task $ID"
-CONTROL_LOCK_HELD=1
+# An ancestor's hold is this action's own episode (a liveness relaunch that
+# reached here through fm-spawn's Orca restore handoff); it stays the owner.
+if fm_lock_try_acquire "$CONTROL_LOCK"; then
+  CONTROL_LOCK_HELD=1
+elif ! fm_lock_held_by_ancestor "$CONTROL_LOCK"; then
+  die "another lifecycle action is already running for task $ID"
+fi
 # do_exit runs in a command substitution. That subshell does not run this
 # EXIT trap, so the parent has to hold the path the trap removes. Set it
 # only once the lock is held: a process that loses the lock runs the same
@@ -1340,7 +1347,7 @@ resume_preflight() {
   [ "$TARGET_HARNESS" = "$HARNESS" ] \
     || die "task $ID's configured runtime is now $TARGET_HARNESS, not the recorded $HARNESS, so its session cannot be resumed there; relaunch it to switch runtime"
   if [ "$HARNESS" = claude ]; then
-    local recorded ordinary rec_canon ord_canon root
+    local recorded ordinary rec_canon ord_canon root rc=0
     recorded=$(fm_meta_get "$META" account_root)
     [ -n "$recorded" ] || recorded=${TARGET_ACCOUNT_ROOT:-}
     ordinary=$HOME/.claude
@@ -1348,10 +1355,11 @@ resume_preflight() {
       rec_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$recorded")
       ord_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ordinary")
       if [ "$rec_canon" != "$ord_canon" ]; then
-        if ! root=$(python3 "$SCRIPT_DIR/fm-claude-session.py" transcript-root \
-              "$RESUME_SESSION_ID" "$recorded" "$ordinary" 2>&1); then
-          die "${root#error: }"
-        fi
+        root=$(python3 "$SCRIPT_DIR/fm-claude-session.py" transcript-root \
+          "$RESUME_SESSION_ID" "$recorded" "$ordinary" 2>&1) || rc=$?
+        [ "$rc" != 2 ] \
+          || die "${root#error: }; task record $META names account=$(fm_meta_get "$META" account) and account_root=$recorded, which may be stale after an outside login move - account_root=$ord_canon would match the other copy; the record was not changed"
+        [ "$rc" = 0 ] || die "${root#error: }"
         if [ "$root" = "$ord_canon" ]; then
           export FM_CONTROL_RESUME_CONFIG_DIR=default
         else

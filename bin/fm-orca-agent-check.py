@@ -6,7 +6,8 @@ resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty returned
 by a nonce probe through that exact terminal, never inferred from its screen.
 Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
 read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
-an empty list. A changed handle requires exact live native session identity.
+an empty list. A pane carrying the exact live native session is picked over
+the recorded handle; a changed handle requires that identity.
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
@@ -158,11 +159,14 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
                 and isinstance(terminal.get('handle'), str)
                 and re.fullmatch(r'term[_-][A-Za-z0-9_-]+', terminal['handle']))
 
-    matches = [t for t in terminals if t.get('handle') == recorded]
-    if not matches and session and harness in ('claude', 'codex'):
+    matches = []
+    if session and harness in ('claude', 'codex'):
         # An idle shell proves placement, not seat identity. Only a live native
-        # process can carry the recorded session across a changed Orca handle.
+        # process can carry the recorded session across a changed Orca handle,
+        # and it outranks a still-listed recorded pane, so no restore resumes a
+        # second copy there.
         matches = [t for t in terminals if placed(t) and check(t['handle'], harness, session) == 'alive']
+    matches = matches or [t for t in terminals if t.get('handle') == recorded]
     if len(matches) != 1 or not placed(matches[0]):
         names = ', '.join(str(t.get('handle', '<unknown>')) for t in terminals)
         raise ValueError(f'no unique proven Orca terminal for {recorded}; refusing unverified panes: {names}')

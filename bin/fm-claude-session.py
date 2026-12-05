@@ -5,7 +5,8 @@ Usage: fm-claude-session.py ROOT SESSION WORKTREE [idle]
        fm-claude-session.py transcript-root SESSION ROOT [ROOT...]
 Print the sole live native PID matching the exact conversation and local copy.
 transcript-root prints the first config dir for the unique physical projects
-store containing */<session>.jsonl, or names every candidate on ambiguity.
+store containing */<session>.jsonl, or names every candidate on ambiguity:
+exit 2 when more than one store holds it, 1 when none does.
 Never infer a successful resume from launch arguments or rendered banners.
 """
 import json
@@ -88,10 +89,9 @@ if __name__ == "__main__":
             elif not found:
                 raise ValueError(f"session {session} has no transcript in {labeled}")
             else:
-                raise ValueError(
-                    "session " + session + " has transcripts in more than one config dir: "
-                    + " and ".join(found)
-                )
+                print("error: session " + session + " has transcripts in more than one config dir: "
+                      + " and ".join(found), file=sys.stderr)
+                sys.exit(2)
         else:
             print(matching(*sys.argv[1:4], idle=sys.argv[4:] == ["idle"]))
     except (ValueError, IndexError) as error:

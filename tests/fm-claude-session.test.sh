@@ -90,7 +90,7 @@ assert reverse.stdout.strip() == str(ordinary.resolve()), reverse.stdout
 
 plant(recorded)
 both = run(recorded, ordinary)
-assert both.returncode != 0, both.stdout
+assert both.returncode == 2, both.stdout
 assert str(recorded.resolve()) in both.stderr and str(ordinary.resolve()) in both.stderr, both.stderr
 
 empty = tmp / 'empty-a'
@@ -98,7 +98,7 @@ other = tmp / 'empty-b'
 empty.mkdir()
 other.mkdir()
 missing = run(empty, other)
-assert missing.returncode != 0, missing.stdout
+assert missing.returncode == 1, missing.stdout
 assert str(empty.resolve()) in missing.stderr and str(other.resolve()) in missing.stderr, missing.stderr
 wild = subprocess.run(cmd[:-1] + ['0a88*', str(ordinary)], capture_output=True, text=True)
 assert wild.returncode != 0, wild.stdout
