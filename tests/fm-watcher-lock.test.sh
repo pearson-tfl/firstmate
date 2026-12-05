@@ -278,12 +278,17 @@ test_stopped_stalled_watcher_is_evicted_past_hard_bound() {
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$old_out" 2>&1 &
   old=$!
   i=0
+  # The path is published before the identity; stopping in that gap correctly
+  # prevents a successor from signalling an unverified holder.
   while [ "$i" -lt 100 ] && is_live_non_zombie "$old"; do
-    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$old" ] && [ -e "$state/.watch.lock/watcher-path" ] && break
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$old" ] \
+      && [ -s "$state/.watch.lock/pid-identity" ] && break
     sleep 0.1
     i=$((i + 1))
   done
-  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$old" ] || fail "first watcher did not claim the lock: $(cat "$old_out")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$old" ] \
+    && [ -s "$state/.watch.lock/pid-identity" ] \
+    || fail "first watcher did not publish its lock identity: $(cat "$old_out")"
   stop_outside_state_locks "$old" "$state" || fail "could not stop the holder outside its state locks: $(cat "$old_out")"
   touch -t 200001010000 "$state/.last-watcher-beat"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_WATCHER_STALL_BOUND=3 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$new_out" 2>&1 &

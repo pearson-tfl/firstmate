@@ -88,9 +88,14 @@ run_lifecycle() {
     printf 'resolved: [key=pick-one]  chose a\n'
     printf 'partial line without its newline'
   } >> "$HOME_DIR/state/$TASK.status"
+  # A durable wake ends the first real poll after ledger capture, without a
+  # two-second timeout interrupting Bash while it parses startup substitutions.
+  # shellcheck disable=SC2016 # The child Bash expands its own positional parameter.
+  in_home bash -c '. "$1"; fm_wake_append check ledger-test "check: ledger regression capture"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not queue the ledger checkpoint wake"
   out=$(in_home env FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
-    "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 2 2>&1)
-  case "$out" in *"checkpoint:"*|*"signal:"*) ;; *) fail "watcher checkpoint did not run: $out" ;; esac
+    "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 30 2>&1)
+  assert_contains "$out" "check: rearm-resurface" "watcher did not deliver the queued checkpoint wake"
   LEDGER_AFTER_POLL=$(cat "$HOME_DIR/state/fleet-ledger.jsonl" 2>/dev/null || true)
   printf ' finished\ndone: ready in branch\n' >> "$HOME_DIR/state/$TASK.status"
   printf 'landed\n' > "$WT_DIR/landed.txt"
