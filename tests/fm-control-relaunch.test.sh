@@ -759,7 +759,7 @@ test_relaunch_stops_clearing_when_text_appears() {
   local dir out rc
   dir=$(new_case doorbell-typed rl47)
   add_ship_task "$dir" rl47 claude
-  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl47.inbox/001.msg" ) > "$dir/fake/composer" \
+  fm_task_inbox_doorbell_line "$dir/home/state/rl47.inbox/001.msg" > "$dir/fake/composer" \
     || fail "the doorbell line could not be rendered"
 
   out=$(FM_FAKE_CU_ROW=60 FM_FAKE_CU_TYPED=' and fix the docs' run_control "$dir" rl47 relaunch --note "typed mid-clear"); rc=$?
