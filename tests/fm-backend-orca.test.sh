@@ -861,6 +861,14 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
 }
 
+make_native_resume_agent() {
+  cat > "$CASE_DIR/agent.c" <<'C'
+#include <unistd.h>
+int main(void) { sleep(120); return 0; }
+C
+  cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile native identity fixture'
+}
+
 test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal() {
   local id=orcaspawnz1-claude proj wt state data config out staged session rc agent_pid
   proj="$TMP_ROOT/spawn-project-claude"; wt="$TMP_ROOT/spawn-wt-claude"
@@ -882,7 +890,12 @@ rows += ["➜  restored git:(task)"]
 print(json.dumps({"ok": True, "result": {"terminal": {"status": "running", "source": "screen", "tail": rows}}}))
 ' ;;
   'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$RESTORE_WORKSPACE" ;;
-  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_WORKSPACE" ;;
+  'terminal list') python3 -c '
+import json, os
+t = {"handle":"term-spawn", "worktreeId":"wt-spawn::/orca/wt-spawn", "worktreePath":os.environ["RESTORE_WORKSPACE"], "executionHostId":"local", "connected":True, "orphaned":False}
+terminals = [t, dict(t, handle="term-audit")] if os.environ.get("RESTORE_WITH_FOREIGN") else [t]
+print(json.dumps({"ok":True, "result":{"terminals":terminals}}))
+' ;;
   'agent list')
     if [ -n "${RESTORE_AGENT:-}" ] && [ -f "$RESTORE_AGENT.pid" ]; then
       printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab-1:leaf-1","state":"idle"}]}}\n'
@@ -920,28 +933,26 @@ SH
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
   session=$(awk -F= '$1=="agent_session_id" {print $2}' "$state/$id.meta")
   [ -n "$session" ] || fail 'spawn must have fixed the native session'
-  cat > "$CASE_DIR/agent.c" <<'C'
-#include <unistd.h>
-int main(void) { sleep(120); return 0; }
-C
-  cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile owner-resume process fixture'
+  make_native_resume_agent
   out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
     RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
-    RESTORE_AGENT="$CASE_DIR/claude" RESTORE_SESSION="$session" FM_ORCA_LOG="$LOG" \
+    RESTORE_AGENT="$CASE_DIR/claude" RESTORE_SESSION="$session" FM_ORCA_LOG="$LOG" RESTORE_WITH_FOREIGN=1 \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=3 \
+    python3 "$ROOT/tests/orca-shell-fixture.py" term-audit \
     python3 "$ROOT/tests/orca-shell-fixture.py" term-spawn \
     "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
   if [ -f "$CASE_DIR/claude.pid" ]; then
     agent_pid=$(< "$CASE_DIR/claude.pid")
     kill "$agent_pid" 2>/dev/null || true
   fi
-  expect_code 0 "$rc" "owner resume must adopt historical shell and prove exact session: $out"
+  expect_code 0 "$rc" "owner resume must adopt its idle shell beside an unrelated shell with the same cwd: $out"
   assert_contains "$out" "resumed $id" 'owner must confirm the resumed session'
   if grep -Eq 'terminal (create|close)' "$LOG"; then fail 'owner resume must preserve the restored terminal'; fi
   staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
-  pass 'spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal'
+  if grep -Eq 'terminal (send|switch|close).*term-audit' "$LOG"; then fail 'the foreign audit shell must remain untouched'; fi
+  pass 'spawn and owner resume adopt their historical shell, even beside a same-cwd foreign shell, without touching it'
 }
 
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
@@ -2296,11 +2307,7 @@ test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane() {
   local mode home seat state config id sid out rc pid harness session handle recorded
   sid=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b
   orca_case native-seat-identity
-  cat > "$CASE_DIR/agent.c" <<'C'
-#include <unistd.h>
-int main(void) { sleep(120); return 0; }
-C
-  cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile native identity fixture'
+  make_native_resume_agent
   cp "$CASE_DIR/claude" "$CASE_DIR/codex"
   cp "$CASE_DIR/claude" "$CASE_DIR/omp"
   cat > "$FB/orca" <<'SH'

@@ -75,9 +75,11 @@ def check_shell(handle, pid, tty, workspace):
                 or table.get(parent['pid'], (None, None, None))[2] != '/usr/bin/login'):
             return 'unverified'
         allowed[parent['pid']] = parent
-    for other, (parent, uid, command) in table.items():
+    for other, (parent, _uid, _command) in table.items():
         if other in allowed:
             continue
+        # The nonce fixes this PID/tty. Reject its jobs/session peers, not an
+        # unrelated terminal session that happens to share the workspace cwd.
         if parent in allowed:
             return 'unverified'
         try:
@@ -85,15 +87,6 @@ def check_shell(handle, pid, tty, workspace):
                 return 'unverified'
         except ProcessLookupError:
             continue
-        if uid == str(os.geteuid()) and Path(command.lstrip('-')).name in shells:
-            # A second shell in the workspace makes a cwd-based account
-            # ambiguous, even though the nonce already names a concrete PID.
-            try:
-                if os.path.samefile(cwd(other), workspace):
-                    return 'unverified'
-            except subprocess.CalledProcessError:
-                if kernel(other):
-                    return 'unverified'
     for before in allowed.values():
         after = kernel(before['pid'])
         if (not same(before, after) or after['stopped'] or after['ppid'] != before['ppid']

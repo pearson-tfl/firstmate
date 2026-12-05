@@ -17,11 +17,11 @@ if [ "${1:-}" = --shell-proof ]; then
   # shellcheck disable=SC2016
   FM_TEST_SHELL_CWD="$FM_TEST_SHELL_CWD" python3 "$ROOT/tests/orca-shell-fixture.py" term-other \
     bash -c 'python3 "$1/bin/fm-orca-agent-check.py" term-other shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"' _ "$ROOT" > /dev/null
-  expect_code 2 $? 'a second shell in the workspace must refuse'
+  expect_code 0 $? 'an unrelated terminal session in the same workspace must not block shell proof'
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-command 'sleep 120 &' || fail 'start background child'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'background child must refuse despite shell retaining foreground'
-  pass 'real PTY login shell accepts idle history, refuses wrong tty/cwd, duplicate shells and background children'
+  pass 'real PTY login shell accepts idle history and ignores separate terminal sessions; wrong tty/cwd and background children refuse'
   exit 0
 fi
 if [ "${1:-}" = --foreground-proof ]; then

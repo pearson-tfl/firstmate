@@ -2745,17 +2745,22 @@ These are capability and requested-run results, not native-identity passes.
 Verified on 2026-12-05 on Linux x86_64 with Bash 5.3.9 and Python 3.14.4:
 
 ```sh
-PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh tests/fm-claude-session.test.sh
+PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca-live-safety.test.sh tests/fm-orca-agent-check-live-e2e.test.sh tests/fm-claude-session.test.sh
 ```
 
 The Orca transport is synthetic; compiled native test processes carry real kernel handle, harness and session facts.
 The secondmate spawn executable selects the recorded seat among foreign panes, recognizes its exact native session after a handle change, and refuses a different session, a different harness or an unrelated sole plain shell without sending input or rebinding metadata.
+Owner resume also restores its recorded idle shell beside an unrelated PTY login shell sharing its cwd.
+The nonce still fixes the selected shell's PID/tty, and its own children or session peers still refuse; a separate terminal session is not a cwd-based identity conflict.
+This supersedes the older duplicate-shell refusal recorded above.
 Representative output:
 
 ```text
 ok - secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions
 ok - secondmate respawn refuses the unrelated sole shell by name, leaving identity and input untouched
 ok - owner resume refuses an unrecognized sole shell without rebinding metadata or sending input
+ok - spawn and owner resume adopt their historical shell, even beside a same-cwd foreign shell, without touching it
+ok - real PTY login shell accepts idle history and ignores separate terminal sessions; wrong tty/cwd and background children refuse
 ```
 
 The transcript-root executable additionally accepts two config roots whose projects directories resolve to one store, preserving the first config root, while genuinely separate stores still refuse as ambiguous.
