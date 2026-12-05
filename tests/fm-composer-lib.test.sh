@@ -620,6 +620,7 @@ test_matrix_omp_profile_status_rows() {
   idle_over "profile-suffixed identity alone" empty ' π-pi-sub2 · ◒ Claude Opus 5.5 · 📁 …/repro/wt'
   idle_over "unsuffixable identity" unknown ' π+pi-sub2 · ◒ Claude Opus 5.5 · 📁 …/repro/wt'
   idle_over "M context alone" empty ' ◒ Claude Opus 5.5 · 📁 …/repro/wt · ◫ 12.2%/1M ⟲'
+  idle_over "M context alone, nerd icon" empty ' ◒ Claude Opus 5.5 · 📁 …/repro/wt ·  12.2%/1M'
   idle_over "unknown-unit context alone" unknown ' ◒ Claude Opus 5.5 · 📁 …/repro/wt · ◫ 12.2%/1G ⟲'
   # Negative: text a person or firstmate types never bounds the composer.
   doorbell=": Firstmate instruction waiting: list with bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\" in your 'sm.inbox' steering inbox, read/act in numeric order, mv to handled/."
@@ -627,11 +628,12 @@ test_matrix_omp_profile_status_rows() {
   idle_over "typed text naming the profile after the glyph" unknown 'π-pi-sub1 is the profile name'
   # A typed row carrying a context-like figure stays composer content, so a
   # doorbell followed by a draft never reads as the doorbell alone.
-  draft='notes · budget 12.2%/1M remaining; preserve this draft'
+  for draft in 'notes · budget 12.2%/1M remaining; preserve this draft' 'notes · ~ 12.2%/1M remaining; preserve this draft'; do
   for caps in "$caps_orca" "$CAPS_PLAIN"; do
     held=$(fm_composer_extract_selected_content "$caps" \
       $'Inbox empty.\n'"$rule"$'\n❯ '"$doorbell"$'\n'"$draft"$'\n π-pi-sub2 · ◒ Claude Opus 5.5 · ◫ 12.2%/1M ⟲ · (sub)')
     case "$held" in *'preserve this draft'*) ;; *) fail "a typed context-like row must stay composer content, got '$held'" ;; esac
+  done
   done
   pass "matrix: omp's profile-suffixed and M-context status rows bound the bare composer"
 }

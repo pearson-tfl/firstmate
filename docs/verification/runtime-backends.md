@@ -1471,6 +1471,13 @@ The cursorless backends still defer: on a cursorless read (Herdr and Zellij) a f
 
 Verified on 2026-12-05 on Linux in private tmux servers, on a scratch `HOME` signed in to a ChatGPT subscription and running `openai-codex/gpt-5.6-luna`, against Oh My Pi 18.1.11, 18.22.2, and 19.4.4 release binaries checked against each release's `SHA256SUMS.txt`, and against 19.4.4 installed with `bun install -g @oh-my-pi/pi-coding-agent@19.4.4`.
 Composer reads went through the real `fm_tmux_composer_state`, and through `fm_composer_classify_screen` with Orca's capability descriptor over the same pane's plain capture with blank rows elided, because Orca is not installed on that host.
+Each read, with `tmux` on `PATH` a shim that runs `tmux -L <socket>` and `<target>` the omp pane:
+
+```sh
+bash -c '. bin/fm-tmux-lib.sh; fm_tmux_composer_state "$1"' _ <target>
+bash -c '. bin/fm-composer-lib.sh; fm_composer_classify_screen "$(printf "styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20")" "$(tmux capture-pane -p -t "$1" | grep -v "^[[:space:]]*$" | tail -n 20)"' _ <target>
+```
+
 With Firstmate's overlay (`.omp/fm-worker-overlay.yml`, `composer.shape: borderless`) the status row sits directly below the `❯` row.
 Under `omp --profile pi-sub1`, 18.22.2 and 19.4.4 suffix the identity cell with the profile name, ` π-pi-sub1 · ◒ GPT-5.6 Luna · 📁 …/repro/wt · ⑂ master · ◫ 4.8%/272K ⟲ · (sub)`, while 18.1.11 still draws a bare ` π `.
 That row read `empty` before this change only because its context cell ends in K; no model above 500K context was available on that host, so the `12.2%/1M` cell is pinned by `test_matrix_omp_profile_status_rows` in `tests/fm-composer-lib.test.sh` rather than a live capture.

@@ -691,12 +691,13 @@ FM_COMPOSER_SHORTCUTS_FOOTER_RE_DEFAULT='^\?[[:space:]]+for[[:space:]]+shortcuts
 # is the glyph, a hyphen, and the profile name (` π-pi-sub1 · ◒ GPT-5.6 Luna ·
 # … · ◫ 4.8%/272K ⟲ · (sub)` under the `rule` composer shape, verified live on
 # omp 18.22.2 and 19.4.4), and a 1M-context model's cell reads `12.2%/1M`.
-# The context cell counts only behind its own icon cell (`◫` under unicode), so
-# a wrapped typed row such as `notes · budget 12.2%/1M left` stays composer
-# input; mistaking it for furniture would hide it from the composer's content.
+# The context cell counts only behind omp's own `icon.context` glyph (`◫` under
+# unicode, U+E70F under nerd, per omp 19.4.4's pi-tui symbols.json), so a
+# wrapped typed row such as `notes · ~ 12.2%/1M left` stays composer input;
+# mistaking it for furniture would hide it from the composer's content.
 # It is consulted only as the boundary BELOW a bare composer, never on the
 # composer row itself.
-FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)(-[A-Za-z0-9._-]+)?[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]](.*[[:space:]])?[^[:alnum:][:space:]·]+[[:space:]]+[0-9]+(\.[0-9]+)?%/[0-9]+(\.[0-9]+)?[KM]([[:space:]]|$)'
+FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)(-[A-Za-z0-9._-]+)?[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]](.*[[:space:]])?(◫|)[[:space:]]+[0-9]+(\.[0-9]+)?%/[0-9]+(\.[0-9]+)?[KM]([[:space:]]|$)'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit
