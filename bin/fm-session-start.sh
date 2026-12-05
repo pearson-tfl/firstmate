@@ -902,6 +902,7 @@ print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
   if [ "$PRIMARY_HARNESS" = claude ] && [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
     printf "Before any other action, read \`%s/.agents/firstmate-supervisor.md\` completely.\n" "$FM_ROOT"
+    printf 'Use the Read tool alone and wait for its complete result before any other tool call.\n'
     printf 'Read it before opening any launch message, operational inbox, or steering inbox.\n'
     printf 'This notice is not the contract; neither a hook preview nor prior context replaces that read.\n'
     printf "Then read the current seat selector \`%s/AGENTS.md\` and follow the current instructions.\n" "$FM_ROOT"

@@ -2979,6 +2979,8 @@ EOF
       "Claude $source could mistake a hook notice for the complete contract"
     assert_contains "$preview" "before opening any launch message" \
       "Claude $source left its competing launch courier instruction unordered"
+    assert_contains "$preview" "Read tool alone and wait for its complete result" \
+      "Claude $source allowed another tool call before the contract read returned"
     assert_not_contains "$out" "SUPERVISOR_PREVIEW_TEST" \
       "Claude $source still sends contract bytes through the capped hook channel"
     [ "$(cat "$home/state/.session-start-agents-baseline")" = "$baseline" ] \
