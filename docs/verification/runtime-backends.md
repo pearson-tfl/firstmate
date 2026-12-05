@@ -75,20 +75,6 @@ The portable account-rules regression includes a fake Orca pane that serves a di
 The status file records whether that stop was proven; the relaunch regression covers a replacement that ignores its exit command and is reported as possibly still running.
 Folders (worktree and config root) match by device and inode through [`fm_path_identity.py`](../../bin/fm_path_identity.py), so one folder under a symlinked or bind-mounted second name verifies while a different folder still mismatches.
 The portable tests stub the bind-mount shape (`tests/bind-alias-fixture.py`) because an unprivileged test cannot mount one.
-Verified on 2026-12-05 on hetzner-ax102 (Linux), where `/Users/johnp` is a bind mount of `/home/agent` (same device and inode, each its own realpath), against a copy of a real Claude launch receipt whose served root was the `/home/agent` spelling:
-
-```sh
-python3 bin/fm-launch-verify.py verify --receipt <copy> --generation <receipt generation> --harness claude \
-  --worktree /home/agent/orca/workspaces/kb-wiki/fm-kbr-01 --session <receipt session> --task kbr-01 --account cswap:2 \
-  --expect-root /Users/johnp/.local/share/claude-swap/sessions/<login> --model claude-opus-5-5 --effort high --timeout 0
-```
-
-```text
-LAUNCH VERIFIED kbr-01: account-root=/home/agent/.local/share/claude-swap/sessions/<login> model=claude-opus-5-5 effort=high
-```
-
-The previous text comparison printed `LAUNCH MISMATCH` for the same input, and `--expect-root /home/agent/.claude` still prints `LAUNCH MISMATCH` (exit 1).
-
 ```sh
 FM_LAUNCH_VERIFY_LIVE=1 bin/fm-test-run.sh tests/fm-launch-verify-live-e2e.test.sh
 bin/fm-test-run.sh tests/fm-account-rules.test.sh tests/fm-control-relaunch.test.sh
@@ -106,6 +92,31 @@ ok - omp omp/19.2.1: generated native readback verifies model=openai-codex/gpt-5
 ok - omp omp/19.2.1: contradictory model reports LAUNCH MISMATCH
 ok - native launch-readback guard checked 3 harnesses
 ```
+
+Verified on 2026-12-05 on hetzner-ax102 (Linux, Python 3.14.4), where `/Users/johnp` is a bind mount of `/home/agent`: the same device and inode, but each name is its own realpath.
+A receipt was written under the `/home/agent` spelling and checked against the `/Users/johnp` spelling, then against a different folder:
+
+```sh
+P=/home/agent/fm-bind-proof
+mkdir -p "$P/root" "$P/wt" "$P/other"
+python3 -c 'import json,sys,time,datetime;p=sys.argv[1];at=time.time();open(p+"/native.jsonl","w").write(json.dumps(dict(type="assistant",sessionId="s",effort="high",message={"model":"claude-opus-5-5"},timestamp=datetime.datetime.fromtimestamp(at+1,datetime.timezone.utc).isoformat()))+"\n");json.dump(dict(generation="g",harness="claude",at=at,session="s",cwd=p+"/wt",root=p+"/root",transcript=p+"/native.jsonl"),open(p+"/receipt.json","w"))' "$P"
+findmnt -no SOURCE -T /Users/johnp
+stat -c "%d %i" /Users/johnp /home/agent
+python3 bin/fm-launch-verify.py verify --receipt /home/agent/fm-bind-proof/receipt.json --generation g --harness claude --worktree /Users/johnp/fm-bind-proof/wt --session s --task bind-proof --expect-root /Users/johnp/fm-bind-proof/root --model opus --effort high --timeout 0
+python3 bin/fm-launch-verify.py verify --receipt /home/agent/fm-bind-proof/receipt.json --generation g --harness claude --worktree /Users/johnp/fm-bind-proof/wt --session s --task bind-proof --expect-root /Users/johnp/fm-bind-proof/other --model opus --effort high --timeout 0
+```
+
+```text
+/dev/md2[/home/agent]
+2306 19005442
+2306 19005442
+LAUNCH VERIFIED bind-proof: account-root=/home/agent/fm-bind-proof/root model=claude-opus-5-5 effort=high
+exit=0
+LAUNCH MISMATCH bind-proof: asked account=unrequested model=opus; served account-root=/home/agent/fm-bind-proof/root model=claude-opus-5-5. Fix: config/account-rules or the crew-dispatch.json rule selecting this profile. effort asked=high served=high.
+exit=1
+```
+
+The previous resolved-text comparison treated the two spellings as different folders, so the same receipt could not verify.
 
 ## Receipt-managed primary transfer
 
