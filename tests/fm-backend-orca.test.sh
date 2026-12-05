@@ -1431,6 +1431,48 @@ test_peek_send_and_crew_state_route_through_orca_meta() {
   pass "fm-peek/fm-send/fm-crew-state route through backend=orca metadata and its durable inbox"
 }
 
+# Main's own Orca terminal has no task meta, so its bare `term_` handle is the
+# only name a firstmate has for it; fm-send must deliver there on the typed
+# plane with the same submit verification as a recorded Orca seat.
+test_send_explicit_orca_handle_without_meta() {
+  local state neutral out status
+  state="$TMP_ROOT/explicit-handle-state"; mkdir -p "$state"
+  orca_case explicit-handle
+  neutral=$(neutral_fm_root "$CASE_DIR/neutral")
+  printf '{"ok":true,"result":{"terminal":{"handle":"term_main","status":"running","tail":["❯"]}}}\n' > "$RESP/1.out"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["────────","❯","────────"]}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"send":{"handle":"term_main","accepted":true}}}\n' > "$RESP/3.out"
+  printf '{"ok":true,"result":{"send":{"handle":"term_main","accepted":true}}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["────────","❯","────────"]}}}\n' > "$RESP/5.out"
+  status=0
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$neutral" FM_STATE_OVERRIDE="$state" FM_SEND_SETTLE=0 FM_SEND_SLEEP=0 \
+    "$ROOT/bin/fm-send.sh" term_main "wake up main" 2>&1 ) || status=$?
+  expect_code 0 "$status" "a live meta-less Orca handle should be a confirmed typed send: $out"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term_main'$'\x1f''--text'$'\x1f''wake up main'$'\x1f''--json' \
+    "the explicit Orca handle did not receive the text"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term_main'$'\x1f''--text'$'\x1f\x1f''--enter'$'\x1f''--json' \
+    "the explicit Orca handle send was not submitted through the verified Enter path"
+  [ ! -d "$state/term_main.inbox" ] || fail "an explicit Orca handle must stay on the typed plane, not invent a task inbox"
+  pass "fm-send.sh: a live Orca terminal handle with no task meta is a verified explicit typed target"
+}
+
+test_send_refuses_dead_explicit_orca_handle() {
+  local state neutral out status
+  state="$TMP_ROOT/dead-handle-state"; mkdir -p "$state"
+  orca_case dead-handle
+  neutral=$(neutral_fm_root "$CASE_DIR/neutral")
+  printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"terminal handle stale"}}\n' > "$RESP/1.out"
+  status=0
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$neutral" FM_STATE_OVERRIDE="$state" FM_SEND_SETTLE=0 \
+    "$ROOT/bin/fm-send.sh" term_gone "wake up main" 2>&1 ) || status=$?
+  [ "$status" -ne 0 ] || fail "a stale Orca handle must be refused"
+  assert_contains "$out" "not a live orca endpoint" "the refusal should name the Orca backend it tried"
+  assert_not_contains "$(cat "$LOG")" $'\x1f''send'$'\x1f' "a stale Orca handle still attempted a send"
+  pass "fm-send.sh: a stale meta-less Orca handle is refused before anything is typed"
+}
+
 test_peek_and_crew_state_fail_closed_on_orca_error_json() {
   local wt state id out status neutral
   id="orcareaderrz7"
@@ -2448,6 +2490,8 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails
 test_spawn_releases_orca_resources_when_metadata_write_fails
 test_peek_send_and_crew_state_route_through_orca_meta
+test_send_explicit_orca_handle_without_meta
+test_send_refuses_dead_explicit_orca_handle
 test_peek_and_crew_state_fail_closed_on_orca_error_json
 test_target_exists_rejects_orca_error_json
 test_target_exists_rejects_exited_orca_terminal
