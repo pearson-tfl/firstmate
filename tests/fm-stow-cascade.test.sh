@@ -421,11 +421,18 @@ folder = root / ".agents/skills/stow"
 entry = (folder / "SKILL.md").read_bytes()
 reference = (folder / "reference.md").read_bytes()
 frontmatter, body = entry.split(b"---\n", 2)[1:]
-# Extraction: d4bb7ce0; supervisor-owner/seat references corrected in 8f4e1a7d.
-# Retain the full corrected body, not the obsolete always-loaded AGENTS.md owner.
-assert hashlib.sha256(reference).hexdigest() == (
-    "21f37f5331e777c0a21ece2492efa728e0aff3000b9f586dc0c3c1bcf4013d40"
-), "the reference must retain the corrected body verbatim"
+# Pinned from the pre-extraction skill at d4bb7ce0331d712157fb463f3cc98a3d83c0414a.
+# Only the relocated supervisor owner and its seat-specific loading description
+# differ from that body; retain the byte guard for every other instruction.
+assert b".agents/firstmate-supervisor.md section 6" in reference
+original_reference = reference.replace(b".agents/firstmate-supervisor.md", b"AGENTS.md")
+original_reference = original_reference.replace(
+    b"which is loaded for every supervisor session",
+    b"which is always-loaded for every fleet session",
+)
+assert hashlib.sha256(original_reference).hexdigest() == (
+    "1df41ff4f4e043a3a3b33deaf25c4415e593e3adaf09a1e0996daa8ca9e1ecf1"
+), "the reference must retain the old body verbatim"
 assert hashlib.sha256(frontmatter).hexdigest() == (
     "eb319896acfb0d316defd30f502249742dd75d338744d261b119e1a4664a2b5a"
 ), "the skill name, description, and other frontmatter must remain byte-identical"
