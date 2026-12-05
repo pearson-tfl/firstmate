@@ -182,6 +182,27 @@ class HiddenEnvironment(unittest.TestCase):
             readable = {**envs, 21: {'PATH': '/bin'}}  # readable env stays env-decided
             self.assertEqual(self.census(home, table, readable, roots=[table[20]]), [10, 11, 20])
 
+    def test_a_home_named_through_a_second_folder_name_is_this_home(self):
+        # A symlink, or a bind mount such as /Users/<user> over /home/<user>
+        # (same device and inode, different realpath), names the same home.
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve() / 'home'
+            home.mkdir()
+            (home.parent / 'link').symlink_to(home)
+            alias, other = str(home.parent / 'bind'), home.parent / 'other'
+            other.mkdir()
+            table = {1: identity(1, 0, 0, 1), 10: identity(10, 1, self.ME, 10),
+                     20: identity(20, 1, self.ME, 20), 30: identity(30, 1, self.ME, 30)}
+            envs = {10: {'FM_HOME': str(home.parent / 'link')}, 20: {'FM_HOME': alias},
+                    30: {'FM_HOME': str(other)}}
+            probe = os.stat
+
+            def stat(path, *rest, **named):
+                text = os.fspath(path)
+                return probe(str(home) if text == alias else path, *rest, **named)
+            with patch.object(os, 'stat', side_effect=stat):
+                self.assertEqual(self.census(home, table, envs), [10, 20])
+
 
 @unittest.skipUnless(sys.platform == 'darwin', "macOS hides Apple binaries' environments")
 class LaunchdAdoptedAppleEscapee(unittest.TestCase):

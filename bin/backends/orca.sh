@@ -545,7 +545,8 @@ fm_backend_orca_home_worktree() {  # <home-path>
     echo "error: orca worktree show did not return an id and path for home $home" >&2
     return 1
   fi
-  if [ "$wt_path" != "$home" ] || [ "${wt_id#*::}" != "$home" ]; then
+  if ! python3 "${BASH_SOURCE[0]%/*}/../fm_path_identity.py" same "$wt_path" "$home" \
+    || ! python3 "${BASH_SOURCE[0]%/*}/../fm_path_identity.py" same "${wt_id#*::}" "$home"; then
     echo "error: Orca resolved home $home to workspace $wt_id at $wt_path; refusing to open a seat there" >&2
     return 1
   fi

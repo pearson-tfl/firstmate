@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True
+from fm_path_identity import same_folder  # noqa: E402
+
 _BOOT = None
 OBSERVATION_ATTEMPTS = 7
 OBSERVATION_INTERVAL = .2
@@ -523,7 +526,7 @@ def census(home, roots=(), session=None):
         inspected += 1
         if not item['env']:
             hidden.append(item)
-        elif item['env'].get('FM_HOME') and Path(item['env']['FM_HOME']).resolve() == home:
+        elif same_folder(item['env'].get('FM_HOME'), home):
             rows.append(item)
     anchors = [root['pid'] for root in roots if same(root, kernel(root['pid']))]
     anchors += [row['pid'] for row in rows]

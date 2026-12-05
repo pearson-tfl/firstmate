@@ -1166,6 +1166,30 @@ SH
   pass "fm-spawn.sh --backend orca --secondmate ($restore): opens one terminal in the home's Orca folder project"
 }
 
+# Orca may name the seat home under a second name - a symlink, or a bind
+# mount such as /Users/<user> over /home/<user>. That is the home; a different
+# folder still refuses.
+test_orca_home_entry_matches_the_home_by_identity() {
+  local dir out status
+  dir="$TMP_ROOT/home-identity"
+  mkdir -p "$dir/home" "$dir/other"
+  ln -s "$dir/home" "$dir/link"
+  for listed in link other; do
+    out=$(LISTED="$dir/$listed" bash -c '. "$1/bin/backends/orca.sh" || exit 9
+      fm_backend_orca_repo_ensure() { :; }
+      fm_backend_orca_cli() { printf "{\"ok\":true,\"result\":{\"worktree\":{\"id\":\"repo::%s\",\"path\":\"%s\"}}}" "$LISTED" "$LISTED"; }
+      fm_backend_orca_home_worktree "$2"' _ "$ROOT" "$dir/home" 2>&1)
+    status=$?
+    if [ "$listed" = link ]; then
+      [ "$status" -eq 0 ] && [ "$out" = "repo::$dir/link" ] || fail "a symlinked home name must be the home: $out"
+    else
+      [ "$status" -ne 0 ] || fail "a different folder must refuse: $out"
+      assert_contains "$out" "refusing to open a seat there" "the refusal should name the seat"
+    fi
+  done
+  pass "fm_backend_orca_home_worktree: a second name for the home is the home; another folder refuses"
+}
+
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry() {
   local home subhome data state config id out status
   id="orcasmz2"
@@ -2416,6 +2440,7 @@ test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_secondmate_opens_terminal_in_home ambiguous
 test_spawn_orca_secondmate_opens_terminal_in_home no-terminals
+test_orca_home_entry_matches_the_home_by_identity
 test_spawn_orca_secondmate_refuses_a_mismatched_home_entry
 test_spawn_refuses_orca_when_runtime_not_ready
 test_spawn_refuses_orca_nonisolated_worktree

@@ -1125,6 +1125,8 @@ relaunch_rollback() {
     exited|launching)
       rebind_failed_resume_orca_terminal || true
       if [ "$RELAUNCH_MISMATCH_LIVE" = 1 ]; then
+        # Every refusal between the mismatch and a proven stop lands here.
+        printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line not-stopped)")" >>"$STATE/$ID.status" || true
         journal_write "failed:$RELAUNCH_PHASE" "rollback=mismatched-replacement-not-stopped" || true
       elif [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-agent-confirmed" || true
@@ -1755,7 +1757,6 @@ do_relaunch() {
         RELAUNCH_MISMATCH_LIVE=0
         printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line stopped)")" >>"$STATE/$ID.status"
       else
-        printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line not-stopped)")" >>"$STATE/$ID.status"
         die "the mismatched replacement for $ID could not be proven stopped and may still be running on endpoint $T; its work is preserved at $WT"
       fi
     fi

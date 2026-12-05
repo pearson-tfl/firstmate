@@ -72,6 +72,22 @@ The same live evidence must report a mismatch when compared with a deliberately 
 Pi-signed was not installed and is explicitly capability-skipped; its shared Pi wiring is not a separate native proof.
 [`fm-launch-verify.py`](../../bin/fm-launch-verify.py) owns the coverage and unsupported-axis limits.
 The portable account-rules regression includes a fake Orca pane that serves a different config root, then proves the ordinary lifecycle exit stops its worker while preserving its work.
+The status file records whether that stop was proven; the relaunch regression covers a replacement that ignores its exit command and is reported as possibly still running.
+Folders (worktree and config root) match by device and inode through [`fm_path_identity.py`](../../bin/fm_path_identity.py), so one folder under a symlinked or bind-mounted second name verifies while a different folder still mismatches.
+The portable tests stub the bind-mount shape (`tests/bind-alias-fixture.py`) because an unprivileged test cannot mount one.
+Verified on 2026-12-05 on hetzner-ax102 (Linux), where `/Users/johnp` is a bind mount of `/home/agent` (same device and inode, each its own realpath), against a copy of a real Claude launch receipt whose served root was the `/home/agent` spelling:
+
+```sh
+python3 bin/fm-launch-verify.py verify --receipt <copy> --generation <receipt generation> --harness claude \
+  --worktree /home/agent/orca/workspaces/kb-wiki/fm-kbr-01 --session <receipt session> --task kbr-01 --account cswap:2 \
+  --expect-root /Users/johnp/.local/share/claude-swap/sessions/<login> --model claude-opus-5-5 --effort high --timeout 0
+```
+
+```text
+LAUNCH VERIFIED kbr-01: account-root=/home/agent/.local/share/claude-swap/sessions/<login> model=claude-opus-5-5 effort=high
+```
+
+The previous text comparison printed `LAUNCH MISMATCH` for the same input, and `--expect-root /home/agent/.claude` still prints `LAUNCH MISMATCH` (exit 1).
 
 ```sh
 FM_LAUNCH_VERIFY_LIVE=1 bin/fm-test-run.sh tests/fm-launch-verify-live-e2e.test.sh
@@ -2829,6 +2845,7 @@ The Orca transport is synthetic; a compiled native test process carries the real
 The watcher's timed liveness relaunch of a seat whose recorded terminal reads exited reaches the spawn restore guard, which delegates owner `resume` under the watcher's own control lock; the record rebinds to the pane running the recorded session and no terminal is opened, closed, switched or sent input.
 A holder's undelegated child still refuses on that lock.
 The restore picker prefers the pane carrying the exact live session over a still-listed recorded pane, and refuses while any pane in the workspace holds an unverified agent process.
+It places a listed pane by workspace folder identity, so a symlinked or bind-mounted name for the recorded workspace still places it.
 Representative output:
 
 ```text
