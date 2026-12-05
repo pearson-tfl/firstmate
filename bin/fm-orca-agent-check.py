@@ -12,7 +12,7 @@ a changed handle requires that identity.
 Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
 of every live process of that harness running the session on any endpoint, one
 per line (nothing when none), exit 0. An unreadable process, a process in
-<seat-home> that names no session, or another harness exits 2.
+<seat-home> that names no session id, or another harness exits 2.
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
@@ -175,6 +175,11 @@ def check(handle, harness, session=''):
     return 'unverified' if matches or unreadable else 'empty'
 
 
+# A resume argument that is not a session id is a conversation name or picker
+# query, which can select any conversation of its working folder.
+SESSION_ID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+
+
 def in_workspace(pid, workspace):
     try:
         return os.path.samefile(cwd(pid), workspace)
@@ -187,9 +192,9 @@ def in_workspace(pid, workspace):
 def session_census(harness, session, workspace):
     """PIDs of this user's live <harness> processes running <session>, on any endpoint.
 
-    A process naming no session (a bare resume picker or --continue) can only
-    reopen a conversation of its working folder, so one working in <workspace>
-    could be running this session and refuses.
+    A process naming no session id (a bare resume picker, a conversation name,
+    or --continue) can only reopen a conversation of its working folder, so one
+    working in <workspace> could be running this session and refuses.
     """
     if harness not in ('claude', 'codex') or not session:
         raise ValueError(f'session census cannot attribute {harness} processes')
@@ -202,7 +207,7 @@ def session_census(harness, session, workspace):
         named = named_session(item, harness)
         if named == session:
             pids.append(item['pid'])
-        elif named is None and in_workspace(item['pid'], workspace):
+        elif not SESSION_ID.fullmatch(named or '') and in_workspace(item['pid'], workspace):
             raise OSError(f'{harness} process {item["pid"]} in {workspace} names no session and could be running it')
     return pids
 

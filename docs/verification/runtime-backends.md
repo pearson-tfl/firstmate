@@ -2802,36 +2802,53 @@ These checks do not claim a production seat restart on the macOS Orca app.
 
 ### Orca second-mate backend move
 
-Verified on 2026-12-05 against Orca 1.4.290 (headless `orca serve`) on Linux x86_64, with Claude Code 2.1.337 (Haiku 5.5) and tmux 3.6, on a disposable second mate `mvproof` whose home Orca entry also held a foreign terminal `term_1c876963-b1b5-4ad8-9416-b9f61aee3f32` showing `FOREIGN-AUDIT-MARKER`.
+Verified on 2026-12-05 against Orca 1.4.290 (headless `orca serve`) on Linux x86_64, with Claude Code 2.1.337 (Haiku 5.5) and tmux 3.6, on a disposable second mate `mvproof` with home `/tmp/fm-seat-backend-move-keep-session/e2e/mvproof` and parent home `/tmp/fm-seat-backend-move-keep-session/e2e/parent`.
+Its Orca home entry `d2005ca4-bd28-444a-8578-6bfa936f9b9c::/tmp/fm-seat-backend-move-keep-session/e2e/mvproof` also held a foreign terminal `term_1c876963-b1b5-4ad8-9416-b9f61aee3f32` showing `FOREIGN-AUDIT-MARKER`.
 Before the move, the seat ran on tmux window `firstmate:fm-mvproof` with `agent_session_id=01be19f4-2aa6-4315-9273-1525ead71b64` and had been told the codeword `AMBER-HERON-42`.
+The `orca-ide ... --json` results below are shown as the fields read from their JSON: `handle`, `title` and `connected` per listed terminal, and `status` and `tail` for a screen read.
 
 ```sh
-FM_HOME=<parent> bin/fm-control.sh mvproof resume --backend orca
+FM_HOME=/tmp/fm-seat-backend-move-keep-session/e2e/parent bin/fm-control.sh mvproof resume --backend orca
 python3 bin/fm-orca-agent-check.py term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 claude 01be19f4-2aa6-4315-9273-1525ead71b64
 python3 bin/fm-orca-agent-check.py session-census claude 01be19f4-2aa6-4315-9273-1525ead71b64
-orca-ide terminal list --worktree id:<repo id>::<home> --json
+orca-ide terminal list --worktree id:d2005ca4-bd28-444a-8578-6bfa936f9b9c::/tmp/fm-seat-backend-move-keep-session/e2e/mvproof --json
 orca-ide terminal read --terminal term_1c876963-b1b5-4ad8-9416-b9f61aee3f32 --screen --json
 tmux list-windows -a -F '#{session_name}:#{window_name} cmd=#{pane_current_command} dead=#{pane_dead}'
-orca-ide terminal send --terminal term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 --text 'What codeword did I give you earlier? Reply with the codeword only.' --enter
-FM_HOME=<parent> bin/fm-control.sh mvproof exit
+orca-ide terminal send --terminal term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 --text 'What codeword did I give you earlier? Reply with the codeword only.' --enter --json
+orca-ide terminal read --terminal term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 --screen --json
+FM_HOME=/tmp/fm-seat-backend-move-keep-session/e2e/parent bin/fm-control.sh mvproof exit
+python3 bin/fm-orca-agent-check.py session-census claude 01be19f4-2aa6-4315-9273-1525ead71b64
 ```
 
-Output, in the same order (the census predates its seat-home argument, which this record's live guard now covers):
+Output, in the same order (the census then took no seat-home argument; the live guard below covers its current form):
 
 ```text
-moved mvproof harness=claude session=01be19f4-2aa6-4315-9273-1525ead71b64 from=tmux:firstmate:fm-mvproof backend=orca endpoint=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 worktree=<home>
+moved mvproof harness=claude session=01be19f4-2aa6-4315-9273-1525ead71b64 from=tmux:firstmate:fm-mvproof backend=orca endpoint=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 worktree=/tmp/fm-seat-backend-move-keep-session/e2e/mvproof
 alive
 1178398
 term_1c876963-b1b5-4ad8-9416-b9f61aee3f32 foreign-audit connected=True
 term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 fm-mvproof connected=True
 running ['hetzner-ax102% echo FOREIGN-AUDIT-MARKER', 'FOREIGN-AUDIT-MARKER', 'hetzner-ax102%']
+firstmate:e2e cmd=zsh dead=0
 firstmate:fm-mvproof cmd=zsh dead=0
+{"ok": true}
+❯ What codeword did I give you earlier? Reply with the codeword only.
 ● AMBER-HERON-42
-stopped mvproof harness=claude backend=orca endpoint=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 worktree=<home>
+stopped mvproof harness=claude backend=orca endpoint=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8 worktree=/tmp/fm-seat-backend-move-keep-session/e2e/mvproof
 ```
 
-PID 1178398 carried `ORCA_TERMINAL_HANDLE=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8`, and after the exit the census printed nothing.
-`FM_ORCA_AGENT_CHECK_LIVE_E2E=1 bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh` refreshes the census against every installed restore harness.
+The last census printed nothing, and PID 1178398 carried `ORCA_TERMINAL_HANDLE=term_026fb7f6-4b72-4d31-9002-5c328b36bfb8`.
+
+The census itself is refreshed by `bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh`, which runs by default wherever its tools are installed.
+On 2026-12-05 on this host it printed:
+
+```text
+ok - claude 2.1.337 (Claude Code) exact-handle process identity is live (no prompt submitted)
+ok - claude 2.1.337 (Claude Code) session census finds a named session and refuses an unnamed one in its seat home
+not ok - codex codex-cli 0.172.0 kernel check returned empty
+```
+
+Codex 0.172.0 exited at once under the guard's empty environment on this host, and the `origin/main` checker read the same `empty`, so neither its identity nor its census was proven here.
 This does not claim a move on the macOS Orca app, or for a Codex seat.
 
 ### Orca drawn-screen read

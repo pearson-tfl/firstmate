@@ -122,6 +122,13 @@ assert_contains "$out" "$bare" 'the refusal must name the unidentified process'
 out=$(check session-census claude 22222222-2222-4222-8222-222222222222 "$T"); rc=$?
 expect_code 0 "$rc" "an unidentified claude outside the seat home cannot hold its session: $out"
 kill "$bare"; wait "$bare" 2>/dev/null
+# Claude also resumes by conversation NAME, which could select this session.
+( cd "$T/seat-home" && exec "$T/claude" --resume seat-conversation ) &
+bare=$!
+sleep 0.2
+out=$(check session-census claude 22222222-2222-4222-8222-222222222222 "$T/seat-home" 2>&1); rc=$?
+expect_code 2 "$rc" "a claude resuming by name in the seat home must refuse the census: $out"
+kill "$bare"; wait "$bare" 2>/dev/null
 # The recorded pane can still be listed (an idle shell left behind) while the
 # recorded session runs in another pane of the same workspace. The live session
 # wins, so no restore resumes a second copy into the recorded shell.
