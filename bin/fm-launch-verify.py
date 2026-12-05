@@ -10,7 +10,8 @@ session_start (not launch argv); Pi also records its agent root. Their effort
 and omp account identity are not verified. Other harnesses, raw commands and
 provider-owned backends without this wiring remain explicitly unverified.
 A missing/partial readback is never a pass or a mismatch. No model/account
-rules are encoded here. Exit 0=verified, 1=mismatch, 2=unverified.
+rules are encoded here. Folders (worktree, account root) match by identity
+(bin/fm_path_identity.py), never path text. Exit 0=verified, 1=mismatch, 2=unverified.
 Receipts are generation-bound, atomic, private, and local to the task.
 """
 import argparse
@@ -20,6 +21,9 @@ import os
 from pathlib import Path
 import sys
 import time
+
+sys.dont_write_bytecode = True
+from fm_path_identity import same_folder  # noqa: E402
 
 
 def root(path):
@@ -85,7 +89,7 @@ def inspect(args):
     try:
         record = json.loads(Path(args.receipt).read_text())
         if (record.get("generation") != args.generation or record.get("harness") != args.harness
-                or root(record.get("cwd") or "") != root(args.worktree)
+                or not same_folder(record.get("cwd"), args.worktree)
                 or (args.session and record.get("session") != args.session)):
             return {}, None, None
         if args.harness == "claude":
@@ -105,7 +109,7 @@ def verify(args):
     while supported and (args.model or args.effort or args.expect_root):
         record, model, effort = inspect(args)
         actual_root = record.get("root")
-        mismatch = ((args.expect_root and actual_root and root(args.expect_root) != root(actual_root))
+        mismatch = ((args.expect_root and actual_root and not same_folder(args.expect_root, actual_root))
                     or (args.model and model and not model_matches(args.model, model, args.harness))
                     or (args.effort and effort and args.effort != effort))
         if mismatch:

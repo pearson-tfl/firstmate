@@ -278,6 +278,17 @@ fm_control_interrupt_ack_source() {  # <harness>
   esac
 }
 
+# fm_control_launch_mismatch_line <stopped|not-stopped>: the one status line
+# recording a proven launch mismatch (bin/fm-spawn.sh's launch readback) and
+# what stopping its worker achieved. Whoever ran the stop appends it.
+fm_control_launch_mismatch_line() {  # <stopped|not-stopped>
+  if [ "$1" = stopped ]; then
+    printf '%s' 'failed [source=firstmate]: LAUNCH MISMATCH; the mismatched worker was stopped, work preserved'
+  else
+    printf '%s' 'failed [source=firstmate]: LAUNCH MISMATCH; the mismatched worker could NOT be proven stopped and may still be running on its recorded endpoint, work preserved'
+  fi
+}
+
 # The command or key that exits the agent from its own composer. OpenCode is
 # version-sensitive: 2.x exits on raw keys, where bin/fm-control.sh sends Ctrl-U
 # to clear the composer, then Ctrl-C, and one more Ctrl-C if the agent is still

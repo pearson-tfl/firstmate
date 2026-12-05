@@ -1036,6 +1036,7 @@ BRIEF_PRIOR="$JOURNAL.brief-prior"
 NOTE_FILE="$JOURNAL.note"
 RELAUNCH_META_PUBLISHED=0
 RELAUNCH_AGENT_CONFIRMED=0
+RELAUNCH_MISMATCH_LIVE=0
 RELAUNCH_TX=
 RELAUNCH_BRIEF=
 PRIOR_HARNESS=$HARNESS
@@ -1123,7 +1124,9 @@ relaunch_rollback() {
       ;;
     exited|launching)
       rebind_failed_resume_orca_terminal || true
-      if [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
+      if [ "$RELAUNCH_MISMATCH_LIVE" = 1 ]; then
+        journal_write "failed:$RELAUNCH_PHASE" "rollback=mismatched-replacement-not-stopped" || true
+      elif [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-agent-confirmed" || true
         echo "error: $ID's replacement is running on $TARGET_HARNESS, but transaction completion could not be persisted; its published record was retained for reconciliation" >&2
       elif [ "$RELAUNCH_META_PUBLISHED" = 1 ] \
@@ -1289,15 +1292,13 @@ resolve_relaunch_profile() {
 # refuses outright when any of it cannot be established.
 CHECKPOINT_LINES=()
 safe_checkpoint() {
-  local wt_real wt_top wt_top_real head head_ref head_ref_status status_output dirty children marker child_meta
+  local wt_top head head_ref head_ref_status status_output dirty children marker child_meta
   CHECKPOINT_LINES=()
   [ -n "$WT" ] || die "task $ID has no recorded worktree; refusing to relaunch without a recorded local copy to preserve"
   [ -d "$WT" ] || die "task $ID's recorded worktree $WT is missing; refusing to relaunch and lose track of its work"
-  wt_real=$(cd "$WT" 2>/dev/null && pwd -P) || die "task $ID's recorded worktree $WT cannot be resolved"
   wt_top=$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null) \
     || die "task $ID's recorded worktree $WT is not a git worktree; refusing to relaunch without a checkout whose unlanded work can be accounted for"
-  wt_top_real=$(cd "$wt_top" 2>/dev/null && pwd -P) || wt_top_real=$wt_top
-  [ "$wt_real" = "$wt_top_real" ] \
+  python3 "$SCRIPT_DIR/fm_path_identity.py" same "$WT" "$wt_top" \
     || die "task $ID's recorded worktree $WT is not a worktree root (root is $wt_top); refusing to relaunch against an ambiguous checkout"
   # A stopped worker's Treehouse slot may since have been handed to another
   # task (claim: bin/fm-wake-lib.sh); bin/fm-spawn.sh refuses that relaunch
@@ -1408,20 +1409,19 @@ resume_preflight() {
   [ "$TARGET_HARNESS" = "$HARNESS" ] \
     || die "task $ID's configured runtime is now $TARGET_HARNESS, not the recorded $HARNESS, so its session cannot be resumed there; relaunch it to switch runtime"
   if [ "$HARNESS" = claude ]; then
-    local recorded ordinary rec_canon ord_canon root rc=0
+    local recorded ordinary ord_canon root rc=0
     recorded=$(fm_meta_get "$META" account_root)
     [ -n "$recorded" ] || recorded=${TARGET_ACCOUNT_ROOT:-}
     ordinary=$HOME/.claude
     if [ -n "$recorded" ]; then
-      rec_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$recorded")
       ord_canon=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ordinary")
-      if [ "$rec_canon" != "$ord_canon" ]; then
+      if ! python3 "$SCRIPT_DIR/fm_path_identity.py" same "$recorded" "$ordinary"; then
         root=$(python3 "$SCRIPT_DIR/fm-claude-session.py" transcript-root \
           "$RESUME_SESSION_ID" "$recorded" "$ordinary" 2>&1) || rc=$?
         [ "$rc" != 2 ] \
           || die "${root#error: }; task record $META names account=$(fm_meta_get "$META" account) and account_root=$recorded, which may be stale after an outside login move - account_root=$ord_canon would match the other copy; the record was not changed"
         [ "$rc" = 0 ] || die "${root#error: }"
-        if [ "$root" = "$ord_canon" ]; then
+        if python3 "$SCRIPT_DIR/fm_path_identity.py" same "$root" "$ordinary"; then
           export FM_CONTROL_RESUME_CONFIG_DIR=default
         else
           export FM_CONTROL_RESUME_CONFIG_DIR=$root
@@ -1739,8 +1739,10 @@ do_relaunch() {
       || RELAUNCH_META_PUBLISHED=1
     # fm-spawn reserves 76 for a proven launch mismatch. This transaction
     # already owns the control lock, so it stops its replacement itself using
-    # the ordinary verified exit path, never a competing nested fm-control.
+    # the ordinary verified exit path, never a competing nested fm-control,
+    # and records whether that stop was proven.
     if [ "$spawn_result" -eq 76 ] && [ "$RELAUNCH_META_PUBLISHED" = 1 ]; then
+      RELAUNCH_MISMATCH_LIVE=1
       fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
         || die "mismatched replacement endpoint could not be validated; inspect $META"
       T=$FM_BACKEND_VALIDATED_TARGET
@@ -1748,7 +1750,14 @@ do_relaunch() {
       HARNESS=$(fm_control_harness_family "$TARGET_HARNESS") || exit 1
       # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
       FM_COMPOSER_HARNESS=$HARNESS
-      do_exit || die "mismatched replacement for $ID could not be proven stopped"
+      # A subshell, so a refusal inside the exit path still reaches the record.
+      if (do_exit >/dev/null); then
+        RELAUNCH_MISMATCH_LIVE=0
+        printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line stopped)")" >>"$STATE/$ID.status"
+      else
+        printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line not-stopped)")" >>"$STATE/$ID.status"
+        die "the mismatched replacement for $ID could not be proven stopped and may still be running on endpoint $T; its work is preserved at $WT"
+      fi
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
   fi

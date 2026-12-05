@@ -5,7 +5,8 @@ Usage: fm-claude-session.py ROOT SESSION WORKTREE [idle]
        fm-claude-session.py transcript-root SESSION ROOT [ROOT...]
 Print the sole live native PID matching the exact conversation and local copy.
 transcript-root prints the first config dir for the unique physical projects
-store containing */<session>.jsonl, or names every candidate on ambiguity:
+store containing */<session>.jsonl (stores and local copies match by folder
+identity, bin/fm_path_identity.py), or names every candidate on ambiguity:
 exit 2 when more than one store holds it, 1 when none does.
 Never infer a successful resume from launch arguments or rendered banners.
 """
@@ -14,6 +15,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+from fm_path_identity import folder_key, same_folder  # noqa: E402
 
 
 def matching(root, session, worktree, idle=False):
@@ -24,7 +28,7 @@ def matching(root, session, worktree, idle=False):
             pid = int(path.stem)
             if record.get("pid") != pid or record.get("sessionId") != session:
                 continue
-            if os.path.realpath(record.get("cwd", "")) != os.path.realpath(worktree):
+            if not same_folder(record.get("cwd"), worktree):
                 continue
             if idle and record.get("status") != "idle":
                 continue
@@ -66,9 +70,9 @@ def transcript_roots(session, roots):
         label = str(root)
         named.append(label)
         projects = (root / "projects").resolve()
-        if projects in seen:
+        if folder_key(projects) in seen:
             continue
-        seen.add(projects)
+        seen.add(folder_key(projects))
         if not projects.is_dir():
             continue
         for child in projects.iterdir():

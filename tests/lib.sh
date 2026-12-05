@@ -1097,3 +1097,10 @@ fm_test_base_path_sans() {
   done
   printf '%s\n' "$dir"
 }
+
+# fm_test_bind_alias_python <real> <alias> <script> [args...]: run a Python
+# script with <alias> standing for <real> as a bind mount would
+# (tests/bind-alias-fixture.py owns the shape).
+fm_test_bind_alias_python() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/bind-alias-fixture.py" "$@"
+}

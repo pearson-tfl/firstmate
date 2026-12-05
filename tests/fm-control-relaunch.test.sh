@@ -84,6 +84,12 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
+          # FM_FAKE_EXIT_IGNORED_AFTER_LAUNCH=1: a replacement that has just
+          # launched does not act on its exit command, as a freshly resumed
+          # Claude was seen not to within the exit wait.
+          if [ -n "${FM_FAKE_EXIT_IGNORED_AFTER_LAUNCH:-}" ] && [ -f "$D/launched" ]; then
+            exit 0
+          fi
           # FM_FAKE_EXIT_KILLS_PANE=<title>: the agent was the pane's own
           # process under remain-on-exit, so the exit leaves a dead pane whose
           # title is <title>, the first word of its start command.
@@ -99,6 +105,7 @@ case "${1:-}" in
             bash -c "$payload" > "$D/native-output" 2>&1 || exit 1
           fi
           cat "$D/becomes" > "$D/command"
+          : > "$D/launched"
           [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
           ;;
         *)
@@ -4216,9 +4223,38 @@ test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock() {
   [ "$(cat "$dir/fake/command")" = zsh ] || fail "mismatched replacement was not stopped: $out"
   [ -f "$dir/home/state/$id.meta" ] && [ -d "$dir/wt" ] || fail 'failed relaunch preserves work'
   assert_not_contains "$out" 'another lifecycle action' 'parent must not race its own control lock'
+  assert_contains "$(tail -n 1 "$dir/home/state/$id.status")" 'LAUNCH MISMATCH; the mismatched worker was stopped' \
+    'the status record must say the mismatched worker was stopped'
   pass 'relaunch stops its mismatched replacement under the parent-owned control lock'
 }
 test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock
+
+# A mismatched replacement that does not act on its exit command is still
+# running: the transaction says so, never that no agent is running.
+test_relaunch_reports_a_mismatched_replacement_it_could_not_stop() {
+  local dir out rc id=readback-stuck
+  dir=$(new_case readback-stuck "$id")
+  add_ship_task "$dir" "$id"
+  fm_fake_exit0 "$dir/fakebin" claude
+  mkdir -p "$dir/requested-root" "$dir/home/config"
+  printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
+  fm_test_claude_launch_readback "$dir/fakebin"
+  out=$(FM_FAKE_EXIT_IGNORED_AFTER_LAUNCH=1 FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$dir/wt" \
+    FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
+    run_control "$dir" "$id" relaunch --note 'Continue the existing task.' --model opus 2>&1); rc=$?
+  expect_code 1 "$rc" "an unstopped mismatched replacement must fail its relaunch: $out"
+  assert_contains "$out" "LAUNCH MISMATCH $id" 'the mismatch must be reported'
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "case must leave the replacement running: $out"
+  assert_contains "$out" 'could not be proven stopped' 'the failed stop must be reported'
+  assert_not_contains "$out" 'no running agent could be confirmed' 'a running replacement must not be reported absent'
+  assert_contains "$(tail -n 1 "$dir/home/state/$id.status")" 'LAUNCH MISMATCH; the mismatched worker could NOT be proven stopped' \
+    'the status record must say the mismatched worker may still be running'
+  assert_contains "$(cat "$dir/home/state/$id.control-relaunch")" 'rollback=mismatched-replacement-not-stopped' \
+    'the journal must name the unstopped replacement'
+  [ -f "$dir/home/state/$id.meta" ] && [ -d "$dir/wt" ] || fail 'failed relaunch preserves work'
+  pass 'relaunch reports a mismatched replacement it could not stop as possibly still running'
+}
+test_relaunch_reports_a_mismatched_replacement_it_could_not_stop
 
 test_missing_worktree_refuses_before_stopping_anything
 test_missing_instructions_refuse_before_stopping_anything

@@ -144,6 +144,19 @@ listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-id
 out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
 expect_code 0 "$rc" "with the session proven absent the recorded pane stays the target: $out"
 [ "$out" = $'term-stale\tfalse' ] || fail "recorded pane expected without a live session: $out"
+# Orca may list the recorded workspace under a second name: a symlink, or a
+# bind mount such as /Users/<user> over /home/<user>. Placement compares the
+# folder, not its spelling; a different folder still refuses.
+ln -s "$T/seat-home" "$T/seat-link"
+named() { printf '{"ok":true,"result":{"terminals":[{"handle":"term-stale","worktreeId":"wt","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}' "$1"; }
+out=$(named "$T/seat-link" | check restore-pick wt "$T/seat-home" term-stale); rc=$?
+expect_code 0 "$rc" "a symlinked workspace name must place the recorded pane: $out"
+[ "$out" = $'term-stale\tfalse' ] || fail "symlinked workspace name: $out"
+out=$(named "$T/seat-bind" | fm_test_bind_alias_python "$T/seat-home" "$T/seat-bind" "$ROOT/bin/fm-orca-agent-check.py" restore-pick wt "$T/seat-home" term-stale); rc=$?
+expect_code 0 "$rc" "a bind-mounted workspace name must place the recorded pane: $out"
+[ "$out" = $'term-stale\tfalse' ] || fail "bind-mounted workspace name: $out"
+out=$(named "$T" | check restore-pick wt "$T/seat-home" term-stale 2>&1); rc=$?
+expect_code 1 "$rc" "a different workspace folder must refuse: $out"
 # Drive the owner API, not an internal rebind helper: a stale address adopts
 # the live restored pane without exit, input, or creating another terminal.
 mkdir -p "$T/home/state" "$T/home/config" "$T/fakebin"

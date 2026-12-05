@@ -36,12 +36,21 @@ try:
     record['sessionId']=sid; record['cwd']='/wrong'; check(False)
     record['cwd']=str(tmp); record['procStart']='wrong-generation'; check(False)
     record['procStart']=start; check(True)
+    # One local copy under a second name - a symlink, or a bind mount such as
+    # /Users/<user> over /home/<user> - is the same local copy.
+    (tmp / 'link').symlink_to(tmp, target_is_directory=True)
+    record['cwd']=str(tmp / 'link'); check(True)
+    bound = [sys.executable, str(root / 'tests/bind-alias-fixture.py'), str(tmp), str(tmp / 'bind-alias')] + command[1:]
+    record['cwd']=str(tmp / 'bind-alias'); path.write_text(json.dumps(record))
+    result = subprocess.run(bound, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip() == str(process.pid), result.stderr
+    record['cwd']=str(tmp); path.write_text(json.dumps(record))
     # Locale must not change the generation check on macOS.
     localized = dict(os.environ, LC_ALL='en_GB.UTF-8')
     assert subprocess.run(command,env=localized,capture_output=True).returncode == 0
     process.terminate();process.wait()
     check(False)
-    print('PASS: real process, session/cwd/status/generation refusal, locale, stopped process')
+    print('PASS: real process, session/cwd/status/generation refusal, second folder names, locale, stopped process')
 finally:
     if process.poll() is None:
         process.terminate();process.wait()
@@ -87,6 +96,13 @@ reverse = run(ordinary, recorded)
 assert reverse.returncode == 0, reverse.stderr
 assert reverse.stdout.strip() == str(ordinary.resolve()), reverse.stdout
 (recorded / 'projects').unlink()
+
+# One config root reached under a bind-mounted second name is one store.
+alias = tmp / 'ordinary-alias'
+bound = subprocess.run([sys.executable, str(root / 'tests/bind-alias-fixture.py'), str(ordinary), str(alias)]
+                       + cmd[1:] + [str(ordinary), str(alias)], capture_output=True, text=True)
+assert bound.returncode == 0, bound.stderr
+assert bound.stdout.strip() == str(ordinary.resolve()), bound.stdout
 
 plant(recorded)
 both = run(recorded, ordinary)

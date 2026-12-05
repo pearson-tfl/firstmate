@@ -6,7 +6,7 @@ resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty returned
 by a nonce probe through that exact terminal, never inferred from its screen.
 Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
 read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
-an empty list. A pane carrying the exact live native session is picked over
+an empty list. <path> matches the listed folder by identity, not spelling. A pane carrying the exact live native session is picked over
 the recorded handle, and any pane with an unverified agent process refuses;
 a changed handle requires that identity.
 Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
@@ -26,6 +26,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from fm_helm_process import kernel, process, same  # noqa: E402
+from fm_path_identity import same_folder  # noqa: E402
 
 
 def cwd(pid):
@@ -222,7 +223,7 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
         return 3
 
     def placed(terminal):
-        return (terminal.get('worktreeId') == worktree and terminal.get('worktreePath') == workspace
+        return (terminal.get('worktreeId') == worktree and same_folder(terminal.get('worktreePath'), workspace)
                 and terminal.get('executionHostId') == 'local' and terminal.get('connected') is True
                 and isinstance(terminal.get('orphaned'), bool)
                 and isinstance(terminal.get('handle'), str)

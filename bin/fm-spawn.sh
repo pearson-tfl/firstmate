@@ -592,8 +592,10 @@
 # Launch readback: bin/fm-launch-verify.py owns native evidence and coverage.
 # After delivery, wait up to FM_LAUNCH_VERIFY_TIMEOUT seconds (default 30) for
 # the task's generation-bound readback. Missing or unsupported evidence prints
-# LAUNCH UNVERIFIED, never a pass. A proven mismatch prints LAUNCH MISMATCH,
-# stops the worker through fm-control exit, and fails while preserving its work.
+# LAUNCH UNVERIFIED, never a pass. Folders match by identity, never path text.
+# A proven mismatch prints LAUNCH MISMATCH, stops the worker through fm-control
+# exit, records whether that stop was proven in the status file, and fails while
+# preserving its work.
 # Account rules (config/account-rules): when present, a Claude launch chooses
 #   its cswap account through the same seam instead of config/claude-account,
 #   records account=cswap:<num>, and appends one data/account-switches.log
@@ -3867,8 +3869,7 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] \
         profile_root=$(fm_account_rules_profile "${WORKER_ACCOUNT_DECLARED#cswap:}" claude) \
           || profile_root=
         if [ -z "$profile_root" ] ||
-           [ "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$profile_root")" \
-             != "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$WORKER_ACCOUNT_ROOT")" ]; then
+           ! python3 "$SCRIPT_DIR/fm_path_identity.py" same "$profile_root" "$WORKER_ACCOUNT_ROOT"; then
           WORKER_ACCOUNT_DECLARED=ordinary
           WORKER_ACCOUNT_PROVIDER=
         fi
@@ -8879,17 +8880,20 @@ python3 "$SCRIPT_DIR/fm-launch-verify.py" verify \
   --task "$ID" --account "$WORKER_ACCOUNT_DECLARED" --expect-root "$VERIFY_ROOT" \
   --model "$MODEL" --effort "$EFFORT" --timeout "${FM_LAUNCH_VERIFY_TIMEOUT:-30}" || VERIFY_RESULT=$?
 if [ "$VERIFY_RESULT" -eq 1 ]; then
-  printf '%s\n' "$(status_stamp_line 'failed [source=firstmate]: LAUNCH MISMATCH; stopping the mismatched worker, work preserved')" >>"$STATE/$ID.status"
-  # A relaunch's parent owns its control lock. Exit 76 hands stopping back to
-  # that exact transaction rather than racing it with a nested control call.
+  # A relaunch's parent owns its control lock. Exit 76 hands stopping, and
+  # recording its outcome, back to that exact transaction rather than racing
+  # it with a nested control call.
   [ "$SPAWN_CONTROL_PARENT" != 1 ] || exit 76
   if [ "$SPAWN_CONTROL_LOCK_HELD" = 1 ]; then
     fm_lock_release "$SPAWN_CONTROL_LOCK"
     SPAWN_CONTROL_LOCK_HELD=0
   fi
+  MISMATCH_STOP=stopped
   if ! FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" exit; then
+    MISMATCH_STOP=not-stopped
     echo "error: mismatched worker $ID could not be proven stopped; inspect its recorded endpoint" >&2
   fi
+  printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line "$MISMATCH_STOP")")" >>"$STATE/$ID.status"
   exit 1
 elif [ "$VERIFY_RESULT" -ne 0 ] && [ "$VERIFY_RESULT" -ne 2 ]; then
   echo "LAUNCH UNVERIFIED $ID: readback tool failed (exit $VERIFY_RESULT)" >&2

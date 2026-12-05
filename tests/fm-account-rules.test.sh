@@ -354,6 +354,45 @@ test_launch_readback_rejects_the_served_root_not_the_requested_root() {
   pass 'launch readback rejects a wrong served root before any assistant response'
 }
 
+# One folder reached under two names - a symlink, or a bind mount such as
+# /Users/<user> over /home/<user> - is the folder the launch asked for; a
+# different folder is still a mismatch.
+test_launch_readback_matches_one_folder_under_two_names() {
+  local out rc name
+  new_case readback-two-names
+  mkdir -p "$CASE/sessions/2" "$CASE/sessions/4"
+  ln -s "$CASE" "$CASE/link"
+  for name in symlink bind wrong; do
+    python3 - "$CASE" "$WT" "$name" <<'PY2'
+import datetime, json, pathlib, sys, time
+case, wt, name = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+at = time.time()
+other = {'symlink': case / 'link', 'bind': case / 'bind-alias', 'wrong': case}[name]
+served = other / 'sessions' / ('4' if name == 'wrong' else '2')
+r = dict(generation='current', harness='claude', at=at, session='current-session',
+         cwd=str(other / pathlib.Path(wt).relative_to(case)), root=str(served),
+         transcript=str(case / 'native.jsonl'))
+row = dict(type='assistant', sessionId='current-session', effort='high', message={'model': 'claude-opus-4-6'},
+           timestamp=datetime.datetime.fromtimestamp(at + 1, datetime.timezone.utc).isoformat())
+(case / 'readback.json').write_text(json.dumps(r))
+(case / 'native.jsonl').write_text(json.dumps(row) + '\n')
+PY2
+    out=$(fm_test_bind_alias_python "$CASE" "$CASE/bind-alias" "$ROOT_DIR/bin/fm-launch-verify.py" verify \
+      --receipt "$CASE/readback.json" --generation current --harness claude --worktree "$WT" \
+      --session current-session --task "$name" --account cswap:2 --expect-root "$CASE/sessions/2" \
+      --model opus --effort high --timeout 0 2>&1); rc=$?
+    case "$name" in
+      wrong)
+        expect_code 1 "$rc" "a different served folder must still be a mismatch: $out"
+        assert_contains "$out" "LAUNCH MISMATCH wrong:" 'a real mismatch is reported' ;;
+      *)
+        expect_code 0 "$rc" "the $name second name of the asked folder must verify: $out"
+        assert_contains "$out" "LAUNCH VERIFIED $name:" "a $name second name is the same folder" ;;
+    esac
+  done
+  pass 'launch readback compares folders by identity: symlinked and bind-mounted names verify, a different folder mismatches'
+}
+
 # A fake Orca pane executes the real staged launch. The fake native Claude
 # then emits SessionStart using its served environment, independently of argv.
 # Orca's listing and terminal lifetime model the existing fm-control exit path.
@@ -410,6 +449,8 @@ PY
   assert_contains "$out" "LAUNCH MISMATCH $id: asked account=2 model=opus; served account-root=$CASE/orca-account-4 model=unknown." 'the served root must come from the fake native hook'
   [ -f "$CASE/agent-alive" ] || fail 'case must actually launch its synthetic native agent'
   [ -f "$CASE/agent-stopped" ] || fail "mismatched worker must be stopped through fm-control: $out"
+  assert_contains "$(tail -n 1 "$HOME_DIR/state/$id.status")" 'LAUNCH MISMATCH; the mismatched worker was stopped' \
+    'the status record must say the mismatched worker was stopped'
   [ -f "$HOME_DIR/state/$id.meta" ] && [ -d "$WT" ] || fail 'mismatch must preserve the task and work'
   assert_not_contains "$out" "spawned $id" 'a mismatch must not report a successful spawn'
   pass 'Orca pane config-root mismatch is printed and its launched worker stops without deleting work'
@@ -461,6 +502,7 @@ PY
 
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
+test_launch_readback_matches_one_folder_under_two_names
 test_orca_launch_readback_stops_a_mismatched_worker
 
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
