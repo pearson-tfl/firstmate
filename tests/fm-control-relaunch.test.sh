@@ -2586,6 +2586,7 @@ test_only_a_delegated_descendant_runs_under_the_holders_lock() {
   # Every backend command the delegated action runs records whether it
   # inherited the owner token; only that action's own launches may carry it.
   mv "$dir/fakebin/tmux" "$dir/fakebin/tmux.real"
+  # shellcheck disable=SC2016 # The stub expands these when it runs.
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${FM_CONTROL_LOCK_OWNER:-unset}" >> "%s"\nexec "%s" "$@"\n' \
     "$dir/tmux-owner" "$dir/fakebin/tmux.real" > "$dir/fakebin/tmux"
   chmod +x "$dir/fakebin/tmux"
