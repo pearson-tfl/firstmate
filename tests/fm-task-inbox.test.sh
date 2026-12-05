@@ -495,7 +495,7 @@ test_ring_clears_stuck_automation_input_then_rings() {
 # word only squashes into a skill name is someone's and stays. The ring still
 # treats only steering doorbells as automation's own.
 test_held_doorbells_recognise_only_firstmate_operational_lines() {
-  local state op steer held
+  local state op steer held spaced
   state="$TMP_ROOT/held-operational/state"
   mkdir -p "$state"
   op=$(printf 'x' | FM_STATE_OVERRIDE="$state" bash "$ROOT/bin/fm-operational-input.sh" record watcher) \
@@ -511,6 +511,16 @@ test_held_doorbells_recognise_only_firstmate_operational_lines() {
       fail "text beyond firstmate's own doorbells must never be clearable: $held"
     fi
   done
+  # Squashing drops a space in this home's own inbox path; the clear restores it.
+  spaced="$TMP_ROOT/held operational/state"
+  mkdir -p "$spaced"
+  op=$(printf 'x' | FM_STATE_OVERRIDE="$spaced" bash "$ROOT/bin/fm-operational-input.sh" record watcher) \
+    || fail "the spaced operational doorbell could not be written"
+  inbox_lib "$spaced" fm_task_inbox_held_doorbells_only "$op" operational \
+    || fail "a doorbell naming this home's own record under a spaced path should be clearable"
+  if inbox_lib "$state" fm_task_inbox_held_doorbells_only "$op" operational; then
+    fail "a spaced path outside this home's own inbox must not be clearable"
+  fi
   if inbox_lib "$state" fm_task_inbox_held_by_automation "$op"; then
     fail "the ring must not treat an operational doorbell as a stuck steering doorbell"
   fi

@@ -1554,19 +1554,9 @@ ok - claude 2.1.337 (Claude Code): exit clears a restored operational-input door
 ok - claude 2.1.337 (Claude Code): exit's own interrupt restores the doorbell, and exit still stops the agent (attempt 1)
 ```
 
-Before this change, the same guard failed on the restored doorbell:
+Without the settle and the operational-input clear, the guard fails both cases: the restored case refuses with pending text, and the race case types `/exit` onto the restored doorbell, which Claude receives as a chat message, and reports `exit=unconfirmed`.
 
-```text
-not ok - claude 2.1.337 (Claude Code): restored: exit returned 1: error: task cstop's composer visibly holds pending text; refusing to type the /exit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'exit' (evidence: <evidence-dir>)
-```
-
-and, with `FM_CONTROL_EXIT_WAIT=10`, its race case read the composer before the restore and typed `/exit` onto the restored line, which Claude received as the chat message `…and handle its contents as Firstmate operational input./exit`:
-
-```text
-not ok - claude 2.1.337 (Claude Code): race-1: exit returned 1: error: exit-delivered cstop interrupt=delivered verified=agent-alive cancel=unconfirmed exit-command=delivered agent-state=alive exit=unconfirmed; the agent did not stop within 10s (evidence: <evidence-dir>)
-```
-
-`test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch` and `test_relaunch_reports_a_mismatched_replacement_it_could_not_stop` in `tests/fm-control-relaunch.test.sh` pin both outcomes without a harness, and `test_held_doorbells_recognise_only_firstmate_operational_lines` in `tests/fm-task-inbox.test.sh` pins which composer text may be cleared.
+`test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch`, `test_relaunch_stops_clearing_when_text_appears`, `test_relaunch_refuses_to_exit_into_an_unsettled_composer`, and `test_relaunch_reports_a_mismatched_replacement_it_could_not_stop` in `tests/fm-control-relaunch.test.sh` pin these outcomes without a harness, and `test_held_doorbells_recognise_only_firstmate_operational_lines` in `tests/fm-task-inbox.test.sh` pins which composer text may be cleared.
 
 ## Steering-inbox doorbell
 

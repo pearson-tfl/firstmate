@@ -549,7 +549,7 @@ fm_task_inbox_held_by_automation() {  # <held-text>
 # Claude restores its launch or resume prompt. bin/fm-control.sh's stop step
 # clears only this, because the record each doorbell announces stays durable.
 fm_task_inbox_held_doorbells_only() {  # <held-text> [operational]
-  local s doorbell pre suf opre osuf rest name lead kind
+  local s doorbell pre suf opre osuf rest name lead kind inbox path
   s=$(fm_task_inbox_squash "$1")
   [ -n "$s" ] || return 1
   doorbell=$(fm_task_inbox_squash "$(fm_task_inbox_doorbell_line /fm-no-such-dir/@/0.msg)") || return 1
@@ -574,8 +574,13 @@ fm_task_inbox_held_doorbells_only() {  # <held-text> [operational]
         rest=${s#"$opre"}
         name=${rest%%"$osuf"*}
         [ "$name" != "$rest" ] || return 1
+        # Squashing drops spaces from the record path; this home's own inbox
+        # restores them.
+        inbox=$(cd -P "$(fm_operational_home_state)/$FM_OPERATIONAL_RECORD_DIRNAME" 2>/dev/null && pwd -P) || inbox=
+        path=$name
+        [ -z "$inbox" ] || [ "$(fm_task_inbox_squash "$inbox")" != "${name%/*}" ] || path="$inbox/${name##*/}"
         fm_operational_doorbell_record_kind \
-          "$FM_OPERATIONAL_DOORBELL_PREFIX$name$FM_OPERATIONAL_DOORBELL_SUFFIX" kind || return 1
+          "$FM_OPERATIONAL_DOORBELL_PREFIX$path$FM_OPERATIONAL_DOORBELL_SUFFIX" kind || return 1
         s=${rest#"$name$osuf"}
         continue
         ;;

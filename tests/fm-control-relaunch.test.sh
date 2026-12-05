@@ -127,7 +127,21 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
-        C-u) : > "$D/composer" ;;
+        C-u)
+          # FM_FAKE_CU_ROW=<n>: one press clears only the last <n> characters,
+          # as Claude's clears one row of a wrapped line; FM_FAKE_CU_TYPED is
+          # then typed once, as a person might between presses.
+          if [ -n "${FM_FAKE_CU_ROW:-}" ]; then
+            c=$(cat "$D/composer")
+            n=$((${#c} - FM_FAKE_CU_ROW)); [ "$n" -gt 0 ] || n=0
+            printf '%s' "${c:0:n}" > "$D/composer"
+            if [ -n "${FM_FAKE_CU_TYPED:-}" ] && [ ! -e "$D/typed" ]; then
+              printf '%s' "$FM_FAKE_CU_TYPED" >> "$D/composer"; : > "$D/typed"
+            fi
+          else
+            : > "$D/composer"
+          fi
+          ;;
         # The interrupted prompt comes back into the composer only after a
         # few more screen reads, as Claude restores it a moment after Escape.
         Escape) [ ! -s "$D/restorable" ] || printf '3' > "$D/restore-countdown" ;;
@@ -168,6 +182,11 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    # FM_FAKE_COMPOSER_FLICKER=1: after an interrupt the composer changes on
+    # every read, so it never settles.
+    if [ -n "${FM_FAKE_COMPOSER_FLICKER:-}" ] && grep -qx Escape "$D/keys"; then
+      if [ -s "$D/composer" ]; then : > "$D/composer"; else printf 'x' > "$D/composer"; fi
+    fi
     if [ -s "$D/restore-countdown" ]; then
       n=$(($(cat "$D/restore-countdown") - 1))
       if [ "$n" -gt 0 ]; then printf '%s' "$n" > "$D/restore-countdown"; else rm -f "$D/restore-countdown"; mv "$D/restorable" "$D/composer"; fi
@@ -732,6 +751,24 @@ test_relaunch_clears_a_leftover_doorbell_before_exit() {
   assert_grep 'C-u' "$dir/fake/keys" "the leftover doorbell must be cleared before the exit command"
   assert_grep '/exit' "$dir/fake/literal" "the exit command must be typed once the composer is proven empty"
   pass "fm-control relaunch: a leftover steering doorbell is cleared, not a refusal"
+}
+
+# Text that appears while the clear presses C-u row by row is someone's, so
+# the clear stops, the stop refuses, and that text is never typed onto.
+test_relaunch_stops_clearing_when_text_appears() {
+  local dir out rc
+  dir=$(new_case doorbell-typed rl47)
+  add_ship_task "$dir" rl47 claude
+  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl47.inbox/001.msg" ) > "$dir/fake/composer" \
+    || fail "the doorbell line could not be rendered"
+
+  out=$(FM_FAKE_CU_ROW=60 FM_FAKE_CU_TYPED=' and fix the docs' run_control "$dir" rl47 relaunch --note "typed mid-clear"); rc=$?
+
+  expect_code 1 "$rc" "text typed during the clear must refuse the stop"$'\n'"$out"
+  [ "$(grep -c '^C-u$' "$dir/fake/keys")" = 1 ] || fail "the clear must stop at the first read that is not a shorter prefix: $out"
+  assert_contains "$(cat "$dir/fake/composer")" 'and fix the docs' "the typed text must be left in place"
+  assert_no_grep '/exit' "$dir/fake/literal" "the exit command must not be typed onto the typed text"
+  pass "fm-control relaunch: text that appears mid-clear stops the clear and refuses"
 }
 
 # Anything beyond firstmate's own doorbell lines may be someone's draft, so the
@@ -3592,6 +3629,7 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_clears_a_leftover_doorbell_before_exit
 test_relaunch_keeps_a_doorbell_with_added_text
+test_relaunch_stops_clearing_when_text_appears
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_preserves_durable_task_metadata
 test_relaunch_restarts_the_required_skill_proof_window
@@ -4259,19 +4297,42 @@ test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch() {
   mkdir -p "$dir/requested-root" "$dir/home/config"
   printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
   fm_test_claude_launch_readback "$dir/fakebin"
-  out=$(FM_FAKE_RESTORE_PROMPT=1 FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$dir/wt" \
+  out=$(FM_FAKE_CU_ROW=60 FM_FAKE_RESTORE_PROMPT=1 FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$dir/wt" \
     FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
     run_control "$dir" "$id" relaunch --note 'Continue the existing task.' --model opus 2>&1); rc=$?
   expect_code 1 "$rc" "a mismatched replacement must fail its relaunch: $out"
   assert_grep 'Escape' "$dir/fake/keys" 'the busy replacement must be interrupted, which restores its prompt'
   [ ! -e "$dir/fake/restorable" ] || fail "the prompt was never restored, so this case proves nothing: $out"
-  assert_grep 'C-u' "$dir/fake/keys" 'the restored doorbell must be cleared'
+  [ "$(grep -c '^C-u$' "$dir/fake/keys")" -gt 1 ] || fail "the wrapped doorbell must be cleared one row per press: $out"
   [ "$(cat "$dir/fake/command")" = zsh ] || fail "the replacement was not stopped: $(cat "$dir/fake/composer") $out"
   assert_contains "$(tail -n 1 "$dir/home/state/$id.status")" 'LAUNCH MISMATCH; the mismatched worker was stopped' \
     'the status record must say the mismatched worker was stopped'
   pass 'relaunch clears a restored resume doorbell and stops its mismatched replacement'
 }
 test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch
+
+# A composer that never settles after the interrupt may still be refilling, so
+# the stop refuses rather than type its exit command, and says so.
+test_relaunch_refuses_to_exit_into_an_unsettled_composer() {
+  local dir out rc id=readback-unsettled
+  dir=$(new_case readback-unsettled "$id")
+  add_ship_task "$dir" "$id"
+  fm_fake_exit0 "$dir/fakebin" claude
+  mkdir -p "$dir/requested-root" "$dir/home/config"
+  printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
+  fm_test_claude_launch_readback "$dir/fakebin"
+  out=$(FM_FAKE_COMPOSER_FLICKER=1 FM_CONTROL_SETTLE_WAIT=0.1 FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" \
+    FM_READBACK_WT="$dir/wt" FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
+    run_control "$dir" "$id" relaunch --note 'Continue the existing task.' --model opus 2>&1); rc=$?
+  expect_code 1 "$rc" "an unsettled composer must fail the relaunch: $out"
+  assert_contains "$out" 'kept changing' 'the refusal must say the composer never settled'
+  # The one /exit is the original agent's ordinary stop before the relaunch.
+  [ "$(grep -cx /exit "$dir/fake/literal")" = 1 ] || fail "no exit command may be typed into an unsettled composer: $out"
+  assert_contains "$(tail -n 1 "$dir/home/state/$id.status")" 'could NOT be proven stopped' \
+    'the status record must say the mismatched worker may still be running'
+  pass 'relaunch refuses to type an exit into a composer that never settles'
+}
+test_relaunch_refuses_to_exit_into_an_unsettled_composer
 
 # A mismatched replacement that does not act on its exit command is still
 # running: the transaction says so, never that no agent is running.

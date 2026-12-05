@@ -891,10 +891,11 @@ clear_leftover_doorbell() {
 # 0.2-0.5s after the interrupt key (verified on Claude Code 2.1.337), so a read
 # straight after the key sees an empty composer that then refills and turns
 # the typed exit command into a chat message. Wait until the composer has read
-# the same for COMPOSER_SETTLE seconds, within SETTLE_WAIT.
+# the same for COMPOSER_SETTLE seconds; fail when it is still changing
+# SETTLE_WAIT seconds after the interrupt.
 settle_composer() {
   local last='' now same=0 elapsed=0
-  while awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}'; do
+  while awk -v e="$elapsed" -v t="$SETTLE_WAIT" -v w="$COMPOSER_SETTLE" 'BEGIN{exit !(e < t + w)}'; do
     now=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || now=unknown
     if [ "$now" = "$last" ]; then
       same=$(awk -v s="$same" -v p="$POLL" 'BEGIN{printf "%.3f", s + p}')
@@ -906,6 +907,7 @@ settle_composer() {
     sleep "$POLL"
     elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
   done
+  return 1
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
@@ -973,7 +975,8 @@ do_exit() {
           ;;
         alive)
           interrupt_result="delivered verified=agent-alive cancel=$cancel"
-          settle_composer
+          settle_composer \
+            || die "task $ID's composer kept changing for ${SETTLE_WAIT}s after the interrupt, so a restored prompt may still arrive; refusing to type the $(fm_control_exit_command "$HARNESS" "$OPENCODE_MAJOR") exit command onto it. Retry '$VERB'"
           ;;
         missing) die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped" ;;
         *) die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped" ;;
