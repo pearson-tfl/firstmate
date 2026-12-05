@@ -2783,9 +2783,7 @@ These portable and onboarding checks do not claim a production seat restart on t
 Verified on 2026-12-05 on Linux x86_64 with Bash 5.3.9 and Python 3.14.4:
 
 ```sh
-PATH=/usr/local/bin:$PATH bash tests/fm-wake-queue.test.sh
-PATH=/usr/local/bin:$PATH bash tests/fm-orca-agent-check.test.sh
-PATH=/usr/local/bin:$PATH bash tests/fm-control-relaunch.test.sh
+PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-wake-queue.test.sh tests/fm-orca-agent-check.test.sh tests/fm-control-relaunch.test.sh
 ```
 
 The Orca transport is synthetic; a compiled native test process carries the real kernel handle and session facts.
