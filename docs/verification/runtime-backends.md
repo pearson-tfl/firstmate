@@ -15,18 +15,19 @@ Their recorded model context contained the selector, not the supervisor contract
 A normally seeded and launched Pi secondmate read the entire supervisor contract and received the real session-start digest before idling.
 Full transcripts and task-specific commands remain private task evidence rather than maintained documentation.
 
-Verified on Linux on 2026-12-05 with Claude Code 2.1.337 and its default Sonnet 5.5: a normally seeded Claude secondmate read the complete supervisor contract as its first model tool action and received the real native session-start digest.
-After native `/clear`, its first model tool action again read the entire contract before any inbox or other action.
-The clear hook delivered a 1,462-byte mandatory read pointer inline, rather than a contract-sized persisted-output preview.
+Verified on Linux on 2026-12-05 with Claude Code 2.1.337 and its default Sonnet 5.5: a normally seeded Claude secondmate read the complete supervisor contract before any model command or other non-read action and received the real native session-start digest.
+After native `/clear`, it again read the entire contract before any non-read model action.
+The verification criterion permits earlier or parallel file reads and rejects commands or other non-read work before the complete contract.
+Both startup and clear hooks delivered mandatory read pointers inside the 2,000-byte preview, rather than contract-sized persisted-output previews.
 The native refresh procedure is normal `fm-home-seed --no-projects` and `fm-spawn --secondmate --harness claude`, followed by `/clear` through the recorded endpoint and a neutral reconciliation request; full commands and both complete transcripts remain private.
-Recheck that behaviour in an authorized scratch home after a Claude upgrade; the portable regression below proves preview-sized delivery for both clear and compaction, including an unchanged contract and contract-only drift, but does not replace the real model read:
+Recheck that behaviour in an authorized scratch home after a Claude upgrade; the portable regression below proves preview-sized delivery at startup, clear and compaction, including an unchanged contract and contract-only drift, but does not replace the real model read:
 
 ```sh
 bash bin/fm-test-run.sh tests/fm-session-start.test.sh tests/fm-sessionstart-nudge.test.sh
 ```
 
 ```text
-ok - Claude clear and compact require a full contract read through a preview-sized hook pointer
+ok - Claude startup, clear and compact require a full contract read through a preview-sized hook pointer
 ```
 
 The token-free discovery guard refreshes the narrower Pi guarantee by observing the installed harness's assembled prompt before a provider request:
