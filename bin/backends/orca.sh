@@ -266,41 +266,29 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
 
-# Reclaim only a unique, connected local pane in the recorded workspace.
+# Reclaim the recorded terminal, or a pane with its exact live native session.
+# Placement and a sole shell are never identity. The kernel picker owns proof.
 # Orca lists a live PTY as orphaned when its renderer tab/leaf is not
 # mounted (typical after an app restart). connected still means the PTY
 # accepts input; terminal switch remounts that unique pane, then the
 # listing must show orphaned false. Exit 3 means there are no terminals;
 # every ambiguous/incomplete answer refuses (1), never authorizing a
 # fresh terminal beside a restored one.
-fm_backend_orca_restore_pick() {  # <worktree-id> <worktree-path>  -> handle<TAB>true|false
-  node -e '
-const fs = require("fs");
-try {
-  const d = JSON.parse(fs.readFileSync(0, "utf8")), r = d.result;
-  if (d.ok !== true || !r || r.truncated || !Array.isArray(r.terminals)) process.exit(1);
-  if (r.terminals.length === 0) process.exit(3);
-  if (r.terminals.length !== 1) process.exit(1);
-  const t = r.terminals[0];
-  if (t.worktreeId !== process.argv[1] || t.worktreePath !== process.argv[2] ||
-      t.executionHostId !== "local" || t.connected !== true || typeof t.orphaned !== "boolean" ||
-      typeof t.handle !== "string" || !/^term[_-][A-Za-z0-9_-]+$/.test(t.handle)) process.exit(1);
-  process.stdout.write(t.handle + "\t" + String(t.orphaned));
-} catch (_) { process.exit(1); }
-' "$1" "$2"
+fm_backend_orca_restore_pick() {  # <worktree-id> <path> <recorded-handle> [harness session] -> handle<TAB>true|false
+  python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" restore-pick "$@"
 }
 
-fm_backend_orca_restore_target() {  # <worktree-id> <worktree-path>
+fm_backend_orca_restore_target() {  # <worktree-id> <path> <recorded-handle> [harness session]
   local out pick handle orphaned
   out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
-  pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$1" "$2") || return
+  pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$@") || return
   handle=${pick%%$'\t'*}
   orphaned=${pick#*$'\t'}
   if [ "$orphaned" = true ]; then
     out=$(fm_backend_orca_cli terminal switch --terminal "$handle" --json) || return 1
     printf '%s' "$out" | fm_backend_orca_json_ok || return 1
     out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
-    pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$1" "$2") || return 1
+    pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$@") || return 1
     [ "${pick%%$'\t'*}" = "$handle" ] || return 1
     [ "${pick#*$'\t'}" = false ] || return 1
   fi
@@ -330,7 +318,7 @@ fm_backend_orca_restore_prompt() {  # <screen>
 # environments, old log PIDs, cwd alone, or the number of historical rows.
 fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
   local target verdict screen nonce probe out proof pid tty i
-  target=$(fm_backend_orca_restore_target "$2" "$3") || return 1
+  target=$(fm_backend_orca_restore_target "$2" "$3" "$1") || return 1
   [ "$target" = "$1" ] || return 1
   verdict=$(fm_backend_orca_exact_agent_state "$1" "$4") || true
   [ "$verdict" = empty ] || return 1
@@ -353,7 +341,7 @@ if (matches.length !== 1) process.exit(1);
 process.stdout.write(matches[0][1] + "\t" + matches[0][2]);
 ' "$nonce") || continue
     pid=${proof%%$'\t'*} tty=${proof#*$'\t'}
-    target=$(fm_backend_orca_restore_target "$2" "$3") || return 1
+    target=$(fm_backend_orca_restore_target "$2" "$3" "$1") || return 1
     [ "$target" = "$1" ] || return 1
     [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
     verdict=$(fm_backend_orca_exact_agent_state "$1" shell "$pid" "$tty" "$3") || return 1

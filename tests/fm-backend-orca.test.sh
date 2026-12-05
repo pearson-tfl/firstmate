@@ -944,7 +944,7 @@ C
   pass 'spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal'
 }
 
-test_failed_resume_rebinds_meta_to_the_live_orca_pane() {
+test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
   local id=orcarebindz1 proj wt state data config out rc
   proj="$TMP_ROOT/rebind-project"; wt="$TMP_ROOT/rebind-wt"
   state="$TMP_ROOT/rebind-state"; data="$TMP_ROOT/rebind-data"
@@ -989,11 +989,13 @@ SH
     python3 "$ROOT/tests/orca-shell-fixture.py" term-live \
     "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
   expect_code 1 "$rc" "resume without a live agent should fail: $out"
-  assert_grep 'terminal=term-live' "$state/$id.meta" \
-    "a failed resume must record the unique live Orca pane, not the stale handle"$'\n'"$out"$'\n'"$(cat "$state/$id.meta")"
-  assert_no_grep 'terminal=term-stale' "$state/$id.meta" "stale handle must not remain after a failed resume"
+  assert_contains "$out" 'term-live' 'refusal must name the unverified pane'
+  assert_grep 'terminal=term-stale' "$state/$id.meta" 'failed proof must preserve the recorded seat identity'
+  if grep -Eq 'terminal (send|switch|create|close)' "$LOG"; then
+    fail 'an unrecognized shell must not be probed, remounted, replaced or closed'
+  fi
   rm -rf "/tmp/fm-$id"
-  pass 'failed Orca resume rebinds the task record to the unique live pane'
+  pass 'owner resume refuses an unrecognized sole shell without rebinding metadata or sending input'
 }
 
 # Real Orca worktree create opens a first untitled terminal and omits its
@@ -1081,6 +1083,9 @@ SH
     case "$restore" in
       no-terminals) printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/1.out" ;;
       ambiguous) printf '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-b"}]}}\n' > "$RESP/1.out" ;;
+      foreign-shell)
+        printf '{"ok":true,"result":{"terminals":[{"handle":"term-audit","worktreeId":"repo-home::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$subhome" "$subhome" > "$RESP/1.out"
+        ;;
     esac
     offset=1
   fi
@@ -1101,6 +1106,15 @@ SH
     "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" "sh '$subhome/bin/seat-env'" --backend orca --secondmate 2>&1 )
   status=$?
   set +e
+  if [ "$restore" = foreign-shell ]; then
+    expect_code 1 "$status" "a foreign plain shell must not be adopted as the seat: $out"
+    assert_contains "$out" 'term-audit' 'refusal must identify the foreign pane'
+    assert_grep 'terminal=term-old' "$state/$id.meta" 'foreign pane must not replace the durable seat identity'
+    assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1fsend' 'foreign pane must receive no input'
+    assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1fclose' 'foreign pane must not be closed'
+    pass 'secondmate respawn refuses the unrelated sole shell by name, leaving identity and input untouched'
+    return
+  fi
   if [ "$restore" = ambiguous ]; then
     expect_code 1 "$status" "ambiguous restored panes should refuse a competing terminal: $out"
     assert_contains "$out" "Orca's restored panes for $id are ambiguous" \
@@ -2231,14 +2245,16 @@ test_dispatcher_sources_orca_and_routes_primitives() {
   pass "fm-backend dispatcher: accepts orca and routes capture through bin/backends/orca.sh"
 }
 
-test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
+test_restore_target_selects_the_recorded_pane_in_the_exact_workspace() {
   local out rc mode rows mounted log
   orca_case restore-target
   mounted='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
-  for mode in unique unique-orphan duplicate remote truncated wrong-workspace disconnected; do
+  for mode in unique unique-orphan own-with-foreign foreign-only duplicate remote truncated wrong-workspace disconnected; do
     rows=$mounted
     case "$mode" in
       unique-orphan) rows=${mounted/\"orphaned\":false/\"orphaned\":true} ;;
+      own-with-foreign) rows="${mounted/term-restored/term-audit},$mounted" ;;
+      foreign-only) rows=${mounted/term-restored/term-audit} ;;
       duplicate) rows="$mounted,$mounted" ;;
       remote) rows=${mounted/local/remote} ;;
       wrong-workspace) rows=${mounted/wt-exact/wt-other} ;;
@@ -2252,10 +2268,10 @@ test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
     fi
     : > "$LOG"
     out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat' "$ROOT" 2>/dev/null); rc=$?
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat term-restored' "$ROOT" 2>/dev/null); rc=$?
     log=$(cat "$LOG")
     case "$mode" in
-      unique|unique-orphan)
+      unique|unique-orphan|own-with-foreign)
         expect_code 0 "$rc" "one restored $mode pane should be reclaimed: $out"
         [ "$out" = term-restored ] || fail "wrong restored handle for $mode: $out"
         ;;
@@ -2271,10 +2287,81 @@ test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace() {
         "$mode must not remount a pane"
     fi
   done
-  pass 'restore target is unique, complete, local, connected and in the recorded workspace; an orphaned connected pane is remounted then adopted'
+  pass 'restore target matches recorded identity and exact local placement despite foreign panes; only its connected orphan is remounted'
 }
 
-test_restore_target_requires_one_connected_local_pane_in_the_exact_workspace
+# A real native process supplies kernel handle/harness/session identity; Orca
+# remains the external boundary fixture. No vendor banner proves adoption.
+test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane() {
+  local mode home seat state config id sid out rc pid harness session handle recorded
+  sid=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b
+  orca_case native-seat-identity
+  cat > "$CASE_DIR/agent.c" <<'C'
+#include <unistd.h>
+int main(void) { sleep(120); return 0; }
+C
+  cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile native identity fixture'
+  cp "$CASE_DIR/claude" "$CASE_DIR/codex"
+  cp "$CASE_DIR/claude" "$CASE_DIR/omp"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-audit","worktreeId":"repo-seat::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false},{"handle":"term-seat","worktreeId":"repo-seat::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  for mode in recorded changed wrong-session wrong-harness omp; do
+    home="$CASE_DIR/case-$mode/home"; seat="$CASE_DIR/case-$mode/seat"
+    state="$home/state"; config="$home/config"; id="seat-$mode"
+    mkdir -p "$state" "$config" "$home/data" "$seat/state" "$seat/data"
+    printf '%s\n' "$id" > "$seat/.fm-secondmate-home"
+    printf 'claude\n' > "$config/secondmate-harness"
+    touch "$state/.last-watcher-beat"
+    recorded='term-old'; harness=claude; session=$sid; handle='term-seat'
+    case "$mode" in
+      recorded) recorded='term-seat' ;;
+      wrong-session) session=11111111-1111-4111-8111-111111111111 ;;
+      wrong-harness) harness=codex ;;
+      omp) harness=omp ;;
+    esac
+    printf '%s\n' "window=fm-$id" "endpoint_task_id=$id" 'backend=orca' 'kind=secondmate' \
+      'harness=claude' "home=$seat" "worktree=$seat" "project=$seat" \
+      "orca_worktree_id=repo-seat::$seat" "terminal=$recorded" "agent_session_id=$sid" > "$state/$id.meta"
+    ORCA_TERMINAL_HANDLE="$handle" "$CASE_DIR/$harness" --resume "$session" >/dev/null 2>&1 &
+    pid=$!
+    : > "$LOG"
+    out=$(HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+      RESTORE_WORKSPACE="$seat" FM_ORCA_LOG="$LOG" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 \
+      bash "$ROOT/bin/fm-spawn.sh" "$id" "$seat" --backend orca --secondmate 2>&1); rc=$?
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    case "$mode" in
+      recorded|changed)
+        expect_code 0 "$rc" "must find the seat by recorded handle or native session ($mode): $out"
+        assert_contains "$out" "already-resumed $id" 'must preserve the existing conversation'
+        assert_grep 'terminal=term-seat' "$state/$id.meta" 'must bind only the seat pane'
+        ;;
+      *)
+        expect_code 1 "$rc" "foreign $mode must not become the seat: $out"
+        assert_contains "$out" 'term-seat' 'refusal must name unverified panes'
+        assert_grep 'terminal=term-old' "$state/$id.meta" 'must preserve identity after failed proof'
+        ;;
+    esac
+    if grep -Eq 'terminal (send|switch|create|close)' "$LOG"; then
+      fail "native identity reconciliation must not type, replace or close a pane ($mode)"
+    fi
+  done
+  pass 'secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions'
+}
+
+test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
+test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
+test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
 test_capture_reads_terminal_tail_json
 test_capture_returns_cleared_screen_rows_with_spaces
 test_capture_refuses_reads_not_from_the_drawn_screen
@@ -2317,7 +2404,7 @@ test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
 test_spawn_writes_orca_metadata_and_launches_harness codex
 test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal
-test_failed_resume_rebinds_meta_to_the_live_orca_pane
+test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity
 test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_secondmate_opens_terminal_in_home ambiguous

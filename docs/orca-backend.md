@@ -180,8 +180,9 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 If the terminal keeps running after that wait but Orca no longer lists the agent on it, only the shell the agent left is running, and Firstmate closes that terminal as a last resort; it never closes a terminal Orca still lists an agent on (fake Orca).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
-It accepts exactly one connected local terminal in the recorded workspace.
-An Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete, ambiguous or foreign listings refuse without input (fake Orca).
+It selects a connected local terminal in the recorded workspace by its recorded handle, or, if that handle is absent, by its exact live native harness and session identity; being the only terminal is not proof of seat ownership.
+A foreign pane can coexist with the identified seat, but an unrecognized shell under a new handle refuses by name without rebinding the record or receiving input (fake Orca).
+An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
 A restored idle login shell can retain history; it is reused through the normal launch and scoped workspace-trust preflight without opening another terminal (real PTY shell, synthetic Orca).
 The exact-handle identity probe and kernel checks are owned by `fm_backend_orca_restore_shell` in `bin/backends/orca.sh`; a probe may run, but failed proof never resumes an agent.

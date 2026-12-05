@@ -1383,14 +1383,14 @@ PY
 }
 
 # A failed resume may have opened or remounted an Orca pane the record
-# still names by the previous handle. Point terminal= at the unique live pane.
+# still names by the previous handle. Rebind only with recorded/native identity.
 rebind_failed_resume_orca_terminal() {
   local worktree candidate
   [ "$BACKEND" = orca ] || return 0
   [ "$RESUME" = 1 ] || return 0
   worktree=$(fm_meta_get "$META" orca_worktree_id)
   [ -n "$worktree" ] || return 0
-  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT") || return 0
+  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT" "$T" "$HARNESS" "$RESUME_SESSION_ID") || return 0
   [ "$candidate" != "$(fm_meta_get "$META" terminal)" ] || return 0
   rewrite_task_terminal "$candidate" || return 1
   T=$candidate
@@ -1514,10 +1514,10 @@ reconcile_orca_restore() {
   fi
   case "$HARNESS" in claude|codex) ;; *) return 1 ;; esac
   worktree=$(fm_meta_get "$META" orca_worktree_id)
-  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT"); rc=$?
+  session=$(fm_meta_get "$META" agent_session_id)
+  candidate=$(fm_backend_orca_restore_target "$worktree" "$WT" "$T" "$HARNESS" "$session"); rc=$?
   [ "$rc" != 3 ] || return 1
   [ "$rc" = 0 ] || die "cannot identify exactly one connected restored pane for $ID in its recorded workspace; no terminal was opened or sent input"
-  session=$(fm_meta_get "$META" agent_session_id)
   if [ "$candidate" != "$T" ]; then
     rewrite_task_terminal "$candidate" \
       || die "could not rebind $ID to its restored pane"

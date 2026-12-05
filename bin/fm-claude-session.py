@@ -4,8 +4,8 @@
 Usage: fm-claude-session.py ROOT SESSION WORKTREE [idle]
        fm-claude-session.py transcript-root SESSION ROOT [ROOT...]
 Print the sole live native PID matching the exact conversation and local copy.
-transcript-root prints the unique config dir whose projects/*/<session>.jsonl
-exists, or names every candidate on stderr when that is not unique.
+transcript-root prints the first config dir for the unique physical projects
+store containing */<session>.jsonl, or names every candidate on ambiguity.
 Never infer a successful resume from launch arguments or rendered banners.
 """
 import json
@@ -64,10 +64,10 @@ def transcript_roots(session, roots):
         root = Path(raw).resolve()
         label = str(root)
         named.append(label)
-        if label in seen:
+        projects = (root / "projects").resolve()
+        if projects in seen:
             continue
-        seen.add(label)
-        projects = root / "projects"
+        seen.add(projects)
         if not projects.is_dir():
             continue
         for child in projects.iterdir():

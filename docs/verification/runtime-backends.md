@@ -2740,6 +2740,38 @@ On a PATH without either restore harness, the same guard printed `skip: live: co
 With `FM_ORCA_AGENT_CHECK_LIVE_E2E=1` it instead printed `not ok - FM_ORCA_AGENT_CHECK_LIVE_E2E was requested but codex is not installed` and exited 1.
 These are capability and requested-run results, not native-identity passes.
 
+### Orca restore seat identity with foreign panes
+
+Verified on 2026-12-05 on Linux x86_64 with Bash 5.3.9 and Python 3.14.4:
+
+```sh
+PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh tests/fm-claude-session.test.sh
+```
+
+The Orca transport is synthetic; compiled native test processes carry real kernel handle, harness and session facts.
+The secondmate spawn executable selects the recorded seat among foreign panes, recognizes its exact native session after a handle change, and refuses a different session, a different harness or an unrelated sole plain shell without sending input or rebinding metadata.
+Representative output:
+
+```text
+ok - secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions
+ok - secondmate respawn refuses the unrelated sole shell by name, leaving identity and input untouched
+ok - owner resume refuses an unrecognized sole shell without rebinding metadata or sending input
+```
+
+The transcript-root executable additionally accepts two config roots whose projects directories resolve to one store, preserving the first config root, while genuinely separate stores still refuse as ambiguous.
+The token-free native guard was also refreshed on the same host with Claude Code 2.1.337 and codex-cli 0.172.0:
+
+```sh
+PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
+```
+
+```text
+ok - claude 2.1.337 (Claude Code) exact-handle process identity is live (no prompt submitted)
+ok - codex codex-cli 0.172.0 exact-handle process identity is live (no prompt submitted)
+```
+
+These portable and onboarding checks do not claim a production seat restart on the macOS Orca app.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.

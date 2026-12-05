@@ -3824,6 +3824,26 @@ SH
   for backup in "$dir/home/state/$id.composer."*.txt; do
     [ ! -s "$backup" ] || cmp -s "$dir/expected-draft" "$backup" || fail "failure lost saved text"
   done
+  # A non-shared source login is a known limitation: prove the refusal is
+  # before stop/draft capture, rather than silently pretending the target can
+  # see a conversation that exists only under the recorded private root.
+  local private_root="$dir/private-login"
+  mkdir -p "$private_root/sessions" "$private_root/projects/test"
+  cp "$root/sessions/$$.json" "$private_root/sessions/$$.json"
+  mv "$root/projects/test/$sid.jsonl" "$private_root/projects/test/$sid.jsonl"
+  awk -F= -v root="$private_root" '
+    $1 == "account" { print "account=ordinary"; next }
+    $1 == "account_root" { print "account_root=" root; next }
+    { print }
+  ' "$dir/meta-with-bridge" > "$dir/home/state/$id.meta"
+  cp "$dir/expected-draft" "$dir/fake/composer"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" account 4); rc=$?
+  expect_code 1 "$rc" "unshared source transcript must not claim a successful account move: $out"
+  assert_contains "$out" "session $sid has no shared transcript; the session remains running" 'known unshared-store limitation must be explicit'
+  assert_not_contains "$(cat "$dir/fake/literal")" '/exit' 'unshared-store refusal must not stop the source session'
+  cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail 'unshared-store refusal changed the draft'
+  pass 'fm-control account: private source transcript reproduces the no-shared-transcript refusal before stop'
   unset FM_FAKE_EDITOR_HELPER FM_FAKE_ACCOUNT_ID FM_FAKE_NATIVE_PID
   pass "fm-control account: same session, exact draft, no prompt, durable pin, legacy/empty paths, failure recovery"
 }

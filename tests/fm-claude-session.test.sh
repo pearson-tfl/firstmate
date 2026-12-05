@@ -77,6 +77,17 @@ none = run(recorded, ordinary)
 assert none.returncode == 0, none.stderr
 assert none.stdout.strip() == str(ordinary.resolve()), none.stdout
 
+# Distinct config roots can still be one physical transcript store.
+recorded.mkdir()
+(recorded / 'projects').symlink_to(ordinary / 'projects', target_is_directory=True)
+shared = run(recorded, ordinary)
+assert shared.returncode == 0, shared.stderr
+assert shared.stdout.strip() == str(recorded.resolve()), shared.stdout
+reverse = run(ordinary, recorded)
+assert reverse.returncode == 0, reverse.stderr
+assert reverse.stdout.strip() == str(ordinary.resolve()), reverse.stdout
+(recorded / 'projects').unlink()
+
 plant(recorded)
 both = run(recorded, ordinary)
 assert both.returncode != 0, both.stdout

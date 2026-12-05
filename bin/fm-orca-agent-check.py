@@ -4,12 +4,17 @@
 Agent: <handle> <claude|codex> [session-id]; kernel environment plus native
 resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty returned
 by a nonce probe through that exact terminal, never inferred from its screen.
+Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
+read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
+an empty list. A changed handle requires exact live native session identity.
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
 """
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -144,7 +149,43 @@ def check(handle, harness, session=''):
     return 'unverified' if matches or unreadable else 'empty'
 
 
+def restore_pick(worktree, workspace, recorded, harness='', session=''):
+    data = json.load(sys.stdin)
+    result = data.get('result', {})
+    terminals = result.get('terminals')
+    if data.get('ok') is not True or result.get('truncated') or not isinstance(terminals, list):
+        raise ValueError('incomplete Orca terminal listing')
+    if not terminals:
+        return 3
+
+    def placed(terminal):
+        return (terminal.get('worktreeId') == worktree and terminal.get('worktreePath') == workspace
+                and terminal.get('executionHostId') == 'local' and terminal.get('connected') is True
+                and isinstance(terminal.get('orphaned'), bool)
+                and isinstance(terminal.get('handle'), str)
+                and re.fullmatch(r'term[_-][A-Za-z0-9_-]+', terminal['handle']))
+
+    matches = [t for t in terminals if t.get('handle') == recorded]
+    if not matches and session and harness in ('claude', 'codex'):
+        # An idle shell proves placement, not seat identity. Only a live native
+        # process can carry the recorded session across a changed Orca handle.
+        matches = [t for t in terminals if placed(t) and check(t['handle'], harness, session) == 'alive']
+    if len(matches) != 1 or not placed(matches[0]):
+        names = ', '.join(str(t.get('handle', '<unknown>')) for t in terminals)
+        raise ValueError(f'no unique proven Orca terminal for {recorded}; refusing unverified panes: {names}')
+    terminal = matches[0]
+    print(terminal['handle'] + '\t' + str(terminal['orphaned']).lower())
+    return 0
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['restore-pick']:
+        try:
+            rc = restore_pick(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+            print('error: ' + str(error), file=sys.stderr)
+            rc = 1
+        raise SystemExit(rc)
     shell_mode = len(sys.argv) == 6 and sys.argv[2] == 'shell'
     if not shell_mode and not 3 <= len(sys.argv) <= 4:
         raise SystemExit('usage: fm-orca-agent-check.py <handle> <claude|codex> [session-id] '
