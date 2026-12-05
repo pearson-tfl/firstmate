@@ -2778,6 +2778,30 @@ ok - codex codex-cli 0.172.0 exact-handle process identity is live (no prompt su
 
 These portable and onboarding checks do not claim a production seat restart on the macOS Orca app.
 
+### Orca second-mate liveness restore under the control lock
+
+Verified on 2026-12-05 on Linux x86_64 with Bash 5.3.9 and Python 3.14.4:
+
+```sh
+PATH=/usr/local/bin:$PATH bash tests/fm-wake-queue.test.sh
+PATH=/usr/local/bin:$PATH bash tests/fm-orca-agent-check.test.sh
+PATH=/usr/local/bin:$PATH bash tests/fm-control-relaunch.test.sh
+```
+
+The Orca transport is synthetic; a compiled native test process carries the real kernel handle and session facts.
+The watcher's timed liveness relaunch of a seat whose recorded terminal reads exited reaches the spawn restore guard, which delegates owner `resume` under the watcher's own control lock; the record rebinds to the pane running the recorded session and no terminal is opened, closed, switched or sent input.
+A holder's undelegated child still refuses on that lock.
+The restore picker prefers the pane carrying the exact live session over a still-listed recorded pane, and refuses while any pane in the workspace holds an unverified agent process.
+Representative output:
+
+```text
+ok - watch liveness: an Orca seat resumed in a new terminal is rebound under the watcher's own lock, nothing started
+ok - fm-control: only the action its holder delegates runs under a held control lock
+ok - kernel liveness requires a live process on the exact handle/session; owner resume rebinds without starting a copy
+```
+
+These checks do not claim a production seat restart on the macOS Orca app.
+
 ### Orca drawn-screen read
 
 The read semantics the adapter relies on were observed on 2026-11-23 against Orca 1.4.271 (`orca status --json` `result.runtime.appVersion`), on a scratch `orca serve` runtime with its own profile on macOS, in a plain zsh terminal after `clear; seq 1 100`.
