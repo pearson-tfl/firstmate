@@ -125,8 +125,9 @@ fm_park_output_new() {
 # fm_park_output_sweep <state-dir> <harness> <recorded-owner-pid>
 # Remove each capture file whose hook pid is not alive, and record each removal
 # in state/.park-output-sweep.log (capped). A legacy file (no pid in its name)
-# is kept while <recorded-owner-pid> is alive: only the recorded owner reads its
-# capture, since a superseded park stands down before reading. Sweeps serialize
+# goes only once <recorded-owner-pid> is dead and the file is older than the
+# 28800s Stop-hook timeout both harnesses register (.agents/hooks.json,
+# .cursor/hooks.json), which bounds the park that made it. Sweeps serialize
 # on state/.park-output-sweep.lock (bin/fm-wake-lib.sh); a busy lock skips this
 # sweep for the next park.
 # shortcut: a dead hook's reused pid keeps its file until that pid exits.
@@ -144,7 +145,8 @@ fm_park_output_sweep() {
     rest=${f##*/"$prefix"}
     case "$rest" in
       *.*) pid=${rest%%.*} ;;
-      *) pid=$owner ;;
+      *) [ "$(fm_path_age "$f")" -gt 28800 ] || continue
+         pid=$owner ;;
     esac
     case "$pid" in
       '') ;;

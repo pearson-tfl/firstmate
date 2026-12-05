@@ -654,19 +654,22 @@ test_turnend_guard_agy_never_sweeps_a_live_parks_output() {
   pass "fm-turnend-guard-agy: a park never sweeps a live park's capture file"
 }
 
-# A capture file from before parks recorded their pid can be owned only by the
-# park recorded in state/.agy-park-owner.
+# A capture file from before parks recorded their pid has no owner pid of its
+# own: it may go only once the recorded owner is dead and the file has outlived
+# the 28800s Stop-hook timeout that bounds any park that made it.
 test_turnend_guard_agy_sweeps_unowned_legacy_outputs() {
-  local dir payload out dead live
+  local dir payload out dead live old
   payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
   dir=$(make_primary_dir "$TMP_ROOT/stop-legacy")
   : > "$dir/state/task1.meta"
   write_arm_fixture "$dir" actionable
+  old=$(( $(date +%s) - 28800 - 600 ))
   sleep 30 &
   live=$!
   printf '%s:1:1\n' "$live" > "$dir/state/.agy-park-owner"
   : > "$dir/state/.agy-park-output.Ab12Cd"
   : > "$dir/state/.agy-park-output.Zz99Yy"
+  fm_touch_epoch "$old" "$dir/state/.agy-park-output.Ab12Cd" "$dir/state/.agy-park-output.Zz99Yy"
   out=$(run_agy_stop "$dir" "$payload")
   kill "$live" 2>/dev/null
   wait "$live" 2>/dev/null
@@ -676,6 +679,11 @@ test_turnend_guard_agy_sweeps_unowned_legacy_outputs() {
   dead=$!
   wait "$dead"
   printf '%s:1:1\n' "$dead" > "$dir/state/.agy-park-owner"
+  : > "$dir/state/.agy-park-output.Ab12Cd"
+  out=$(run_agy_stop "$dir" "$payload")
+  [ -f "$dir/state/.agy-park-output.Ab12Cd" ] \
+    || fail "a park swept a legacy capture file younger than the Stop-hook timeout"
+  fm_touch_epoch "$old" "$dir/state/.agy-park-output.Ab12Cd"
   out=$(run_agy_stop "$dir" "$payload")
   assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "the park must still deliver its wake"
   assert_equals "" "$(park_outputs "$dir")" "the park must remove legacy capture files no live park owns"
