@@ -685,6 +685,11 @@ test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
   pass "fm-control relaunch: an unreadable composer fails safe before the exit command is typed"
 }
 
+# The steering doorbell firstmate types for <record>, from its one owner.
+doorbell_line() {  # <record>
+  bash -c '. "$1/bin/fm-task-inbox-lib.sh" && fm_task_inbox_doorbell_line "$2"' _ "$ROOT" "$1"
+}
+
 # An interrupted omp restores a queued steering doorbell into its composer
 # (verified live on omp 18.22.2 and 19.4.4): that constant line is firstmate's
 # own, so the stop step clears it and stops the agent. The steering record it
@@ -693,7 +698,7 @@ test_relaunch_clears_a_leftover_doorbell_before_exit() {
   local dir out rc
   dir=$(new_case leftover-doorbell rl45)
   add_ship_task "$dir" rl45 claude
-  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl45.inbox/001.msg" ) > "$dir/fake/composer" \
+  doorbell_line "$dir/home/state/rl45.inbox/001.msg" > "$dir/fake/composer" \
     || fail "the doorbell line could not be rendered"
 
   out=$(run_control "$dir" rl45 relaunch --note "leftover doorbell"); rc=$?
@@ -710,7 +715,7 @@ test_relaunch_keeps_a_doorbell_with_added_text() {
   local dir out rc held
   dir=$(new_case doorbell-plus rl46)
   add_ship_task "$dir" rl46 claude
-  held="$( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl46.inbox/001.msg" ) and also fix the docs"
+  held="$(doorbell_line "$dir/home/state/rl46.inbox/001.msg") and also fix the docs"
   printf '%s' "$held" > "$dir/fake/composer"
 
   out=$(run_control "$dir" rl46 relaunch --note "doorbell plus a draft"); rc=$?
