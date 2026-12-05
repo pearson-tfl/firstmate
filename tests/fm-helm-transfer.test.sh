@@ -186,13 +186,13 @@ assert_no_journal_sentinel() {
 }
 launch_command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' \
   env -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_LOCK_RECEIPT \
-  -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID -u FM_TASK_INBOX \
+  -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID -u FM_TASK_INBOX -u CLAUDE_CONFIG_DIR \
   "FM_HOME=$FIXTURE_ROOT/home" FM_LOCK_HOLDER=claude "HELM_FIXTURE_CODE=$ROOT" \
   "HELM_SEAT_SECRET=$journal_sentinel" \
   bash "$TRANSFER" run --transport tmux -- "$FIXTURE_ROOT/claude" \
   "$ROOT/tests/fixtures/helm-coordinator.sh" --session-id portable-original)
 # Reverse respawns the pane from the server environment, not the journal.
-pane=$(HELM_FIXTURE_CODE="$ROOT" tmux -S "$TEST_SOCKET" -f /dev/null new-session -d -s helm -P -F '#{pane_id}' "$launch_command")
+pane=$(HELM_FIXTURE_CODE="$ROOT" CLAUDE_CONFIG_DIR="$TMP_ROOT/server-profile" tmux -S "$TEST_SOCKET" -f /dev/null new-session -d -s helm -P -F '#{pane_id}' "$launch_command")
 ready=0
 for _ in $(seq 1 600); do
   status=$(status_for "$FIXTURE_ROOT/home")
@@ -245,6 +245,10 @@ resumed_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.lo
 [ "$resumed_pid" != "$original_pid" ] || fail 'reverse fabricated an old process identity'
 assert_equals "$FIXTURE_ROOT/saved-home" "$(cat "$FIXTURE_ROOT/user/.orca/bots/firstmate/firstmate-pin")" 'reverse restores the exact saved bot pin'
 assert_no_journal_sentinel reverse
+# The seat had no Claude profile override; reverse must not adopt the server's.
+resumed_profile=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import fm_helm_process as p; print(p.process(int(sys.argv[2]))["env"].get("CLAUDE_CONFIG_DIR", "absent"))' \
+  "$ROOT/bin" "$resumed_pid")
+assert_equals absent "$resumed_profile" 'reverse restores an absent allow-listed key as absent'
 pass 'one shipped forward and one shipped reverse preserve the original conversation with fresh admission'
 printf 'portable-after-resume\n' > "$FIXTURE_ROOT/home/new-context"
 changed=0

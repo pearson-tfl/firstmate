@@ -35,7 +35,7 @@ Read-only observers select their resource with `--home` and must not inherit coo
 Forward first checks that this caller can send a handoff: a live Orca sender terminal must exist, and a dispatched worker must not be the sender.
 It refuses before fencing, stopping the original seat, or moving the bot pin when that check fails.
 Forward then captures the exact original process generation, trusted conversation, tmux server/pane, argv and working directory.
-Of the original environment it journals only `PATH` and `CLAUDE_CONFIG_DIR`; `RESUME_ENV` in `bin/fm_helm_transfer.py` owns that allow-list.
+Of the original environment it journals only the allow-list `RESUME_ENV` in `bin/fm_helm_transfer.py` owns.
 For a managed original, its recorded identity must match a live birth-bound actor inside that pane, its exact claim, home environment and adopted conversation.
 A descendant inheriting the same executable name is not a second coordinator; names alone never replace those identity checks.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, ends the bound pane session and requires a clear home census before conditional release through `fm-lock.sh`.

@@ -24,7 +24,7 @@ import fm_helm_process as processes
 OPERATOR_FENCE_WAIT_SECONDS = 5
 # The only seat variables journaled for reverse: command lookup and the Claude
 # account/transcript store that --resume needs. Never the inherited environment.
-RESUME_ENV = ('PATH', 'CLAUDE_CONFIG_DIR')
+RESUME_ENV = ('PATH', 'HOME', 'CLAUDE_CONFIG_DIR')
 
 
 def resume_env(env):
@@ -738,9 +738,11 @@ class Transfer:
                 continue
             command.append(word)
         command += ['--resume', original['session']]
-        # The respawned pane supplies the base environment; a pre-allow-list
-        # journal still restores only the allow-listed keys.
-        env = dict(os.environ, **resume_env(original['env']))
+        # The respawned pane supplies the base environment. Allow-listed keys
+        # are restored exactly: one the seat lacked is not taken from tmux.
+        # A pre-allow-list journal still restores only these keys.
+        env = {k: v for k, v in os.environ.items() if k not in RESUME_ENV}
+        env.update(resume_env(original['env']))
         for key in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'FM_LOCK_RECEIPT',
                     'FM_MAIN_RESERVATION', 'FM_HELM_OPERATOR', 'FM_HELM_RUN_TOKEN',
                     'FM_TASK_ID', 'FM_TASK_INBOX'):
