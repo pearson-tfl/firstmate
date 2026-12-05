@@ -115,6 +115,39 @@ EOF
   printf 'ok - omp %s: %s secondmate relaunched (agent %s -> %s)\n' "$VERSION" "$id" "$old_pid" "$new_pid"
 done
 
+# A doorbell queued while a turn runs is put back into omp's composer by the
+# stop step's interrupt. The line is firstmate's own, so the relaunch must
+# clear it and stop the agent rather than refuse.
+id=without-extension
+target="lab:fm-$id"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$ROOT/bin/fm-task-inbox-lib.sh"
+doorbell=$(fm_task_inbox_doorbell_line "$FM_HOME/state/$id.inbox/001.msg") || fail 'cannot render the doorbell line'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$target" -l 'This turn overrides the charter: reply with the numbers 1 to 400, one per line, nothing else.' || fail 'cannot start a turn'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$target" Enter || fail 'cannot start a turn'
+busy=
+for _ in $(seq 1 100); do
+  busy=$(fm_pane_busy_state "$target" omp)
+  [ "$busy" != busy ] || break
+  sleep 0.2
+done
+[ "$busy" = busy ] || fail "$target never started its turn ($busy)"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$target" -l "$doorbell" || fail 'cannot type the doorbell'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$target" Enter || fail 'cannot type the doorbell'
+sleep 1
+"$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$target" > "$LAB/$id-doorbell-queued.txt"
+grep -q 'Alt+↑ to edit' "$LAB/$id-doorbell-queued.txt" \
+  || fail "the doorbell was not queued behind a running turn; see $LAB/$id-doorbell-queued.txt"
+old_pid=$(omp_pid "$target") || fail "$id has no attributed omp process"
+bash "$ROOT/bin/fm-control.sh" "$id" relaunch > "$LAB/$id-doorbell-relaunch.log" 2>&1
+rc=$?
+[ "$rc" -eq 0 ] || fail "relaunch over a queued doorbell exited $rc: $(cat "$LAB/$id-doorbell-relaunch.log")"
+grep -q '^phase=complete$' "$FM_HOME/state/$id.control-relaunch" || fail 'doorbell relaunch transaction did not complete'
+wait_idle "$target"
+new_pid=$(omp_pid "$target") || fail "$id has no replacement omp process"
+[ "$old_pid" != "$new_pid" ] || fail "$id retained its old agent process"
+printf 'ok - omp %s: a doorbell queued mid-turn does not block the relaunch (agent %s -> %s)\n' "$VERSION" "$old_pid" "$new_pid"
+
 # Unrelated real Bun scripts remain unattributed even with a deceptive screen,
 # an omp basename, or the same package directory spelling as the installed tool.
 for decoy in ambiguous package-collision; do

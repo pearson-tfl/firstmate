@@ -141,7 +141,7 @@ unreached_count=0
 # warning, else the first line that carries anything. A refusal's own words
 # are the most useful thing this report can carry, and bin/fm-guard.sh's
 # WARNING:, NOTICE: and ● banner lines can print ahead of them.
-first_reported_line() {  # <text>
+failure_reason_line() {  # <text>
   printf '%s\n' "$1" | awk '
     /^error: / { print; found = 1; exit }
     /[^[:space:]]/ && !/^(WARNING: |NOTICE: |●)/ && plain == "" { plain = $0 }
@@ -161,7 +161,7 @@ fall_back_to_nudge() {  # <id> <reason>
   else
     unreached_count=$((unreached_count + 1))
     printf 'unreached: %s: %s; the re-read message could not be delivered either: %s\n' \
-      "$id" "$reason" "$(first_reported_line "$out")"
+      "$id" "$reason" "$(failure_reason_line "$out")"
   fi
 }
 
@@ -194,7 +194,7 @@ restart_mate() {  # <array-index>
     return
   fi
 
-  restart_reason=$(first_reported_line "$restart_out")
+  restart_reason=$(failure_reason_line "$restart_out")
   [ -n "$restart_reason" ] || restart_reason="the restart failed without a reported reason"
   report_unreached "$id" "the restart outcome is unknown: $restart_reason"
 }
@@ -323,7 +323,7 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
     FM_PENDING_REPLY_EXISTING_CORR="$corr" \
     "$SCRIPT_DIR/fm-send.sh" "$id" "$FM_SECONDMATE_PERSIST_REQUEST" 2>&1); then
     fm_pending_reply_discard_undelivered "$STATE" "$corr" >/dev/null 2>&1 || true
-    REASON[i]="the request to write down its open work could not be delivered: $(first_reported_line "$send_out")"
+    REASON[i]="the request to write down its open work could not be delivered: $(failure_reason_line "$send_out")"
     i=$((i + 1))
     continue
   fi

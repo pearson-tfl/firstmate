@@ -1469,15 +1469,35 @@ The cursorless backends still defer: on a cursorless read (Herdr and Zellij) a f
 
 ### 2026-12-05 Oh My Pi named-profile status row and a restored doorbell
 
-Verified on 2026-12-05 on Linux against Oh My Pi 18.1.11, 18.22.2, and 19.4.4 release binaries (checked against each release's `SHA256SUMS.txt`) in a private tmux server, on a scratch `HOME` signed in to a ChatGPT subscription and running `openai-codex/gpt-5.6-luna`.
-Each composer read went through the real `fm_tmux_composer_state`, and through `fm_composer_classify_screen` with Orca's capability descriptor over the same pane's plain capture with blank rows elided, because Orca is not installed on that host.
-The default `band` composer shape draws its status line as the top border of a `╰─` composer on all three versions and reads `unknown` under either read; the `❯` composer with the status row below it, which `FM_COMPOSER_OMP_STATUS_RE_DEFAULT` describes, is the `rule` shape (`omp config set composer.shape rule`).
+Verified on 2026-12-05 on Linux in private tmux servers, on a scratch `HOME` signed in to a ChatGPT subscription and running `openai-codex/gpt-5.6-luna`, against Oh My Pi 18.1.11, 18.22.2, and 19.4.4 release binaries checked against each release's `SHA256SUMS.txt`, and against 19.4.4 installed with `bun install -g @oh-my-pi/pi-coding-agent@19.4.4`.
+Composer reads went through the real `fm_tmux_composer_state`, and through `fm_composer_classify_screen` with Orca's capability descriptor over the same pane's plain capture with blank rows elided, because Orca is not installed on that host.
+With Firstmate's overlay (`.omp/fm-worker-overlay.yml`, `composer.shape: borderless`) the status row sits directly below the `❯` row.
 Under `omp --profile pi-sub1`, 18.22.2 and 19.4.4 suffix the identity cell with the profile name, ` π-pi-sub1 · ◒ GPT-5.6 Luna · 📁 …/repro/wt · ⑂ master · ◫ 4.8%/272K ⟲ · (sub)`, while 18.1.11 still draws a bare ` π `.
-That row read `empty` before the change only because its context cell ends in K; with no model above 500K context available on that host, the `12.2%/1M` cell is pinned by `test_matrix_omp_profile_status_rows` in `tests/fm-composer-lib.test.sh` rather than a live capture.
+That row read `empty` before this change only because its context cell ends in K; no model above 500K context was available on that host, so the `12.2%/1M` cell is pinned by `test_matrix_omp_profile_status_rows` in `tests/fm-composer-lib.test.sh` rather than a live capture.
 A doorbell typed and submitted while a turn runs is queued (`1. : Firstmate instruction waiting: … └ Alt+↑ to edit`) and the composer reads `empty`; when the turn ends, omp submits it.
 An Escape interrupt while the doorbell is queued puts it back into the composer, which then reads `pending` through tmux and `unknown` through the Orca read; C-u clears it to `empty`, and Enter submits it.
 On a fresh session the composer row carries `⇧⇥ to change thinking effort` until the first prompt, and reads `pending` through tmux and `unknown` through the Orca read.
-`bin/fm-control.sh`'s stop step clears a composer holding only steering doorbell lines and stops the agent; `test_relaunch_clears_a_leftover_doorbell_before_exit` and `test_relaunch_keeps_a_doorbell_with_added_text` in `tests/fm-control-relaunch.test.sh` pin both sides.
+`bin/fm-control.sh`'s stop step now clears a composer holding only steering doorbell lines; the credentialed guard queues a doorbell behind a running turn on a real seat and relaunches it:
+
+```sh
+FM_OMP_CONTROL_LIVE=1 FM_OMP_CONTROL_LIVE_PROFILE=pi-sub1 bash tests/fm-control-omp-live-e2e.test.sh
+```
+
+Observed output on omp 19.4.4 (bun install, profile `pi-sub1`):
+
+```text
+ok - omp omp/19.4.4: without-extension secondmate relaunched (agent 2669292 -> 2679322)
+ok - omp omp/19.4.4: with-extension secondmate relaunched (agent 2681675 -> 2694065)
+ok - omp omp/19.4.4: a doorbell queued mid-turn does not block the relaunch (agent 2679322 -> 2715743)
+ok - omp omp/19.4.4: ambiguous relaunch refused with exit 1; evidence <evidence-dir>
+ok - omp omp/19.4.4: package-collision relaunch refused with exit 1; evidence <evidence-dir>
+```
+
+With the stop step's doorbell clear removed, the same guard fails on the queued-doorbell case:
+
+```text
+error: task without-extension's composer visibly holds pending text; refusing to type the /quit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'relaunch'
+```
 
 ## Steering-inbox doorbell
 
