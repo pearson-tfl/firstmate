@@ -145,7 +145,7 @@ run_spawn() {
     fm_test_run_spawn "$home" "$wt" "$fakebin" "$@"
 }
 
-# Ship spawns carry an explicit delivery contract (AGENTS.md section 7); these
+# Ship spawns carry an explicit delivery contract (supervisor contract section 7); these
 # tests are about profile resolution, so they pass a fixed valid one.
 run_ship_spawn() {
   run_spawn "$@" --mode no-mistakes --yolo off
@@ -2576,8 +2576,8 @@ SH
     "$ROOT/bin/fm-operational-input.sh" body < "$encoded" > "$prompt" ||
       fail "could not decode $kind launch-brief envelope"
     # The final prompt delivered to the harness is the generated interface.
-    # The current identity must precede the authored task, because a Firstmate
-    # worktree's own AGENTS.md assigns the unrelated supervisor identity.
+    # The current identity must precede the authored task so Firstmate's seat
+    # selector can distinguish this launch from a supervisor start.
     first_line=$(sed -n '1p' "$prompt")
     if [ "$kind" != scout ] || [ "$brief_kind" != scaffold ]; then
       [ "$first_line" = "\$implement" ] || fail "$kind lost its literal skill opener"
@@ -2587,7 +2587,8 @@ SH
     role_line=$(grep -n '^# Current worker role contract$' "$prompt" | cut -d: -f1)
     task_line=$(grep -n '^# Task$' "$prompt" | head -1 | cut -d: -f1)
     [ "$role_line" -lt "$task_line" ] || fail "$brief_kind $kind put the worker identity after the task"
-    assert_grep 'follow this brief instead of that supervisor contract' "$prompt" "$kind command did not deliver the role correction"
+    assert_grep 'Do not load that contract or run' "$prompt" "$kind command did not prohibit loading the supervisor contract"
+    assert_grep 'supervisor contract, not worker instructions' "$prompt" "$kind command did not distinguish the supervisor contract"
     assert_grep 'You are a crewmate: an autonomous worker agent managed by firstmate' "$prompt" "$kind command did not establish the worker identity directly"
     inbox="$HOME_DIR/state/$id.inbox"
     assert_grep "$inbox" "$prompt" "$kind command did not name the worker's own steering inbox"
