@@ -223,9 +223,10 @@
 #   summary to a parent-owned temporary file that the parent prints when the
 #   child ends, so no detached grandchild holds the hook's output pipe; if that
 #   file or the digest file cannot be written, the full digest prints inline.
-#   Claude context rebuilds carry a short mandatory read pointer for the split
-#   supervisor contract: inline contract bytes exceed its native hook cap and
-#   become a persisted-output preview, not complete model instructions.
+#   Claude startup and context rebuilds carry a short mandatory read pointer
+#   for the split supervisor contract, before any competing launch courier:
+#   inline contract bytes exceed its native hook cap and become a persisted-
+#   output preview, not complete model instructions.
 #   Always exits 0: this is a reporting command, not a gate. A lock refusal is
 #   reported as a loud banner, never a silent failure or a non-zero exit that
 #   would make an agent skip the rest of the digest.
@@ -885,6 +886,7 @@ agents_baseline_drifted() {  # <rebuilding-session-pid>
 agents_refresh_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
   if [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+    case "$PRIMARY_HARNESS:$SESSION_SOURCE" in claude:startup|claude:new) return 0 ;; esac
     case "$SESSION_SOURCE" in compact|clear) return 0 ;; esac
   fi
   case "$PRIMARY_HARNESS:$SESSION_SOURCE" in
@@ -900,6 +902,7 @@ print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
   if [ "$PRIMARY_HARNESS" = claude ] && [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
     printf "Before any other action, read \`%s/.agents/firstmate-supervisor.md\` completely.\n" "$FM_ROOT"
+    printf 'Read it before opening any launch message, operational inbox, or steering inbox.\n'
     printf 'This notice is not the contract; neither a hook preview nor prior context replaces that read.\n'
     printf "Then read the current seat selector \`%s/AGENTS.md\` and follow the current instructions.\n" "$FM_ROOT"
     return 0
