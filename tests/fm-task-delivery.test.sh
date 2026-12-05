@@ -1286,7 +1286,7 @@ EOF
 }
 
 test_spawn_refreshes_legacy_worker_roles() {
-  local rec home proj fakebin kind id out brief project_kind first_line role_line supervisor_line
+  local rec home proj fakebin kind id out brief project_kind first_line
   rec=$(make_home worker-roles)
   IFS='|' read -r home proj fakebin <<EOF
 $rec
@@ -1317,7 +1317,8 @@ EOF
       [ "$first_line" = "\$implement" ] || fail "$project_kind $kind lost the literal skill opener"
       [ "$(awk '/^#/ { print; exit }' "$brief")" = '# Current worker role contract' ] ||
         fail "$project_kind $kind did not put worker identity before task content"
-      assert_grep 'follow this brief instead of that supervisor contract' "$brief" "$project_kind $kind omitted worker authority"
+      assert_grep 'is the supervisor contract, not worker instructions' "$brief" "$project_kind $kind omitted worker authority"
+      assert_grep 'Do not load that contract or run' "$brief" "$project_kind $kind permitted supervisor startup"
       assert_grep "$home/state/$id.inbox" "$brief" "$project_kind $kind omitted its exact steering inbox"
       assert_grep 'When this task works on Firstmate itself' "$brief" "$project_kind $kind made the exception unconditional"
       assert_grep 'Project instructions still govern the work wherever they do not conflict with this worker identity' "$brief" "$project_kind $kind displaced project guidance"
@@ -1328,10 +1329,12 @@ EOF
       [ "$(cat "$proj/CLAUDE.md")" = '@AGENTS.md' ] || fail "spawn changed the project import"
     done
   done
-  role_line=$(grep -n 'A ship or scout worker launched by Firstmate into a worktree of this repository' "$ROOT/AGENTS.md" | cut -d: -f1)
-  supervisor_line=$(grep -n '^You are the first mate\.$' "$ROOT/AGENTS.md" | head -1 | cut -d: -f1)
-  [ -n "$role_line" ] && [ "$role_line" -lt "$supervisor_line" ] ||
-    fail "Firstmate AGENTS.md does not disambiguate a launched worker before assigning the supervisor identity"
+  assert_grep 'follows the worker role contract and exact steering inbox' "$ROOT/AGENTS.md" \
+    "Firstmate seat router omitted worker authority"
+  assert_grep 'Do not load the supervisor contract' "$ROOT/AGENTS.md" \
+    "Firstmate seat router permits worker supervisor startup"
+  assert_no_grep '^You are the first mate\.$' "$ROOT/AGENTS.md" \
+    "Firstmate seat router directly assigns the supervisor identity"
   cmp -s "$ROOT/AGENTS.md" "$home/AGENTS.md" || fail "worker spawn changed the primary contract"
   pass "fm-spawn: every legacy worker receives scoped role instructions without changing project or primary instructions"
 }

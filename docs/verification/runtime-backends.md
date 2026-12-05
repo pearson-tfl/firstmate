@@ -27,6 +27,21 @@ PASS: pi 1.6.1 auto-loads the seat router, not the supervisor contract
 ok - worker context excludes the full supervisor contract
 ```
 
+Verified again on Linux on 2026-12-05 with Pi 1.6.1 and 1.8.0, each in a credential-free process with an empty HOME and isolated Pi configuration:
+
+```sh
+FM_WORKER_INSTRUCTIONS_LIVE=1 bash bin/fm-test-run.sh tests/fm-worker-instructions-live-e2e.test.sh
+```
+
+The capture runs at the public `session_start` event via `ctx.getSystemPrompt()`, before print-mode model/auth preflight, without a provider request.
+The 1.6.1 output remains as above; the 1.8.0 output was:
+
+```text
+Instruction discovery guard: pi 1.8.0
+PASS: pi 1.8.0 auto-loads the seat router, not the supervisor contract
+ok - worker context excludes the full supervisor contract
+```
+
 The guard does not replace real task-completion and supervisor-start proofs.
 Cursor was not signed in on this host and has no behavioural proof here.
 Pi-signed, Codex CLI, OpenCode, Grok, Kimi, Gemini, Muse, Rovo, Oh My Pi, Antigravity, Devin, Command Code, Polytoken, Cortex, and Kiro were not exercised as workers in this proof; none is claimed independently verified by the Pi or Claude result.

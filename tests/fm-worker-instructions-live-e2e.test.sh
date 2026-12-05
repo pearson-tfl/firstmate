@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Token-free guard against auto-injecting the Firstmate supervisor contract.
 # Runs installed Pi's actual context discovery and captures the assembled prompt
-# at its public before_agent_start event, exiting before any provider request.
+# at its public session_start event, exiting before model/auth preflight.
 # This is not a substitute for the real worker/supervisor behavioural proofs.
 set -u
 
@@ -18,8 +18,8 @@ fi
 cat > "$TMP_ROOT/capture.ts" <<'TS'
 import { writeFileSync } from "node:fs";
 export default function (pi) {
-  pi.on("before_agent_start", (event) => {
-    writeFileSync(process.env.FM_CONTEXT_CAPTURE, event.systemPrompt);
+  pi.on("session_start", (_event, ctx) => {
+    writeFileSync(process.env.FM_CONTEXT_CAPTURE, ctx.getSystemPrompt());
     process.exit(0);
   });
 }
@@ -41,7 +41,12 @@ const result = spawnSync(binary, [
   "FIRSTMATE_OP: v1 launch-brief: Follow the current worker role contract in the task brief.",
 ], {
   cwd: path.join(root, "project"),
-  env: { ...process.env, FM_CONTEXT_CAPTURE: output },
+  env: {
+    ...process.env,
+    HOME: path.join(root, "home"),
+    PI_CODING_AGENT_DIR: path.join(root, "agent"),
+    FM_CONTEXT_CAPTURE: output,
+  },
   encoding: "utf8", timeout: 60000,
 });
 assert.equal(result.status, 0, `${binary} ${version.stdout}: ${result.stderr}`);
