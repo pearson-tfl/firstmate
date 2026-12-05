@@ -127,6 +127,8 @@ fi
 
 mkdir -p "$STATE" 2>/dev/null || true
 PARK_OWNER_FILE="$STATE/.agy-park-owner"
+PRIOR_OWNER=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
+fm_park_output_sweep "$STATE" agy "${PRIOR_OWNER%%:*}"
 PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
 printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"
 
@@ -203,7 +205,7 @@ attempt=0
 while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   [ "$PARK_TIMEOUT" -eq 0 ] || [ "$waited" -lt "$PARK_TIMEOUT" ] || break
   attempt=$((attempt + 1))
-  ARM_OUT=$(mktemp "$STATE/.agy-park-output.XXXXXX") || { ARM_OUT=; break; }
+  ARM_OUT=$(fm_park_output_new "$STATE" agy) || { ARM_OUT=; break; }
   if [ "$HOST_MODE" -eq 1 ]; then
     FM_SUPERVISION_HOST_PRIMARY=agy "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
   else

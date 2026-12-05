@@ -467,6 +467,33 @@ SH
   pass "cursor park: a superseded park cannot consume repair budget"
 }
 
+test_park_sweeps_a_killed_parks_output() {
+  skip_5137 test_park_sweeps_a_killed_parks_output && return 0
+  local dir waited=0 hook left
+  dir=$(make_primary_dir "$TMP_ROOT/park-killed")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" switchable
+  ( run_park "$dir" >/dev/null ) &
+  while [ ! -s "$dir/state/.cursor-park-owner" ] || [ ! -e "$dir/state/arm-ran" ]; do
+    sleep 0.2
+    waited=$((waited + 1))
+    [ "$waited" -lt 100 ] || fail "the park never parked"
+  done
+  hook=$(sed -n 's/.* pid=\([0-9][0-9]*\) .*/\1/p' "$dir/state/.cursor-park-owner")
+  # SIGKILL runs no EXIT trap, as when Cursor kills the hook outright.
+  kill -KILL "$hook" || fail "could not kill the parked hook $hook"
+  wait
+  kill -KILL "$(cat "$dir/state/arm-ran")" 2>/dev/null || true
+  left=$(find "$dir/state" -maxdepth 1 -name '.cursor-park-output.*')
+  [ -n "$left" ] || fail "a park killed outright left no capture file, so this case proves nothing"
+  : > "$dir/state/arm-fast"
+  run_park "$dir" >/dev/null
+  [ -z "$(find "$dir/state" -maxdepth 1 -name '.cursor-park-output.*')" ] \
+    || fail "the next park must remove the killed park's capture file"
+  assert_grep "$left" "$dir/state/.park-output-sweep.log" "the removal must be recorded"
+  pass "cursor park: the next park removes and records a killed park's capture file"
+}
+
 test_park_inert_when_afk() {
   local dir out
   dir=$(make_primary_dir "$TMP_ROOT/park-afk")
@@ -922,6 +949,7 @@ test_park_loop_ceiling_warns_once_then_goes_quiet
 test_park_stands_down_when_superseded
 test_park_serializes_supersession_with_followup_commit
 test_superseded_park_does_not_consume_nag_budget
+test_park_sweeps_a_killed_parks_output
 test_park_inert_when_afk
 test_park_runs_the_supervision_host_only_when_opted_in
 test_park_host_boundary_stand_down_and_death

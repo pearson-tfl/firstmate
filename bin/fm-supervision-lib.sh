@@ -111,3 +111,43 @@ fm_supervision_unhealthy() {
   fm_supervision_status "$@"
   [ "$FM_SUP_NEEDED" = true ] && [ "$FM_SUP_WATCHER_FRESH" = false ]
 }
+
+# Stop-parked hooks (bin/fm-turnend-guard-agy.sh, bin/fm-turnend-guard-cursor.sh)
+# capture each arm in state/.<harness>-park-output.<hook-pid>.<random>. Their
+# EXIT trap removes it, but a hook killed outright (SIGKILL, alone or with its
+# process group) runs no trap, so the next park sweeps what no live park owns.
+
+# fm_park_output_new <state-dir> <harness>: create and print a capture file.
+fm_park_output_new() {
+  mktemp "$1/.$2-park-output.$$.XXXXXX"
+}
+
+# fm_park_output_sweep <state-dir> <harness> <recorded-owner-pid>
+# Remove each capture file whose hook pid is not alive, and record each removal
+# in state/.park-output-sweep.log (capped). A legacy file (no pid in its name)
+# can be owned only by the park the owner record names, so it is kept while
+# <recorded-owner-pid> is alive.
+# shortcut: a dead hook's reused pid keeps its file until that pid exits.
+fm_park_output_sweep() {
+  local state=$1 prefix=".$2-park-output." owner=$3 f rest pid log tmp
+  log="$state/.park-output-sweep.log"
+  for f in "$state/$prefix"*; do
+    [ -f "$f" ] || continue
+    rest=${f##*/"$prefix"}
+    case "$rest" in
+      *.*) pid=${rest%%.*} ;;
+      *) pid=$owner ;;
+    esac
+    case "$pid" in
+      '') ;;
+      *[!0-9]*) continue ;;
+      *) { kill -0 "$pid" 2>/dev/null || ps -p "$pid" >/dev/null 2>&1; } && continue ;;
+    esac
+    rm -f "$f" 2>/dev/null || continue
+    printf '%s\tremoved\t%s\towner pid %s not alive\n' "$(date +%s)" "$f" "${pid:-unrecorded}" >> "$log" 2>/dev/null || true
+  done
+  [ -f "$log" ] && [ "$(wc -l < "$log")" -gt 200 ] || return 0
+  tmp=$(mktemp "$log.tmp.XXXXXX" 2>/dev/null) || return 0
+  tail -n 100 "$log" > "$tmp" 2>/dev/null && mv -f "$tmp" "$log" 2>/dev/null
+  rm -f "$tmp" 2>/dev/null || true
+}

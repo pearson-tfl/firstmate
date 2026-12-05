@@ -277,6 +277,7 @@ fi
 OWNER_ID=$(cat "$STATE/.lock" 2>/dev/null || true)
 fm_session_pid_valid "$OWNER_ID" || exit 0
 
+fm_park_output_sweep "$STATE" cursor "$(sed -n 's/.* pid=\([0-9][0-9]*\) .*/\1/p' "$OWNER" 2>/dev/null)"
 PARK_SEQ=
 claim_park || exit 0
 
@@ -326,7 +327,7 @@ attempt=0
 while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   current_session_still_ours || exit 0
   attempt=$((attempt + 1))
-  ARM_OUT=$(mktemp "$STATE/.cursor-park-output.XXXXXX") || ARM_OUT=
+  ARM_OUT=$(fm_park_output_new "$STATE" cursor) || ARM_OUT=
   if [ "$HOST_MODE" -eq 1 ]; then
     FM_SUPERVISION_HOST_PRIMARY=cursor "$SCRIPT_DIR/fm-supervision-host.sh" park >"${ARM_OUT:-/dev/null}" 2>&1 &
   elif [ -n "$ARM_OUT" ]; then

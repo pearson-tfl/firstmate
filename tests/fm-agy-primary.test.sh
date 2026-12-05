@@ -590,6 +590,100 @@ SH
   pass "fm-turnend-guard-agy: a parent steer ends a parked secondmate seat's park, resurfacing an unacknowledged one up to the ring maximum"
 }
 
+# Start a park in the background on a slow arm and wait until it is parked;
+# set PARK_HOOK to the hook's pid, read from the park's own owner claim.
+start_slow_park() {  # <dir> <payload>
+  local dir=$1 payload=$2 waited=0
+  write_arm_fixture "$dir" slow
+  ( run_agy_stop "$dir" "$payload" >/dev/null ) &
+  while [ ! -s "$dir/state/.agy-park-owner" ] || [ ! -e "$dir/state/arm-ran" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+    [ "$waited" -lt 200 ] || fail "the park never parked"
+  done
+  PARK_HOOK=$(sed -n '1s/:.*//p' "$dir/state/.agy-park-owner")
+}
+
+park_outputs() {  # <dir>
+  find "$1/state" -maxdepth 1 -name '.agy-park-output.*' | sort
+}
+
+test_turnend_guard_agy_sweeps_a_killed_parks_output() {
+  local dir payload hook left out i lines
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  dir=$(make_primary_dir "$TMP_ROOT/stop-killed-park")
+  : > "$dir/state/task1.meta"
+  start_slow_park "$dir" "$payload"
+  hook=$PARK_HOOK
+  # SIGKILL runs no EXIT trap, as when Antigravity kills the hook outright.
+  kill -KILL "$hook" 2>/dev/null || fail "could not kill the parked hook $hook"
+  wait
+  kill -KILL "$(cat "$dir/state/arm-ran")" 2>/dev/null || true
+  left=$(park_outputs "$dir")
+  [ -n "$left" ] || fail "a park killed outright left no capture file, so this case proves nothing"
+  rm -f "$dir/state/arm-ran"
+  for i in $(seq 250); do printf '1\tremoved\tolder-%s\n' "$i"; done > "$dir/state/.park-output-sweep.log"
+  write_arm_fixture "$dir" actionable
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "the next park must still deliver its wake"
+  assert_equals "" "$(park_outputs "$dir")" "the next park must remove the killed park's capture file"
+  assert_contains "$(tail -n 1 "$dir/state/.park-output-sweep.log")" "$left" "the removal must be recorded"
+  lines=$(wc -l < "$dir/state/.park-output-sweep.log")
+  [ "$lines" -le 200 ] || fail "the sweep record must stay capped, has $lines lines"
+  pass "fm-turnend-guard-agy: the next park removes and records a killed park's capture file"
+}
+
+test_turnend_guard_agy_never_sweeps_a_live_parks_output() {
+  local dir payload hook live out
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  dir=$(make_primary_dir "$TMP_ROOT/stop-live-park")
+  : > "$dir/state/task1.meta"
+  start_slow_park "$dir" "$payload"
+  hook=$PARK_HOOK
+  live=$(park_outputs "$dir")
+  [ -n "$live" ] || fail "the live park has no capture file"
+  # Frozen, the live park cannot notice it was superseded and tidy up itself.
+  kill -STOP "$hook"
+  : > "$dir/state/arm-release"
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "the second park must deliver its wake"
+  [ -f "$live" ] || { kill -CONT "$hook"; fail "a park swept the capture file of a live park"; }
+  kill -CONT "$hook"
+  wait
+  assert_equals "" "$(park_outputs "$dir")" "the superseded live park must remove its own capture file"
+  pass "fm-turnend-guard-agy: a park never sweeps a live park's capture file"
+}
+
+# A capture file from before parks recorded their pid can be owned only by the
+# park recorded in state/.agy-park-owner.
+test_turnend_guard_agy_sweeps_unowned_legacy_outputs() {
+  local dir payload out dead live
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  dir=$(make_primary_dir "$TMP_ROOT/stop-legacy")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+  sleep 30 &
+  live=$!
+  printf '%s:1:1\n' "$live" > "$dir/state/.agy-park-owner"
+  : > "$dir/state/.agy-park-output.Ab12Cd"
+  : > "$dir/state/.agy-park-output.Zz99Yy"
+  out=$(run_agy_stop "$dir" "$payload")
+  kill "$live" 2>/dev/null
+  wait "$live" 2>/dev/null
+  [ -f "$dir/state/.agy-park-output.Ab12Cd" ] && [ -f "$dir/state/.agy-park-output.Zz99Yy" ] \
+    || fail "a park swept legacy capture files while their possible owner was alive"
+  sh -c 'exit 0' &
+  dead=$!
+  wait "$dead"
+  printf '%s:1:1\n' "$dead" > "$dir/state/.agy-park-owner"
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "the park must still deliver its wake"
+  assert_equals "" "$(park_outputs "$dir")" "the park must remove legacy capture files no live park owns"
+  assert_grep "/state/.agy-park-output.Ab12Cd" "$dir/state/.park-output-sweep.log" "the legacy removal must be recorded"
+  assert_grep "/state/.agy-park-output.Zz99Yy" "$dir/state/.park-output-sweep.log" "the legacy removal must be recorded"
+  pass "fm-turnend-guard-agy: a park removes and records legacy capture files no live park owns"
+}
+
 # --- 4. PreToolUse seatbelts (--agy mode) ------------------------------------
 
 test_arm_pretool_check_agy() {
@@ -740,6 +834,9 @@ fm_test_run \
   test_turnend_guard_agy_supersession \
   test_turnend_guard_agy_bounded_repair_nag \
   test_turnend_guard_agy_parent_steer_ends_park \
+  test_turnend_guard_agy_sweeps_a_killed_parks_output \
+  test_turnend_guard_agy_never_sweeps_a_live_parks_output \
+  test_turnend_guard_agy_sweeps_unowned_legacy_outputs \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \
   test_subagent_pretool_check_agy \
