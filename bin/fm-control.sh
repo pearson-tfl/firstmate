@@ -275,6 +275,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 # shellcheck source=bin/fm-skill-opener.sh
 . "$SCRIPT_DIR/fm-skill-opener.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -853,6 +855,22 @@ retire_busy_incarnation() {
   fi
 }
 
+# clear_leftover_doorbell: 0 only when the composer held nothing but steering
+# doorbell lines (fm_task_inbox_held_doorbells_only), C-u cleared them, and a
+# fresh read proves it empty. omp puts a queued doorbell back into its composer
+# when a turn is interrupted (verified on omp 18.22.2 and 19.4.4). The line is
+# firstmate's own and the record it announced stays in the inbox, so clearing
+# it loses nothing; any other text is left for the refusal below.
+clear_leftover_doorbell() {
+  local held
+  held=$(fm_task_inbox_composer_text "$BACKEND" "$T" "$LABEL") || return 1
+  fm_task_inbox_held_doorbells_only "$held" || return 1
+  fm_control_backend_supports_key "$BACKEND" C-u || return 1
+  fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" || return 1
+  sleep "$POLL"
+  [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null)" = empty ]
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -937,6 +955,7 @@ do_exit() {
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
     refuse_blocking_prompt "$dialog"
   fi
+  [ "$composer_state" = empty ] || ! clear_leftover_doorbell || composer_state=empty
   case "$composer_state" in
     empty) ;;
     pending)

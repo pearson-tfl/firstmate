@@ -1467,6 +1467,18 @@ not ok - mid-turn absolute cwd rail read 'pending', want empty
 
 The cursorless backends still defer: on a cursorless read (Herdr and Zellij) a full-pane capture of this version answers `unknown` because the status rail below the composer floor row is contiguous non-blank content the selector refuses to outrank, which is the strict posture and not this defect; and very narrow panes where the cwd rail starts in the left half of the row defer the same way.
 
+### 2026-12-05 Oh My Pi named-profile status row and a restored doorbell
+
+Verified on 2026-12-05 on Linux against Oh My Pi 18.1.11, 18.22.2, and 19.4.4 release binaries (checked against each release's `SHA256SUMS.txt`) in a private tmux server, on a scratch `HOME` signed in to a ChatGPT subscription and running `openai-codex/gpt-5.6-luna`.
+Each composer read went through the real `fm_tmux_composer_state`, and through `fm_composer_classify_screen` with Orca's capability descriptor over the same pane's plain capture with blank rows elided, because Orca is not installed on that host.
+The default `band` composer shape draws its status line as the top border of a `╰─` composer on all three versions and reads `unknown` under either read; the `❯` composer with the status row below it, which `FM_COMPOSER_OMP_STATUS_RE_DEFAULT` describes, is the `rule` shape (`omp config set composer.shape rule`).
+Under `omp --profile pi-sub1`, 18.22.2 and 19.4.4 suffix the identity cell with the profile name, ` π-pi-sub1 · ◒ GPT-5.6 Luna · 📁 …/repro/wt · ⑂ master · ◫ 4.8%/272K ⟲ · (sub)`, while 18.1.11 still draws a bare ` π `.
+That row read `empty` before the change only because its context cell ends in K; with no model above 500K context available on that host, the `12.2%/1M` cell is pinned by `test_matrix_omp_profile_status_rows` in `tests/fm-composer-lib.test.sh` rather than a live capture.
+A doorbell typed and submitted while a turn runs is queued (`1. : Firstmate instruction waiting: … └ Alt+↑ to edit`) and the composer reads `empty`; when the turn ends, omp submits it.
+An Escape interrupt while the doorbell is queued puts it back into the composer, which then reads `pending` through tmux and `unknown` through the Orca read; C-u clears it to `empty`, and Enter submits it.
+On a fresh session the composer row carries `⇧⇥ to change thinking effort` until the first prompt, and reads `pending` through tmux and `unknown` through the Orca read.
+`bin/fm-control.sh`'s stop step clears a composer holding only steering doorbell lines and stops the agent; `test_relaunch_clears_a_leftover_doorbell_before_exit` and `test_relaunch_keeps_a_doorbell_with_added_text` in `tests/fm-control-relaunch.test.sh` pin both sides.
+
 ## Steering-inbox doorbell
 
 The steering channel's one behavioral assumption - a real worker agent follows the constant self-describing doorbell line (list the inbox, read and act on its records in numeric order, then `mv` each into `handled/`) - was verified on 2026-08-23 against every installed verified harness, on tmux 3.6a, macOS arm64, on an isolated private socket, driving the REAL `bin/fm-send.sh` end to end (durable record plus doorbell, with one mid-wait re-ring playing the watcher's role).

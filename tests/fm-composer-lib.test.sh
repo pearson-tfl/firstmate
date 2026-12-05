@@ -593,6 +593,41 @@ test_matrix_omp_status_row_bounds_bare_composer() {
   pass "matrix: omp's status row bounds the bare composer's wrap region"
 }
 
+test_matrix_omp_profile_status_rows() {
+  # omp's `rule` composer shape on a named profile (`omp --profile pi-sub1`)
+  # suffixes the identity cell with the profile name, captured live on omp
+  # 18.22.2 and 19.4.4. A 1M-context model shows its context cell in M; no
+  # such model was reachable on the capturing host, so that row is the live
+  # K row with the context cell the Mac seats showed (`12.2%/1M`).
+  local rule caps_orca bare_k bare_m profile_k profile_m doorbell row
+  rule='──────────────────────────────────────────────────── 🔢 NUMB: List numbers 1 to 120 ─'
+  caps_orca=$'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20'
+  bare_k=' π · ◒ GPT-5.6 Luna · 📁 …/repro/wt · ⑂ master · ◫ 4.0%/272K ⟲ · S0.00'
+  bare_m=' π · ◒ Claude Opus 5.5 · 📁 …/repro/wt · ⑂ master · ◫ 12.2%/1M ⟲ · S0.00'
+  profile_k=' π-pi-sub1 · ◒ GPT-5.6 Luna · 📁 …/repro/wt · ⑂ master · ◫ 4.0%/272K ⟲ · S0.00'
+  profile_m=' π-pi-sub2 · ◒ Claude Opus 5.5 · 📁 …/repro/wt · ⑂ master · ◫ 12.2%/1M ⟲ · (sub)'
+  for row in "$bare_k" "$bare_m" "$profile_k" "$profile_m"; do
+    _fm_composer_row_is_omp_status "$row" || fail "omp status row must be furniture: $row"
+    LC_ALL=C _fm_composer_row_is_omp_status "$row" || fail "omp status row must be furniture under LC_ALL=C: $row"
+    assert_screen "idle omp over '$row' (orca read)" empty "$caps_orca" $'Inbox empty.\n'"$rule"$'\n❯\n'"$row"
+    assert_screen "idle omp over '$row' (tmux read)" empty "$CAPS_TMUX" $'Inbox empty.\n\n'"$rule"$'\n❯\n'"$row" 3
+  done
+  # Each cell carries the verdict on its own: the suffixed identity cell with
+  # no context cell, and the M context cell behind an unknown identity cell.
+  _fm_composer_row_is_omp_status ' π-pi-sub2 · ◒ Claude Opus 5.5 · 📁 …/repro/wt' \
+    || fail "a profile-suffixed identity cell alone must mark the status row"
+  _fm_composer_row_is_omp_status ' ⠧ 11s · ◒ Claude Opus 5.5 · ◫ 12.2%/1M' \
+    || fail "an M context cell must mark the busy status row"
+  # Negative: text a person or firstmate types never reads as status furniture.
+  doorbell=": Firstmate instruction waiting: list with bash \"\$FM_HOME/bin/fm-inbox.sh\" list --task-inbox \"\$FM_TASK_INBOX\" in your 'sm.inbox' steering inbox, read/act in numeric order, mv to handled/."
+  for row in "$doorbell" 'pi-sub1 · the profile the slow seat uses' 'π-pi-sub1 is the profile name' 'the 1M · context window note'; do
+    _fm_composer_row_is_omp_status "$row" && fail "typed text must not be omp status furniture: $row"
+  done
+  assert_screen "a leftover doorbell above the profile row stays pending" pending "$CAPS_TMUX" \
+    $'Inbox empty.\n\n'"$rule"$'\n❯ '"$doorbell"$'\n'"$profile_m" 3
+  pass "matrix: omp's profile-suffixed and M-context status rows bound the bare composer"
+}
+
 # codex_cell <grey> <glyph>: one codex 0.154 starfield cell exactly as the
 # harness draws it - a truecolor grey foreground, the composer's grey
 # background, the braille glyph, then a reset.
@@ -1618,6 +1653,7 @@ test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap
 test_matrix_omp_status_row_bounds_bare_composer
+test_matrix_omp_profile_status_rows
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty

@@ -535,10 +535,18 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
 #     automation, such as a rotation command.
 # Everywhere else a human draft is never touched.
 fm_task_inbox_held_by_automation() {  # <held-text>
+  [ -n "$(fm_task_inbox_squash "$1")" ] || return 1
+  [ ! -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/unattended-input" ] || return 0
+  fm_task_inbox_held_doorbells_only "$1"
+}
+
+# The first case above alone: the whole text, ignoring line wrapping, is one or
+# more steering-inbox doorbell lines. bin/fm-control.sh's stop step clears only
+# this, because the inbox record a doorbell announces stays durable.
+fm_task_inbox_held_doorbells_only() {  # <held-text>
   local s doorbell pre suf rest name
   s=$(fm_task_inbox_squash "$1")
   [ -n "$s" ] || return 1
-  [ ! -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/unattended-input" ] || return 0
   doorbell=$(fm_task_inbox_squash "$(fm_task_inbox_doorbell_line /fm-no-such-dir/@/0.msg)") || return 1
   pre=${doorbell%%"'@'"*}"'"
   suf="'"${doorbell#*"'@'"}

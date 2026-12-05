@@ -110,6 +110,7 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
+        C-u) : > "$D/composer" ;;
         C-g)
           if [ -n "${FM_FAKE_EDITOR_HELPER:-}" ]; then
             directory=$(awk -F= '$1 == "claude_draft_dir" {print $2}' "$FM_HOME/state/$FM_FAKE_ACCOUNT_ID.meta")
@@ -682,6 +683,44 @@ test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
   assert_no_grep "/exit" "$dir/fake/literal" \
     "the exit command must not be typed when the composer state is not proven empty"
   pass "fm-control relaunch: an unreadable composer fails safe before the exit command is typed"
+}
+
+# An interrupted omp restores a queued steering doorbell into its composer
+# (verified live on omp 18.22.2 and 19.4.4): that constant line is firstmate's
+# own, so the stop step clears it and stops the agent. The steering record it
+# announced stays durable in the inbox for the next incarnation.
+test_relaunch_clears_a_leftover_doorbell_before_exit() {
+  local dir out rc
+  dir=$(new_case leftover-doorbell rl45)
+  add_ship_task "$dir" rl45 claude
+  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl45.inbox/001.msg" ) > "$dir/fake/composer" \
+    || fail "the doorbell line could not be rendered"
+
+  out=$(run_control "$dir" rl45 relaunch --note "leftover doorbell"); rc=$?
+
+  expect_code 0 "$rc" "a composer holding only firstmate's own doorbell must not block the stop"$'\n'"$out"
+  assert_grep 'C-u' "$dir/fake/keys" "the leftover doorbell must be cleared before the exit command"
+  assert_grep '/exit' "$dir/fake/literal" "the exit command must be typed once the composer is proven empty"
+  pass "fm-control relaunch: a leftover steering doorbell is cleared, not a refusal"
+}
+
+# Anything beyond firstmate's own doorbell lines may be someone's draft, so the
+# stop step still refuses and touches nothing.
+test_relaunch_keeps_a_doorbell_with_added_text() {
+  local dir out rc held
+  dir=$(new_case doorbell-plus rl46)
+  add_ship_task "$dir" rl46 claude
+  held="$( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_doorbell_line "$dir/home/state/rl46.inbox/001.msg" ) and also fix the docs"
+  printf '%s' "$held" > "$dir/fake/composer"
+
+  out=$(run_control "$dir" rl46 relaunch --note "doorbell plus a draft"); rc=$?
+
+  expect_code 1 "$rc" "a doorbell with added text must still refuse"$'\n'"$out"
+  assert_contains "$out" "refusing to type the /exit exit command" "the refusal must name the composer text"
+  assert_no_grep 'C-u' "$dir/fake/keys" "text that is not only firstmate's doorbell must never be cleared"
+  [ "$(cat "$dir/fake/composer")" = "$held" ] || fail "the draft must be left exactly as it was"
+  assert_no_grep '/exit' "$dir/fake/literal" "the exit command must not be typed onto a draft"
+  pass "fm-control relaunch: a doorbell with added text is left alone and refuses"
 }
 
 # A stopped worker's clean Treehouse slot can be handed to another task while
@@ -3521,6 +3560,8 @@ test_relaunch_under_account_rules_reports_the_switch
 test_secondmate_relaunch_pre_check_and_launch_match_the_same_project_rule
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
+test_relaunch_clears_a_leftover_doorbell_before_exit
+test_relaunch_keeps_a_doorbell_with_added_text
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_preserves_durable_task_metadata
 test_relaunch_restarts_the_required_skill_proof_window
