@@ -15,12 +15,16 @@
 #     that never reproduced the restore fails rather than passes).
 # Both cases fail if the transcript shows `/exit` sent on the end of the
 # doorbell as a chat message.
+#   - tall picker: exit on a busy seat with 18 background shells must refuse on
+#     the background-task exit picker, and the bottom 20 non-blank rows of that
+#     real screen, which hold no heading, must still name it.
 #
 # Run with FM_CLAUDE_CONTROL_LIVE=1; it submits prompts, so it spends model
 # tokens. FM_CLAUDE_CONTROL_LIVE_ROOT keeps evidence at a chosen directory,
 # which must sit outside any project whose CLAUDE.md claude would load.
 # Refresh docs/verification/runtime-backends.md ("Claude interrupted-prompt
-# restore") from its output after any Claude Code upgrade.
+# restore" and "Claude background-task exit picker") from its output after any
+# Claude Code upgrade.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -177,3 +181,28 @@ while :; do
   esac
 done
 pass "exit's own interrupt restores the doorbell, and exit still stops the agent (attempt $attempt)"
+
+# Tall picker: a busy seat with 18 background shells. exit's /exit opens the
+# background-task picker with one row per shell; on a tall pane Claude lists
+# them all, so a bounded composer read (Orca and the other cursorless backends
+# keep the bottom FM_COMPOSER_CAPTURE_LINES non-blank rows) starts below its
+# heading. exit must refuse on the picker, and that bounded window of the real
+# screen must still name it.
+launch
+t resize-window -t "lab:fm-$ID" -y 60 >/dev/null 2>&1 || fail 'tall picker: cannot heighten the endpoint'
+bash "$ROOT/bin/fm-busy-event.sh" arm "$FM_HOME/state" "$ID" >/dev/null || fail 'cannot arm the busy record'
+[ "$(fm_backend_send_text_submit tmux "lab:fm-$ID" 'In a single message, make 18 parallel Bash tool calls, each with run_in_background set to true, running: timeout 900 tail -f /dev/null  (description for call k: "Watch lane k"). After they are all started, use the Bash tool in the foreground (timeout 300000) to run exactly: timeout 200 tail -f /dev/null. Then reply OK.' 2 0.4 0.3)" != send-failed ] \
+  || fail 'tall picker: cannot type the prompt'
+wait_for '$ timeout 200 tail' 180 || fail "tall picker: the foreground call never started; see $(t capture-pane -p -t "lab:fm-$ID" > "$LAB/tall-start.txt"; printf '%s' "$LAB/tall-start.txt")"
+bash "$ROOT/bin/fm-control.sh" "$ID" exit > "$LAB/exit-tall.log" 2>&1 && fail "tall picker: exit claimed success: $(cat "$LAB/exit-tall.log")"
+grep -q 'blocked on a prompt: Claude background-task exit picker' "$LAB/exit-tall.log" \
+  || fail "tall picker: exit did not name the picker: $(cat "$LAB/exit-tall.log")"
+t capture-pane -p -t "lab:fm-$ID" > "$LAB/tall-picker.txt"
+window=$(grep -v '^[[:space:]]*$' "$LAB/tall-picker.txt" | tail -n 20)
+printf '%s\n' "$window" > "$LAB/tall-window.txt"
+case "$window" in
+  *'Background work is running'*) fail "tall picker: the bounded window still holds the heading, so the case is vacuous; see $LAB/tall-picker.txt" ;;
+esac
+[ "$(fm_composer_blocking_dialog "$window")" = 'Claude background-task exit picker' ] \
+  || fail "tall picker: the bounded window of the real picker is not named; see $LAB/tall-window.txt"
+pass 'exit refuses the tall background-task picker, and its bounded window without the heading is still named'
