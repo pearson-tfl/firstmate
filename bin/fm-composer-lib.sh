@@ -263,6 +263,42 @@ fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
 
+# fm_composer_agy_stop_scope: 0 only for bin/fm-control.sh's stop step on a
+# task whose recorded harness is agy (FM_COMPOSER_HARNESS=agy plus
+# FM_COMPOSER_STOP_STEP=1). Antigravity draws its composer as a bare `>` row
+# inside a full-width `─` separator pair (docs/verification/agy.md); with no
+# pi or polytoken identity that shape reads `unknown` by design, which steering
+# tolerates but which left every agy exit refusing even on an empty box
+# (reproduced on Orca, 2026-12-05). In this scope the recorded harness stands
+# in for the missing identity, so the pair reads by structure alone: `>` with
+# nothing after it is `empty`, anything else `pending`. Every other read,
+# steering's included, is unchanged.
+fm_composer_agy_stop_scope() {
+  [ "${FM_COMPOSER_HARNESS:-}" = agy ] && [ "${FM_COMPOSER_STOP_STEP:-}" = 1 ]
+}
+
+# _fm_composer_agy_text: in the agy stop scope, the separator pair's content
+# with agy's leading `>` removed; fails when the first non-blank row does not
+# lead with `>`, because that is not agy's composer.
+_fm_composer_agy_text() {  # <screen> <styled>
+  local screen=$1 styled=$2 row raw content joined='' seen=0
+  row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+  while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
+    raw=$(_fm_composer_screen_row "$row" "$screen")
+    content=$(_fm_composer_row_content "$raw" "$styled")
+    if [ "$seen" = 0 ] && [ -n "$content" ]; then
+      case "$content" in '>'*) content=${content#>} ;; *) return 1 ;; esac
+      seen=1
+    fi
+    fm_composer_normalize_spaces_var content
+    fm_composer_normalize_trim_var content
+    [ -z "$content" ] || joined="${joined}${joined:+ }$content"
+    row=$((row + 1))
+  done
+  [ "$seen" = 1 ] || return 1
+  printf '%s' "$joined"
+}
+
 # fm_composer_strip_ghost: the ONE fleet-wide ANSI-aware extractor of "real typed
 # content" from a captured, styled composer row. Reads the styled line on stdin
 # (from `tmux capture-pane -e`, `herdr pane read --format ansi`, or
@@ -2184,6 +2220,10 @@ EOF
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$caps" || return 1
+  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ] && fm_composer_agy_stop_scope; then
+    _fm_composer_agy_text "$screen" "$styled"
+    return
+  fi
   row=$FM_COMPOSER_SELECTED_FIRST
   cwd_start=-1
   if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
@@ -2570,6 +2610,16 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # cannot disprove that, so a blocked pi defers rather than claiming empty.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
+  if fm_composer_agy_stop_scope && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ]; then
+    if ! state=$(_fm_composer_agy_text "$screen" "$styled"); then
+      printf 'unknown'
+    elif [ -n "$state" ]; then
+      printf 'pending'
+    else
+      printf 'empty'
+    fi
+    return 0
+  fi
   if [ "$has_identity" != 1 ]; then
     printf 'unknown'
     return 0

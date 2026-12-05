@@ -1518,6 +1518,31 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
   pass "fm_composer_extract_selected_content: scopes user content and excludes furniture"
 }
 
+# Antigravity on Orca as captured on the Mac (2026-12-05): a rule, the bare `>`
+# row, a rule, `? for shortcuts`, the status row. Only fm-control's stop step
+# on a recorded agy task reads it by structure; every other read keeps the
+# by-design `unknown` steering relies on.
+test_agy_box_reads_by_structure_only_in_the_stop_step() {
+  local caps rule screen out
+  caps=$'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20'
+  rule=──────────────────────────────────────────────────
+  _agy_screen() { printf '%s\n%s\n%s\n? for shortcuts\n~/vcse            Gemini 3.8 Flash · high\n' "$rule" "$1" "$rule"; }
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen '> ')")
+  [ "$out" = empty ] || fail "an empty agy box in the stop step should read empty, got '$out'"
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen '> fix the docs')")
+  [ "$out" = pending ] || fail "agy box text in the stop step should read pending, got '$out'"
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_extract_selected_content "$caps" "$(_agy_screen '> fix the docs')")
+  [ "$out" = 'fix the docs' ] || fail "the stop step should read agy's text without its glyph, got '$out'"
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen 'fix the docs')")
+  [ "$out" = unknown ] || fail "a pair whose row lacks agy's glyph is not agy's composer, got '$out'"
+  out=$(FM_COMPOSER_HARNESS=agy fm_composer_classify_screen "$caps" "$(_agy_screen '> ')")
+  [ "$out" = unknown ] || fail "a steering read of an agy box must stay unknown, got '$out'"
+  out=$(FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_agy_screen '> ')")
+  [ "$out" = unknown ] || fail "the stop step on another harness must not borrow agy's reading, got '$out'"
+  unset -f _agy_screen
+  pass "fm-composer: an agy box reads by structure only in fm-control's stop step"
+}
+
 # KIRO-ONLY near-gray ghost text: kiro draws its idle placeholder in a
 # NEAR-ACHROMATIC truecolor above the 128 ghost ceiling, so it survived the strip
 # and read as real typed content - a composer that never reports empty, which
@@ -1899,3 +1924,4 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+test_agy_box_reads_by_structure_only_in_the_stop_step

@@ -143,6 +143,7 @@ Steering still confirms delivery: the Herdr submit core leads with the native `i
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
 `tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
 This is the cursor precedent, not a gap to patch in shared code.
+The one exception is `bin/fm-control.sh`'s stop step, which has no other signal to type `/quit` on: there the recorded harness stands in for the missing identity (`fm_composer_agy_stop_scope` in `bin/fm-composer-lib.sh`), pinned by `tests/fm-control-relaunch.test.sh` and `tests/fm-composer-lib.test.sh`.
 
 ## Supervised task: spawn, steer, relaunch, and exit through the new path
 

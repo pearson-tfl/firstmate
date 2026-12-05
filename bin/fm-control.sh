@@ -914,6 +914,9 @@ settle_composer() {
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
   local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
+  # Scopes agy's structural composer read to this stop (fm_composer_agy_stop_scope).
+  # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
+  local FM_COMPOSER_STOP_STEP=1
   require_state_verified_backend exit
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
