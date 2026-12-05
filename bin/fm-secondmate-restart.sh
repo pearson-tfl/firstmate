@@ -135,11 +135,19 @@ restarted_count=0
 nudged_count=0
 unreached_count=0
 
-# The first line of a command's output that carries anything, flattened to one
-# readable line with its "error: " prefix dropped. A refusal's own words are the
-# most useful thing this report can carry, and its first line is often blank.
+# The line of a command's output that says why it failed, flattened to one
+# readable line with its "error: " prefix dropped: the first "error: " line,
+# else the first line that carries anything and is not a supervision-guard
+# warning, else the first line that carries anything. A refusal's own words
+# are the most useful thing this report can carry, and bin/fm-guard.sh's
+# WARNING:, NOTICE: and ● banner lines can print ahead of them.
 first_reported_line() {  # <text>
-  printf '%s\n' "$1" | sed -n '/./{s/^error: //;s/[[:space:]]\{1,\}/ /g;p;q;}'
+  printf '%s\n' "$1" | awk '
+    /^error: / { print; found = 1; exit }
+    /[^[:space:]]/ && !/^(WARNING: |NOTICE: |●)/ && plain == "" { plain = $0 }
+    /[^[:space:]]/ && any == "" { any = $0 }
+    END { if (!found) print (plain != "" ? plain : any) }
+  ' | sed -n '/./{s/^error: //;s/[[:space:]]\{1,\}/ /g;p;q;}'
 }
 
 # Send the ordinary re-read steer to a mate this pass will not restart, and say

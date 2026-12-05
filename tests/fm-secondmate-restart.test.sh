@@ -430,6 +430,37 @@ test_refused_restart_falls_back_without_claiming_a_reload() {
   pass "T5 a refused restart leaves the mate running and reports an unknown outcome"
 }
 
+# --- T5b: the reason carries the refusal, not a guard warning ahead of it -----
+# A real relaunch can print the supervision guard's warnings before its own
+# refusal; the report must name the refusal. The stand-in replaces only
+# fm-control.sh in a bin of links to the real scripts, and leads its output
+# with the queued-wakes warning exactly as bin/fm-guard.sh prints it.
+test_refusal_reason_skips_guard_warnings() {
+  local dir out rc f
+  dir=$(new_case guard-warning)
+  add_local_mate "$dir" sm1
+  arm_answer "$dir" sm1
+  mkdir -p "$dir/bin"
+  for f in "$ROOT"/bin/*; do ln -s "$f" "$dir/bin/${f##*/}"; done
+  rm -f "$dir/bin/fm-control.sh"
+  cat > "$dir/bin/fm-control.sh" <<'SH'
+#!/usr/bin/env bash
+echo "WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else." >&2
+echo "NOTICE: wake rows held by the live supervision branch - it presents and acknowledges them; do not drain them from here." >&2
+echo "error: task sm1's composer state is 'unknown', not proven empty; refusing to type the /quit exit command" >&2
+exit 1
+SH
+  chmod +x "$dir/bin/fm-control.sh"
+
+  out=$(RESTART="$dir/bin/fm-secondmate-restart.sh" run_restart "$dir" sm1); rc=$?
+
+  expect_code 3 "$rc" "a refused restart must not be reported as a reload"$'\n'"$out"
+  assert_contains "$out" "unreached: sm1: the restart outcome is unknown: task sm1's composer state is 'unknown', not proven empty" \
+    "the reason must carry fm-control's own refusal"
+  assert_not_contains "$out" "queued wakes" "a guard warning must not stand in for the refusal"
+  pass "T5b the restart reason skips guard warnings and carries the refusal"
+}
+
 # --- T6: a remote mate restarts over the fm-on hop, on the parent's pin -------
 # The seam decodes what fm-on.sh actually put on the wire, so this pins the
 # host-local command and the profile the PARENT resolved, not a local shortcut.
@@ -995,6 +1026,7 @@ test_answer_between_resolution_and_timeout_wins
 test_unprovable_runtime_falls_back
 test_unknown_mate_is_accounted_for
 test_refused_restart_falls_back_without_claiming_a_reload
+test_refusal_reason_skips_guard_warnings
 test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
 test_remote_mate_restarts_over_the_transport_hop
