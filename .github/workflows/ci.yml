@@ -13,18 +13,21 @@ permissions:
   contents: read
 
 # Supersession: a new push to the same PR replaces that PR's in-flight CI
-# instead of letting superseded heads keep the full hosted-runner fan-out, and
-# main pushes share one group so only the newest merge's run finishes; it
-# covers the merges before it, each of which passed the full suite as a PR.
-# A label other than full-ci gets a unique, non-cancelling group, so adding
-# one never cancels a running suite. Evidence and rationale: the September 12
-# Actions starvation report, section 3 "Workflow mechanics to ship first", and
-# the October 28 concurrency measurements behind the full-ci gate.
+# instead of letting superseded heads keep the full hosted-runner fan-out.
+# Main pushes never cancel: changes can land on main directly with no PR run
+# behind them, so each main push gets its own run-scoped group and runs to
+# completion. A shared non-cancelling main group would not do, because GitHub
+# keeps one pending run per group and cancels the older pending run when a
+# newer one queues, dropping a commit's only run.
+# A label other than full-ci likewise gets a unique, non-cancelling group, so
+# adding one never cancels a running suite. Evidence and rationale: the
+# September 12 Actions starvation report, section 3 "Workflow mechanics to ship
+# first", and the October 28 concurrency measurements behind the full-ci gate.
 # The compliance workflow deliberately keeps its own event-specific groups; do
 # not collapse it onto this simpler shape.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'push' && 'main') || (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.run_id) || github.event.pull_request.number }}
-  cancel-in-progress: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'push' && github.run_id) || (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.run_id) || github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event_name != 'push' && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
 
 # Timeout policy: docs/fm-test-portable-shards.md "Timeouts" owns the three
 # tiers and their rationale; tests/fm-ci-workflow.test.sh guards this workflow.

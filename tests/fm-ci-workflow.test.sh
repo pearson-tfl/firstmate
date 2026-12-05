@@ -4,8 +4,8 @@
 # Origin: the 2026-09-12 GitHub Actions starvation incident. firstmate CI had no
 # concurrency deduplication, so every superseded PR head kept its full job
 # fan-out, and four jobs carried no timeout at all. These tests hold both
-# safeguards: PR runs supersede within one PR while close main pushes keep only
-# the newest run, and every CI job carries a finite hang tripwire drawn from the
+# safeguards: PR runs supersede within one PR while every main push keeps its
+# own run, and every CI job carries a finite hang tripwire drawn from the
 # three-tier timeout policy that docs/fm-test-portable-shards.md "Timeouts"
 # owns (fast, normal, heavy), so no job drifts back to a one-off number.
 #
@@ -13,8 +13,8 @@
 # DOP-167 (keep public CI within GitHub's 40-job limit): a PR from an author
 # without write access runs only the quick checks and a failing Full suite
 # verdict until the full-ci label is added, the label and later pushes run the
-# whole suite, any other label neither starts nor cancels a run, and close main
-# pushes keep only the newest run.
+# whole suite, any other label neither starts nor cancels a run, and a main
+# push never cancels a main run.
 #
 # They also hold the fork opt-out: the repository variables FM_CI_SKIP_PUSH and
 # FM_CI_SKIP_MACOS let a fork skip the push run and the macOS job through a
@@ -379,20 +379,22 @@ test_separate_prs_do_not_cancel_each_other() {
   pass "distinct PRs get distinct concurrency groups"
 }
 
-# DOP-167 "newest merge's run only": main pushes share one group that cancels
-# the older run, and never share a group with a PR run.
-test_main_pushes_keep_only_the_newest_run() {
+# Every main push gets a completed run: changes land on main directly, with no
+# PR run behind them, so a push neither cancels the main run in progress nor
+# waits in a shared group, where GitHub keeps one pending run and cancels the
+# older pending one when a third push arrives.
+test_main_pushes_never_cancel_a_main_run() {
   local first second pr
   first=$(resolve_concurrency event=push run_id=900010) || fail "could not resolve push concurrency"
   second=$(resolve_concurrency event=push run_id=900011) || fail "could not resolve push concurrency"
   pr=$(resolve_concurrency number=108 run_id=900012) || fail "could not resolve PR concurrency"
-  [ "$(group_of "$first")" = "$(group_of "$second")" ] \
-    || fail "main pushes must share one concurrency group, got $(group_of "$first") and $(group_of "$second")"
-  [ "$(cancel_of "$first")" = true ] \
-    || fail "a newer main push must cancel the older main run, got $(cancel_of "$first")"
+  [ "$(group_of "$first")" != "$(group_of "$second")" ] \
+    || fail "each main push needs its own concurrency group so no pending run is replaced, got $(group_of "$first") for both"
+  [ "$(cancel_of "$second")" = false ] \
+    || fail "a main push must never cancel a main run in progress, got $(cancel_of "$second")"
   [ "$(group_of "$first")" != "$(group_of "$pr")" ] \
-    || fail "a PR run must never share the main push group ($(group_of "$first"))"
-  pass "close main pushes keep only the newest run, apart from every PR group"
+    || fail "a PR run must never share a main push group ($(group_of "$first"))"
+  pass "every main push keeps its own run, apart from every PR group"
 }
 
 # DOP-167: adding any other label neither starts nor cancels a run, while the
@@ -718,7 +720,7 @@ RUBY
 test_ci_matrices_match_executable_partitions
 test_pr_pushes_supersede_within_one_pr
 test_separate_prs_do_not_cancel_each_other
-test_main_pushes_keep_only_the_newest_run
+test_main_pushes_never_cancel_a_main_run
 test_only_the_full_ci_label_joins_the_pr_group
 test_outside_pr_without_label_runs_only_quick_checks
 test_full_ci_label_runs_the_whole_suite
