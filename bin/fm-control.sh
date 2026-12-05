@@ -210,11 +210,14 @@
 #     classified state acts (a Rex `unreadable` first goes through the absence
 #     proof `exit` describes, and refuses unless that proof settles it).
 #   - A composer that visibly holds pending text refuses before an exit command
-#     is typed, so existing text is preserved instead of being concatenated.
+#     is typed, so existing text is preserved instead of being concatenated;
+#     only firstmate's own doorbell lines are cleared first (docs/agent-control.md).
 #
 # Environment knobs (all bounded waits, seconds):
 #   FM_CONTROL_POLL              poll interval for postcondition waits (0.5)
 #   FM_CONTROL_SETTLE_WAIT       adapter acknowledgement wait after interrupt (5)
+#   FM_CONTROL_COMPOSER_SETTLE   how long the composer must read unchanged after
+#                                an interrupt before exit reads it (1)
 #   FM_CONTROL_ARM_WAIT          wait for an armed interrupt's rendered proof
 #                                after the press gap (1.5)
 #   FM_CONTROL_EXIT_WAIT         alive->dead wait after the exit command (30)
@@ -280,6 +283,7 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
+COMPOSER_SETTLE=${FM_CONTROL_COMPOSER_SETTLE:-1}
 ARM_WAIT=${FM_CONTROL_ARM_WAIT:-1.5}
 EXIT_WAIT=${FM_CONTROL_EXIT_WAIT:-30}
 LAUNCH_WAIT=${FM_CONTROL_LAUNCH_WAIT:-90}
@@ -855,20 +859,53 @@ retire_busy_incarnation() {
   fi
 }
 
-# clear_leftover_doorbell: 0 only when the composer held nothing but steering
-# doorbell lines (fm_task_inbox_held_doorbells_only), C-u cleared them, and a
-# fresh read proves it empty. omp puts a queued doorbell back into its composer
-# when a turn is interrupted (verified on omp 18.22.2 and 19.4.4). The line is
-# firstmate's own and the record it announced stays in the inbox, so clearing
-# it loses nothing; any other text is left for the refusal below.
+# clear_leftover_doorbell: 0 only when the composer held nothing but
+# firstmate's own doorbell lines, steering or operational-input
+# (fm_task_inbox_held_doorbells_only), C-u cleared them, and a fresh read
+# proves it empty. An interrupted turn puts its prompt back into the composer:
+# omp a queued steering doorbell (verified on omp 18.22.2 and 19.4.4), Claude
+# the launch or resume doorbell it had not yet answered (verified on Claude
+# Code 2.1.337). Each record stays durable, so clearing loses nothing; any
+# other text is left for the refusal below. Claude's C-u clears one screen row
+# of a wrapped line, so it repeats while each read is a shorter prefix of the
+# doorbell text, which proves nothing else was typed meanwhile.
 clear_leftover_doorbell() {
-  local held
+  local held was now
   held=$(fm_task_inbox_composer_text "$BACKEND" "$T" "$LABEL") || return 1
-  fm_task_inbox_held_doorbells_only "$held" || return 1
+  fm_task_inbox_held_doorbells_only "$held" operational || return 1
   fm_control_backend_supports_key "$BACKEND" C-u || return 1
-  fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" || return 1
-  sleep "$POLL"
-  [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null)" = empty ]
+  held=$(fm_task_inbox_squash "$held")
+  was=$held
+  while :; do
+    fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" || return 1
+    sleep "$POLL"
+    [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null)" != empty ] || return 0
+    now=$(fm_task_inbox_composer_text "$BACKEND" "$T" "$LABEL") || return 1
+    now=$(fm_task_inbox_squash "$now")
+    [ -n "$now" ] && [ "${#now}" -lt "${#was}" ] && [ "${held#"$now"}" != "$held" ] || return 1
+    was=$now
+  done
+}
+
+# settle_composer: Claude restores an interrupted prompt into its composer
+# 0.2-0.5s after the interrupt key (verified on Claude Code 2.1.337), so a read
+# straight after the key sees an empty composer that then refills and turns
+# the typed exit command into a chat message. Wait until the composer has read
+# the same for COMPOSER_SETTLE seconds, within SETTLE_WAIT.
+settle_composer() {
+  local last='' now same=0 elapsed=0
+  while awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}'; do
+    now=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || now=unknown
+    if [ "$now" = "$last" ]; then
+      same=$(awk -v s="$same" -v p="$POLL" 'BEGIN{printf "%.3f", s + p}')
+      awk -v s="$same" -v w="$COMPOSER_SETTLE" 'BEGIN{exit !(s >= w)}' && return 0
+    else
+      last=$now
+      same=0
+    fi
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
@@ -934,7 +971,10 @@ do_exit() {
           printf 'stopped'
           return 0
           ;;
-        alive) interrupt_result="delivered verified=agent-alive cancel=$cancel" ;;
+        alive)
+          interrupt_result="delivered verified=agent-alive cancel=$cancel"
+          settle_composer
+          ;;
         missing) die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped" ;;
         *) die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped" ;;
       esac

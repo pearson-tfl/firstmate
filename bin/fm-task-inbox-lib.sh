@@ -108,6 +108,8 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_TASK_INBOX_LIB_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-required-skill-lib.sh
 . "$_FM_TASK_INBOX_LIB_DIR/fm-required-skill-lib.sh"
+# shellcheck source=bin/fm-operational-input.sh
+. "$_FM_TASK_INBOX_LIB_DIR/fm-operational-input.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -541,16 +543,43 @@ fm_task_inbox_held_by_automation() {  # <held-text>
 }
 
 # The first case above alone: the whole text, ignoring line wrapping, is one or
-# more steering-inbox doorbell lines. bin/fm-control.sh's stop step clears only
-# this, because the inbox record a doorbell announces stays durable.
-fm_task_inbox_held_doorbells_only() {  # <held-text>
-  local s doorbell pre suf rest name
+# more steering-inbox doorbell lines. With `operational`, it may also hold
+# operational-input doorbells (bin/fm-operational-input.sh) naming a record that
+# exists, the first optionally behind its skill invocation, as an interrupted
+# Claude restores its launch or resume prompt. bin/fm-control.sh's stop step
+# clears only this, because the record each doorbell announces stays durable.
+fm_task_inbox_held_doorbells_only() {  # <held-text> [operational]
+  local s doorbell pre suf opre osuf rest name lead kind
   s=$(fm_task_inbox_squash "$1")
   [ -n "$s" ] || return 1
   doorbell=$(fm_task_inbox_squash "$(fm_task_inbox_doorbell_line /fm-no-such-dir/@/0.msg)") || return 1
   pre=${doorbell%%"'@'"*}"'"
   suf="'"${doorbell#*"'@'"}
+  opre=$(fm_task_inbox_squash "$FM_OPERATIONAL_DOORBELL_PREFIX")
+  osuf=$(fm_task_inbox_squash "$FM_OPERATIONAL_DOORBELL_SUFFIX")
+  # The skill invocation is the first unsquashed word, so "/fix the bug" before
+  # a doorbell is a draft rather than the skill "/fixthebug".
+  lead=${1#"${1%%[![:space:]]*}"}
+  lead=${lead%%[[:space:]]*}
+  case "${2-}:$s" in
+    operational:/*)
+      if fm_skill_name "$lead" >/dev/null; then
+        case "${s#"$lead"}" in "$opre"*) s=${s#"$lead"} ;; esac
+      fi
+      ;;
+  esac
   while [ -n "$s" ]; do
+    case "${2-}:$s" in
+      operational:"$opre"*)
+        rest=${s#"$opre"}
+        name=${rest%%"$osuf"*}
+        [ "$name" != "$rest" ] || return 1
+        fm_operational_doorbell_record_kind \
+          "$FM_OPERATIONAL_DOORBELL_PREFIX$name$FM_OPERATIONAL_DOORBELL_SUFFIX" kind || return 1
+        s=${rest#"$name$osuf"}
+        continue
+        ;;
+    esac
     case "$s" in "$pre"*) ;; *) return 1 ;; esac
     rest=${s#"$pre"}
     case "$rest" in *"$suf"*) ;; *) return 1 ;; esac

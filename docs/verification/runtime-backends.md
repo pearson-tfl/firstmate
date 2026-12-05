@@ -1533,6 +1533,41 @@ With the stop step's doorbell clear removed, the same guard fails on the queued-
 error: task without-extension's composer visibly holds pending text; refusing to type the /quit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'relaunch'
 ```
 
+### 2026-12-05 Claude interrupted-prompt restore
+
+Verified on 2026-12-05 on Linux against Claude Code 2.1.337 in a private tmux server, on the host's subscription login, with a disposable `FM_HOME` and worktree under `/tmp`.
+An Escape that lands before Claude has produced any reply to a submitted prompt cancels the turn and puts the prompt back into the composer 0.2 to 0.5 seconds later; once a tool call or reply has started, nothing is restored.
+A composer read in that gap reads `empty`, and the same read after the restore reads `pending` with the whole operational-input doorbell as its text.
+The restored doorbell wraps onto a second screen row in a 160-column pane, and each C-u clears only the row the cursor is on, so clearing it takes one press per row.
+The native transcript keeps the cancelled doorbell as a user message with no reply after it.
+Orca is not exercised with a real Claude on that host; `fm_composer_classify_screen` and `fm_composer_extract_selected_content` with Orca's capability descriptor (`styled=0 cursor=0 identity=0 blanks=elided rows=20`) over the same pane's plain capture read the restored doorbell `unknown` with its full text extracted, and read `empty` after the two C-u presses.
+`bin/fm-control.sh`'s stop step now waits for the composer to settle after its interrupt and clears a composer holding only firstmate's own doorbell lines, steering or operational-input; the credentialed guard drives both orders against the real installed Claude:
+
+```sh
+FM_CLAUDE_CONTROL_LIVE=1 bash tests/fm-control-claude-stop-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+ok - claude 2.1.337 (Claude Code): exit clears a restored operational-input doorbell and stops the agent
+ok - claude 2.1.337 (Claude Code): exit's own interrupt restores the doorbell, and exit still stops the agent (attempt 1)
+```
+
+Before this change, the same guard failed on the restored doorbell:
+
+```text
+not ok - claude 2.1.337 (Claude Code): restored: exit returned 1: error: task cstop's composer visibly holds pending text; refusing to type the /exit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'exit' (evidence: <evidence-dir>)
+```
+
+and, with `FM_CONTROL_EXIT_WAIT=10`, its race case read the composer before the restore and typed `/exit` onto the restored line, which Claude received as the chat message `…and handle its contents as Firstmate operational input./exit`:
+
+```text
+not ok - claude 2.1.337 (Claude Code): race-1: exit returned 1: error: exit-delivered cstop interrupt=delivered verified=agent-alive cancel=unconfirmed exit-command=delivered agent-state=alive exit=unconfirmed; the agent did not stop within 10s (evidence: <evidence-dir>)
+```
+
+`test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch` and `test_relaunch_reports_a_mismatched_replacement_it_could_not_stop` in `tests/fm-control-relaunch.test.sh` pin both outcomes without a harness, and `test_held_doorbells_recognise_only_firstmate_operational_lines` in `tests/fm-task-inbox.test.sh` pins which composer text may be cleared.
+
 ## Steering-inbox doorbell
 
 The steering channel's one behavioral assumption - a real worker agent follows the constant self-describing doorbell line (list the inbox, read and act on its records in numeric order, then `mv` each into `handled/`) - was verified on 2026-08-23 against every installed verified harness, on tmux 3.6a, macOS arm64, on an isolated private socket, driving the REAL `bin/fm-send.sh` end to end (durable record plus doorbell, with one mid-wait re-ring playing the watcher's role).

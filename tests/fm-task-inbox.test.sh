@@ -489,6 +489,34 @@ test_ring_clears_stuck_automation_input_then_rings() {
   pass "inbox: stuck automation input is submitted before ringing; only an unattended-input home treats any line as automation's"
 }
 
+# The stop step may clear an interrupted Claude's restored operational-input
+# doorbell, alone or behind its skill invocation, but only when the record it
+# names exists; any added text, a bare slash command, or a draft whose first
+# word only squashes into a skill name is someone's and stays. The ring still
+# treats only steering doorbells as automation's own.
+test_held_doorbells_recognise_only_firstmate_operational_lines() {
+  local state op steer held
+  state="$TMP_ROOT/held-operational/state"
+  mkdir -p "$state"
+  op=$(printf 'x' | FM_STATE_OVERRIDE="$state" bash "$ROOT/bin/fm-operational-input.sh" record watcher) \
+    || fail "the operational doorbell could not be written"
+  steer=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$state/t1.inbox/001.msg")
+  for held in "$op" "/implement"$'\n'"$op" "/implement $op" "$steer"$'\n'"$op" "$op$op"; do
+    inbox_lib "$state" fm_task_inbox_held_doorbells_only "$held" operational \
+      || fail "firstmate's own lines should be clearable: $held"
+  done
+  for held in "$op/exit" "$op and also fix the docs" "/exit" "/implement" "/fix the bug $op" \
+    "${op/.msg/-gone.msg}"; do
+    if inbox_lib "$state" fm_task_inbox_held_doorbells_only "$held" operational; then
+      fail "text beyond firstmate's own doorbells must never be clearable: $held"
+    fi
+  done
+  if inbox_lib "$state" fm_task_inbox_held_by_automation "$op"; then
+    fail "the ring must not treat an operational doorbell as a stuck steering doorbell"
+  fi
+  pass "inbox: only firstmate's own operational and steering doorbell lines are clearable"
+}
+
 # A modal picker is not input-box text: even in an unattended-input home the
 # ring must not press Enter on Claude's background-task exit picker, whose
 # selected row would exit the agent and stop its background work.
@@ -1539,6 +1567,7 @@ test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_ring_clears_stuck_automation_input_then_rings
+test_held_doorbells_recognise_only_firstmate_operational_lines
 test_ring_never_confirms_exit_picker_in_unattended_home
 test_ring_never_confirms_trust_picker_in_unattended_home
 test_ring_never_confirms_model_picker_in_unattended_home

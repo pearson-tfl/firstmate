@@ -84,6 +84,12 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
+          # FM_FAKE_RESTORE_PROMPT=1: an exit typed onto a restored prompt
+          # joins it and is sent as one chat message, so the agent runs on.
+          if [ -n "${FM_FAKE_RESTORE_PROMPT:-}" ] && [ -s "$D/composer" ]; then
+            printf '%s' "$payload" >> "$D/composer"
+            exit 0
+          fi
           # FM_FAKE_EXIT_IGNORED_AFTER_LAUNCH=1: a replacement that has just
           # launched does not act on its exit command, as a freshly resumed
           # Claude was seen not to within the exit wait.
@@ -106,6 +112,10 @@ case "${1:-}" in
           fi
           cat "$D/becomes" > "$D/command"
           : > "$D/launched"
+          if [ -n "${FM_FAKE_RESTORE_PROMPT:-}" ]; then
+            printf '%s' "$payload" | sed "s/'\\\\''/'/g" | grep -o ": Firstmate operational input waiting: read '[^']*' and handle its contents as Firstmate operational input\." \
+              | tail -1 | tr -d '\n' > "$D/restorable"
+          fi
           [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
           ;;
         *)
@@ -118,6 +128,9 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
         C-u) : > "$D/composer" ;;
+        # The interrupted prompt comes back into the composer only after a
+        # few more screen reads, as Claude restores it a moment after Escape.
+        Escape) [ ! -s "$D/restorable" ] || printf '3' > "$D/restore-countdown" ;;
         C-g)
           if [ -n "${FM_FAKE_EDITOR_HELPER:-}" ]; then
             directory=$(awk -F= '$1 == "claude_draft_dir" {print $2}' "$FM_HOME/state/$FM_FAKE_ACCOUNT_ID.meta")
@@ -155,6 +168,10 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    if [ -s "$D/restore-countdown" ]; then
+      n=$(($(cat "$D/restore-countdown") - 1))
+      if [ "$n" -gt 0 ]; then printf '%s' "$n" > "$D/restore-countdown"; else rm -f "$D/restore-countdown"; mv "$D/restorable" "$D/composer"; fi
+    fi
     if [ -n "${FM_FAKE_EDITOR_HELPER:-}" ]; then
       printf '────────────────────────\n❯ %s\n────────────────────────\n' "$(cat "$D/composer")"
       exit 0
@@ -294,6 +311,7 @@ run_control() {  # <case-dir> <args...>
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    FM_CONTROL_COMPOSER_SETTLE=0.05 \
     FM_REAL_GIT="${FM_REAL_GIT:-}" FM_FAKE_GIT_FAILURE="${FM_FAKE_GIT_FAILURE:-}" \
     FM_REAL_MV="${FM_REAL_MV:-}" FM_FAKE_COMPLETE_JOURNAL_MV_FAIL="${FM_FAKE_COMPLETE_JOURNAL_MV_FAIL:-}" \
     FM_FAKE_META_PUBLISH_MV_FAIL="${FM_FAKE_META_PUBLISH_MV_FAIL:-}" \
@@ -4228,6 +4246,32 @@ test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock() {
   pass 'relaunch stops its mismatched replacement under the parent-owned control lock'
 }
 test_relaunch_stops_a_readback_mismatch_under_its_own_control_lock
+
+# An interrupted Claude puts its unanswered resume doorbell back into the
+# composer a moment after the interrupt (verified live on Claude Code
+# 2.1.337). The stop must wait for that, clear the line, and then stop the
+# replacement; an exit typed onto it is only a chat message.
+test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch() {
+  local dir out rc id=readback-restored
+  dir=$(new_case readback-restored "$id")
+  add_ship_task "$dir" "$id"
+  fm_fake_exit0 "$dir/fakebin" claude
+  mkdir -p "$dir/requested-root" "$dir/home/config"
+  printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
+  fm_test_claude_launch_readback "$dir/fakebin"
+  out=$(FM_FAKE_RESTORE_PROMPT=1 FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$dir/wt" \
+    FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
+    run_control "$dir" "$id" relaunch --note 'Continue the existing task.' --model opus 2>&1); rc=$?
+  expect_code 1 "$rc" "a mismatched replacement must fail its relaunch: $out"
+  assert_grep 'Escape' "$dir/fake/keys" 'the busy replacement must be interrupted, which restores its prompt'
+  [ ! -e "$dir/fake/restorable" ] || fail "the prompt was never restored, so this case proves nothing: $out"
+  assert_grep 'C-u' "$dir/fake/keys" 'the restored doorbell must be cleared'
+  [ "$(cat "$dir/fake/command")" = zsh ] || fail "the replacement was not stopped: $(cat "$dir/fake/composer") $out"
+  assert_contains "$(tail -n 1 "$dir/home/state/$id.status")" 'LAUNCH MISMATCH; the mismatched worker was stopped' \
+    'the status record must say the mismatched worker was stopped'
+  pass 'relaunch clears a restored resume doorbell and stops its mismatched replacement'
+}
+test_relaunch_clears_a_restored_doorbell_and_stops_the_mismatch
 
 # A mismatched replacement that does not act on its exit command is still
 # running: the transaction says so, never that no agent is running.
