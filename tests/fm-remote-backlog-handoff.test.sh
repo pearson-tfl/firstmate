@@ -162,9 +162,11 @@ stale_bytes=$(LC_ALL=C wc -c < "$TMP_ROOT/stale-payload" | tr -d ' ')
 stale_hash=$(sha256_file "$TMP_ROOT/stale-payload")
 if FM_HOME="$REMOTE" "$REMOTE_ROOT/bin/fm-remote-file.sh" \
   put state/handoff/integrity.outbox.md 1024 "$stale_bytes" "$stale_hash" 1 \
-  < "$TMP_ROOT/stale-payload" >/dev/null 2>&1; then
+  < "$TMP_ROOT/stale-payload" >/dev/null 2>"$TMP_ROOT/stale-put.err"; then
   fail "confined put accepted a superseded payload generation"
 fi
+assert_grep 'remote stored generation 2 for integrity' "$TMP_ROOT/stale-put.err" "superseded put refusal did not name the stored generation"
+assert_grep 'remedy: resend with generation 3 or above' "$TMP_ROOT/stale-put.err" "superseded put refusal did not name the remedy"
 cmp -s "$TMP_ROOT/complete-payload" "$REMOTE/state/handoff/integrity.outbox.md" \
   || fail "superseded confined put replaced the current payload"
 pass "confined put rejects incomplete and superseded payload generations"
@@ -640,6 +642,32 @@ assert_contains "$(cat "$TMP_ROOT/after-stale-wake.out")" "stale wake marker rem
 assert_present "$stale_wake_marker" "later handoff concealed the forced stale-marker removal failure"
 rm -f -- "$stale_wake_marker"
 pass "undeletable invalid wake state cannot block remote handoffs"
+
+# Every sending home keeps its own generation counter, but the remote mate keeps
+# one generation per id. A home whose counter trails another home's last
+# delivery to the same mate must still deliver, not be refused on every retry.
+OTHER="$TMP_ROOT/other-parent"
+mkdir -p "$OTHER/data" "$OTHER/state"
+cp "$PARENT/data/secondmates.md" "$OTHER/data/secondmates.md"
+cp "$PARENT/state/ios.meta" "$OTHER/state/ios.meta"
+printf '## In flight\n\n## Queued\n- [ ] from-other - other home work (repo: alpha)\n\n## Done\n' \
+  > "$OTHER/data/backlog.md"
+parent_counter=$(cat "$PARENT/state/.remote-handoff-ios.generation")
+printf '%s\n' "$((parent_counter + 15))" > "$OTHER/state/.remote-handoff-ios.generation"
+FM_HOME="$OTHER" handoff_env env FM_HOME="$OTHER" "$ROOT/bin/fm-backlog-handoff.sh" ios from-other \
+  > "$TMP_ROOT/other-sender.out" 2>&1 \
+  || fail "the other sending home's handoff failed: $(cat "$TMP_ROOT/other-sender.out")"
+other_generation=$(head -n 1 "$REMOTE/state/handoff/.ios.upload-generation")
+[ "$other_generation" -eq "$((parent_counter + 16))" ] || fail "the other sending home did not set the remote generation"
+write_backlog '- [ ] from-parent - trailing home work (repo: alpha)'
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios from-parent > "$TMP_ROOT/trailing-sender.out" 2>&1 \
+  || fail "a trailing sending home was refused by another home's remote generation: $(cat "$TMP_ROOT/trailing-sender.out")"
+assert_grep 'from-parent' "$REMOTE/data/backlog.md" "the trailing sending home's item was not delivered"
+assert_grep 'from-other' "$REMOTE/data/backlog.md" "the trailing sending home displaced the other home's item"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "the trailing sending home's outbox stayed pending"
+[ "$(cat "$PARENT/state/.remote-handoff-ios.generation")" -eq "$((other_generation + 1))" ] \
+  || fail "the trailing sending home did not adopt the remote generation"
+pass "two sending homes hand off to one remote mate without generation collision"
 
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"

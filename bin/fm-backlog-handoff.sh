@@ -53,6 +53,10 @@
 # Remote routes use an outbox handoff: one atomic local tasks-axi mv removes the
 # selected set from the dispatchable backlog into data/handoff/<id>.outbox.md,
 # then an idempotent confined transfer and fm-backlog-receive.sh deliver it.
+# Each transfer carries the next value of this home's per-mate generation
+# counter; the remote keeps one generation per mate for all sending homes, so a
+# transfer it refuses as superseded adopts the remote stored generation it names
+# and resends once above it.
 # A present outbox remains the remote retry trigger only until backlog receipt
 # is confirmed, then it is released independently of the best-effort receiver
 # wake. The wake remains separately tracked by one pending-reply correlation and
@@ -624,8 +628,31 @@ outbox_item_count() { # <path>
   awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$1"
 }
 
+remote_handoff_counter_write() { # <counter-path> <generation>
+  local counter=$1 generation=$2 counter_tmp
+  counter_tmp=$(
+    umask 077
+    mktemp "$STATE/.remote-handoff-generation.XXXXXX"
+  ) || return 1
+  printf '%s\n' "$generation" >"$counter_tmp" ||
+    {
+      rm -f -- "$counter_tmp"
+      return 1
+    }
+  chmod 600 "$counter_tmp" ||
+    {
+      rm -f -- "$counter_tmp"
+      return 1
+    }
+  mv -f -- "$counter_tmp" "$counter" ||
+    {
+      rm -f -- "$counter_tmp"
+      return 1
+    }
+}
+
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending
+  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter current marker put_err stored adopted wake_rc=0 wake_state=pending
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
@@ -665,37 +692,39 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     }
   fi
   generation=$((current + 1))
-  counter_tmp=$(
-    umask 077
-    mktemp "$STATE/.remote-handoff-generation.XXXXXX"
-  ) ||
-    {
-      rm -f -- "$snapshot"
-      return 1
-    }
-  printf '%s\n' "$generation" >"$counter_tmp" ||
-    {
-      rm -f -- "$snapshot" "$counter_tmp"
-      return 1
-    }
-  chmod 600 "$counter_tmp" ||
-    {
-      rm -f -- "$snapshot" "$counter_tmp"
-      return 1
-    }
-  mv -f -- "$counter_tmp" "$counter" ||
-    {
-      rm -f -- "$snapshot" "$counter_tmp"
-      return 1
-    }
   remote_rel="state/handoff/$id.outbox.md"
-  if ! "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
-    "$bytes" "$hash" "$generation" <"$snapshot"; then
+  put_err=$(
+    umask 077
+    mktemp "${TMPDIR:-/tmp}/fm-handoff-put.XXXXXX"
+  ) || {
     rm -f -- "$snapshot"
+    return 1
+  }
+  adopted=0
+  while :; do
+    remote_handoff_counter_write "$counter" "$generation" || {
+      rm -f -- "$snapshot" "$put_err"
+      return 1
+    }
+    if "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
+      "$bytes" "$hash" "$generation" <"$snapshot" 2>"$put_err"; then
+      cat -- "$put_err" >&2
+      break
+    fi
+    # Another sending home owns the remote's generation record: adopt it once.
+    stored=$(sed -n 's/.*remote stored generation \([0-9][0-9]*\) .*/\1/p' "$put_err" | head -n 1)
+    if [ "$adopted" = 0 ] && [ -n "$stored" ] && [ "${#stored}" -le 17 ] && [ "$stored" -ge "$generation" ]; then
+      adopted=1
+      echo "note: $id holds remote generation $stored from another sending home; resending as $((stored + 1))" >&2
+      generation=$((stored + 1))
+      continue
+    fi
+    cat -- "$put_err" >&2
+    rm -f -- "$snapshot" "$put_err"
     echo "error: handoff transfer to $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
     return 1
-  fi
-  rm -f -- "$snapshot"
+  done
+  rm -f -- "$snapshot" "$put_err"
   if ! receive_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh \
     "$remote_rel" "$bytes" "$hash" "$generation" </dev/null 2>&1); then
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2

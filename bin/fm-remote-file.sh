@@ -10,6 +10,10 @@
 # Put is deliberately narrower: it atomically replaces only a backlog handoff
 # scratch file under state/handoff. There is no delete operation and no generic
 # write path; the receiving command owns scratch cleanup after committed ingest.
+# The remote keeps one upload generation per id, shared by every sending home.
+# A put whose generation is older, or equal with a different payload, is refused
+# with exit 1 and a message naming the remote stored generation; the sender
+# adopts it and resends above it.
 set -eu
 
 FM_HOME=${FM_HOME:?FM_HOME is required}
@@ -20,7 +24,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+refuse_generation() { # <sent> <stored>; fm-backlog-handoff.sh parses "remote stored generation <n>"
+  printf 'error: handoff transfer generation %s is superseded or conflicting: remote stored generation %s for %s; remedy: resend with generation %s or above (fm-backlog-handoff.sh adopts the stored generation and resends automatically)\n' \
+    "$1" "$2" "$ID" "$(($2 + 1))" >&2
+  exit 7
+}
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
 }
@@ -141,9 +150,10 @@ put_handoff_file() { # <home-real> <name> <max-bytes> <relative-path> <bytes> <s
       case "$stored_bytes" in ''|*[!0-9]*) exit 3 ;; esac
       case "$stored_hash" in ''|*[!A-Fa-f0-9]*) exit 3 ;; esac
       [ "${#stored_hash}" -eq 64 ] || exit 3
-      [ "$stored_generation" -le "$generation" ] || exit 7
+      [ "$stored_generation" -le "$generation" ] || refuse_generation "$generation" "$stored_generation"
       if [ "$stored_generation" -eq "$generation" ]; then
-        [ "$stored_bytes" = "$expected_bytes" ] && [ "$stored_hash" = "$expected_hash" ] || exit 7
+        [ "$stored_bytes" = "$expected_bytes" ] && [ "$stored_hash" = "$expected_hash" ] \
+          || refuse_generation "$generation" "$stored_generation"
       fi
     fi
     if [ ! -e "$generation_file" ] || [ "$stored_generation" -lt "$generation" ]; then
@@ -225,7 +235,7 @@ case "$COMMAND" in
         3) die "handoff directory changed into an unsafe path" ;;
         4) die "handoff transfer exceeds max-bytes" ;;
         6) die "handoff transfer does not match its payload commitment" ;;
-        7) die "handoff transfer generation is superseded or conflicting" ;;
+        7) exit 1 ;; # refuse_generation already named the stored generation and remedy
         *) die "cannot publish handoff transfer" ;;
       esac
     fi
