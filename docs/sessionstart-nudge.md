@@ -232,7 +232,9 @@ The wrapper reads `source` from the hook payload.
 Native stdout context injection is supported.
 Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
-So `bin/fm-session-start.sh` keeps its stdout to a summary inside that preview and writes the full digest to a file the summary names; that script's header owns the details.
+So `bin/fm-session-start.sh` keeps its stdout to a summary inside that preview and writes the full digest to a file the summary names.
+A split supervisor contract is restored after clear or compaction through a mandatory complete-file read pointer, not inline contract bytes that Claude would replace with a preview.
+That script's header owns the delivery details.
 
 ### Codex exec
 

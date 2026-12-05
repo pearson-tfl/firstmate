@@ -2946,6 +2946,42 @@ $(hash_file_for_test "$root/AGENTS.md")" ] \
   pass "true-start AGENTS baselines stay immutable while every drifted Pi compact re-emits the current contract"
 }
 
+test_claude_rebuild_keeps_complete_contract_read_pointer_in_hook_preview() {
+  local rec root home fakebin source out preview baseline
+  rec=$(new_world claude-contract-preview)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  mkdir -p "$root/.agents"
+  printf 'Read .agents/firstmate-supervisor.md for supervisor instructions.\n' > "$root/AGENTS.md"
+  awk 'BEGIN { for (i = 0; i < 1200; i++) print "SUPERVISOR_PREVIEW_TEST: retain the complete contract, not an excerpt." }' \
+    > "$root/.agents/firstmate-supervisor.md"
+  run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH" --source startup >/dev/null
+  baseline=$(cat "$home/state/.session-start-agents-baseline")
+  for source in clear compact; do
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+      FM_LOCK_HOLDER=pocock env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+      "$SESSION_START" --reemit --source "$source")
+    [ "$(printf '%s' "$out" | wc -c)" -lt 10000 ] \
+      || fail "Claude $source emitted a contract too large for native hook context"
+    preview=${out:0:2000}
+    assert_contains "$preview" "$root/.agents/firstmate-supervisor.md" \
+      "Claude $source lost the complete-contract read target from its preview"
+    assert_contains "$preview" "Before any other action, read" \
+      "Claude $source did not require a complete contract read before acting"
+    assert_contains "$preview" "not the contract" \
+      "Claude $source could mistake a hook notice for the complete contract"
+    assert_not_contains "$out" "SUPERVISOR_PREVIEW_TEST" \
+      "Claude $source still sends contract bytes through the capped hook channel"
+    [ "$(cat "$home/state/.session-start-agents-baseline")" = "$baseline" ] \
+      || fail "Claude rebuild changed the true-start instruction baseline"
+    printf 'A contract-only edit.\n' >> "$root/.agents/firstmate-supervisor.md"
+  done
+  pass "Claude clear and compact require a full contract read through a preview-sized hook pointer"
+}
+
 test_relocated_supervisor_contract_refreshes_without_router_drift() {
   local rec root home fakebin baseline compact_out
   rec=$(new_world supervisor-contract-refresh)
@@ -3572,6 +3608,7 @@ test_runtime_bound_leaves_a_healthy_digest_untouched
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
 test_summary_fits_the_hook_output_preview
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
+test_claude_rebuild_keeps_complete_contract_read_pointer_in_hook_preview
 test_relocated_supervisor_contract_refreshes_without_router_drift
 test_read_only_pi_compact_refreshes_against_its_own_session_identity
 test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh

@@ -223,6 +223,9 @@
 #   summary to a parent-owned temporary file that the parent prints when the
 #   child ends, so no detached grandchild holds the hook's output pipe; if that
 #   file or the digest file cannot be written, the full digest prints inline.
+#   Claude context rebuilds carry a short mandatory read pointer for the split
+#   supervisor contract: inline contract bytes exceed its native hook cap and
+#   become a persisted-output preview, not complete model instructions.
 #   Always exits 0: this is a reporting command, not a gate. A lock refusal is
 #   reported as a loud banner, never a silent failure or a non-zero exit that
 #   would make an agent skip the rest of the digest.
@@ -895,6 +898,12 @@ print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
   agents_refresh_required "$lock_pid" || return 0
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
+  if [ "$PRIMARY_HARNESS" = claude ] && [ -f "$FM_ROOT/.agents/firstmate-supervisor.md" ]; then
+    printf "Before any other action, read \`%s/.agents/firstmate-supervisor.md\` completely.\n" "$FM_ROOT"
+    printf 'This notice is not the contract; neither a hook preview nor prior context replaces that read.\n'
+    printf "Then read the current seat selector \`%s/AGENTS.md\` and follow the current instructions.\n" "$FM_ROOT"
+    return 0
+  fi
   if [ -f "$FM_ROOT/AGENTS.md" ]; then
     cat <<'EOF'
 The on-disk seat selector and complete supervisor contract below supersede the
@@ -1009,7 +1018,8 @@ if [ "$READ_ONLY" -eq 0 ]; then
   REBUILDING_SESSION_PID=$(head -n 1 "$STATE/.lock" 2>/dev/null || true)
   fm_session_lock_identity_valid "$REBUILDING_SESSION_PID" || REBUILDING_SESSION_PID=
 fi
-# The refresh is an instruction contract, not digest content, so it stays inline.
+# Instruction refresh stays inline; Claude receives a mandatory complete-file
+# read pointer instead of contract bytes its native hook would truncate.
 if [ -n "$DIGEST_FILE" ]; then
   print_agents_refresh_if_required "$REBUILDING_SESSION_PID" >> "$SUMMARY_FILE"
 else
