@@ -464,6 +464,7 @@ fm_send_resolve_target() { # <raw-target>
     return 0
   fi
 
+  assumed=
   case "$raw" in
   *:*)
     colons=$(fm_send_count_colons "$raw")
@@ -472,6 +473,13 @@ fm_send_resolve_target() { # <raw-target>
     else
       assumed=tmux
     fi
+    ;;
+  term_*[!A-Za-z0-9._-]* | term_) ;;
+  # An Orca terminal handle has no colon; main's own terminal carries no task
+  # meta, so its handle is the only name a firstmate has for it.
+  term_*) assumed=orca ;;
+  esac
+  if [ -n "$assumed" ]; then
     if ! fm_backend_target_exists "$assumed" "$raw"; then
       echo "error: explicit target '$raw' is not a live $assumed endpoint (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=$assumed). Use fm-<id> for a recorded task/lane, or pass a target whose backend endpoint can be verified." >&2
       return 1
@@ -480,21 +488,7 @@ fm_send_resolve_target() { # <raw-target>
     TARGET_BACKEND=$assumed
     RESOLUTION_TRIED="meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=$assumed; endpoint=verified"
     return 0
-    ;;
-  term_*[!A-Za-z0-9._-]* | term_) ;;
-  term_*)
-    # An Orca terminal handle has no colon; main's own terminal carries no
-    # task meta, so its handle is the only name a firstmate has for it.
-    if ! fm_backend_target_exists orca "$raw"; then
-      echo "error: explicit target '$raw' is not a live orca endpoint (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=orca). Use fm-<id> for a recorded task/lane, or pass a target whose backend endpoint can be verified." >&2
-      return 1
-    fi
-    RESOLVED_TARGET=$raw
-    TARGET_BACKEND=orca
-    RESOLUTION_TRIED="meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=orca; endpoint=verified"
-    return 0
-    ;;
-  esac
+  fi
 
   echo "error: target '$raw' is not resolvable (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=none). Use fm-$raw for a recorded task/lane, or pass a well-formed explicit backend target such as session:window or an Orca term_ handle." >&2
   return 1
