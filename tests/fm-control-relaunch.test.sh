@@ -4010,6 +4010,7 @@ test_resume_moves_a_tmux_seat_to_orca_keeping_its_session_and_fallback() {
   pass "fm-control resume --backend orca: moves a tmux seat onto Orca on the same session, beside a foreign terminal, keeping the tmux fallback"
 }
 
+# shellcheck disable=SC2031
 test_resume_move_refuses_while_the_session_runs_elsewhere() {
   local dir out rc id=mv2 sid=0f9e8d7c-1111-4222-8333-4444555566bb
   dir=$(new_move_seat move-elsewhere "$id" "$sid")
@@ -4031,6 +4032,7 @@ test_resume_move_refuses_while_the_session_runs_elsewhere() {
   pass "fm-control resume --backend orca: refuses before stopping anything while the session is live elsewhere"
 }
 
+# shellcheck disable=SC2031
 test_resume_move_refuses_a_copy_left_live_after_the_stop() {
   local dir out rc id=mv3 sid=0f9e8d7c-1111-4222-8333-4444555566cc
   dir=$(new_move_seat move-after-stop "$id" "$sid")
@@ -4048,6 +4050,7 @@ test_resume_move_refuses_a_copy_left_live_after_the_stop() {
   pass "fm-control resume --backend orca: refuses to launch while a copy outlives the seat's own stop"
 }
 
+# shellcheck disable=SC2031
 test_resume_moves_an_orca_seat_back_to_tmux() {
   local dir out rc id=mv4 sid=0f9e8d7c-1111-4222-8333-4444555566dd sm
   dir=$(new_move_seat move-back "$id" "$sid")
@@ -4071,6 +4074,7 @@ test_resume_moves_an_orca_seat_back_to_tmux() {
 
 # A move whose replacement fails launch readback must stop that replacement on
 # the backend it was launched on, not the source backend still in hand.
+# shellcheck disable=SC2031
 test_resume_move_stops_a_mismatched_replacement_on_its_new_backend() {
   local dir out rc id=mv6 sid=0f9e8d7c-1111-4222-8333-4444555566ff sm
   dir=$(new_move_seat move-mismatch "$id" "$sid")
