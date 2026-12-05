@@ -177,13 +177,22 @@ ln -s "$ROOT/tests/fixtures/helm-claude.sh" "$FIXTURE_ROOT/claude"
 printf '%s\n' "$FIXTURE_ROOT/saved-home" > "$FIXTURE_ROOT/user/.orca/bots/firstmate/firstmate-pin"
 printf 'portable test request, not a model proof\n' > "$FIXTURE_ROOT/request.md"
 TEST_SOCKET="$TMP_ROOT/transfer.sock"
+# A credential-shaped variable in the seat environment must never be journaled.
+journal_sentinel="fm-helm-journal-sentinel-$$-$RANDOM"
+assert_no_journal_sentinel() {
+  [ -s "$FIXTURE_ROOT/home/state/.helm/transfer.json" ] || fail "no transfer journal to inspect ($1)"
+  ! grep -rqF -- "$journal_sentinel" "$FIXTURE_ROOT/home/state/.helm" \
+    || fail "helm journal recorded the seat environment ($1): $(grep -rlF -- "$journal_sentinel" "$FIXTURE_ROOT/home/state/.helm")"
+}
 launch_command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' \
   env -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_LOCK_RECEIPT \
   -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID -u FM_TASK_INBOX \
   "FM_HOME=$FIXTURE_ROOT/home" FM_LOCK_HOLDER=claude "HELM_FIXTURE_CODE=$ROOT" \
+  "HELM_SEAT_SECRET=$journal_sentinel" \
   bash "$TRANSFER" run --transport tmux -- "$FIXTURE_ROOT/claude" \
   "$ROOT/tests/fixtures/helm-coordinator.sh" --session-id portable-original)
-pane=$(tmux -S "$TEST_SOCKET" -f /dev/null new-session -d -s helm -P -F '#{pane_id}' "$launch_command")
+# Reverse respawns the pane from the server environment, not the journal.
+pane=$(HELM_FIXTURE_CODE="$ROOT" tmux -S "$TEST_SOCKET" -f /dev/null new-session -d -s helm -P -F '#{pane_id}' "$launch_command")
 ready=0
 for _ in $(seq 1 600); do
   status=$(status_for "$FIXTURE_ROOT/home")
@@ -202,6 +211,7 @@ HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
 status=$(status_for "$FIXTURE_ROOT/home")
 assert_contains "$status" '"transport": "bot"' 'forward admits the bot, not a same-name tmux seat'
 assert_contains "$status" 'portable-bot' 'forward waits for the incoming native hook to bind its distinct trusted session'
+assert_no_journal_sentinel forward
 bot_before=$status
 HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" \
   "$ROOT/tests/fixtures/helm-orca.py" crash
@@ -234,6 +244,7 @@ assert_contains "$status" 'portable-original' 'reverse resumes the original trus
 resumed_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["pid"])')
 [ "$resumed_pid" != "$original_pid" ] || fail 'reverse fabricated an old process identity'
 assert_equals "$FIXTURE_ROOT/saved-home" "$(cat "$FIXTURE_ROOT/user/.orca/bots/firstmate/firstmate-pin")" 'reverse restores the exact saved bot pin'
+assert_no_journal_sentinel reverse
 pass 'one shipped forward and one shipped reverse preserve the original conversation with fresh admission'
 printf 'portable-after-resume\n' > "$FIXTURE_ROOT/home/new-context"
 changed=0

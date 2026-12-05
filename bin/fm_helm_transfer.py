@@ -1,9 +1,10 @@
 """Journaled operator transitions, using the same admission/claim owners.
 
 No arbitrary startup command is invented on reverse: the exact original
-Claude argv/environment/cwd is retained privately, with only conversation
-selection and admission variables refreshed. No global tmux shutdown, name
-only unlock, unconfirmed launch retry, or ordinary Chat-close claim exists.
+Claude argv/cwd and the RESUME_ENV subset of its environment are retained
+privately, with only conversation selection and admission variables refreshed.
+No global tmux shutdown, name only unlock, unconfirmed launch retry, or
+ordinary Chat-close claim exists.
 """
 import contextlib
 import fcntl
@@ -21,6 +22,13 @@ from fm_helm import Refused, ROOT, put, read
 import fm_helm_process as processes
 
 OPERATOR_FENCE_WAIT_SECONDS = 5
+# The only seat variables journaled for reverse: command lookup and the Claude
+# account/transcript store that --resume needs. Never the inherited environment.
+RESUME_ENV = ('PATH', 'CLAUDE_CONFIG_DIR')
+
+
+def resume_env(env):
+    return {key: env[key] for key in RESUME_ENV if key in env}
 
 
 COORDINATORS = {
@@ -214,7 +222,7 @@ class Transfer:
             raise Refused('original pane kernel session is unprovable or foreign')
         members = processes.session_members(leader['sid'], leader['uid'])
         return {'owner': owner, 'session': session, 'argv': item['argv'],
-                'env': env, 'cwd': processes.cwd(item['pid']),
+                'env': resume_env(env), 'cwd': processes.cwd(item['pid']),
                 'stop_root': leader, 'session_members': members,
                 'pgids': sorted({member['pgid'] for member in members}),
                 'socket': self.args.socket, 'pane': pane['pane'], 'server': pane['server'],
@@ -730,7 +738,9 @@ class Transfer:
                 continue
             command.append(word)
         command += ['--resume', original['session']]
-        env = dict(original['env'])
+        # The respawned pane supplies the base environment; a pre-allow-list
+        # journal still restores only the allow-listed keys.
+        env = dict(os.environ, **resume_env(original['env']))
         for key in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'FM_LOCK_RECEIPT',
                     'FM_MAIN_RESERVATION', 'FM_HELM_OPERATOR', 'FM_HELM_RUN_TOKEN',
                     'FM_TASK_ID', 'FM_TASK_INBOX'):

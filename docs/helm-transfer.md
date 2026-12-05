@@ -34,7 +34,8 @@ Read-only observers select their resource with `--home` and must not inherit coo
 
 Forward first checks that this caller can send a handoff: a live Orca sender terminal must exist, and a dispatched worker must not be the sender.
 It refuses before fencing, stopping the original seat, or moving the bot pin when that check fails.
-Forward then captures the exact original process generation, trusted conversation, tmux server/pane, argv, environment and working directory.
+Forward then captures the exact original process generation, trusted conversation, tmux server/pane, argv and working directory.
+Of the original environment it journals only `PATH` and `CLAUDE_CONFIG_DIR`; `RESUME_ENV` in `bin/fm_helm_transfer.py` owns that allow-list.
 For a managed original, its recorded identity must match a live birth-bound actor inside that pane, its exact claim, home environment and adopted conversation.
 A descendant inheriting the same executable name is not a second coordinator; names alone never replace those identity checks.
 It fences the home under the existing `.main-launch-guard`, sets helm to none, ends the bound pane session and requires a clear home census before conditional release through `fm-lock.sh`.
@@ -59,6 +60,7 @@ The sole `fm-lock.sh` writer publishes that journaled conversation, retaining th
 A bare acquire, copied same-holder receipt outside the admitted ancestry, and ordinary native acquire before SessionStart cannot take ownership.
 
 Reverse revokes any older controller, stops the exact incoming generation, conditionally releases its claim, restores the saved pin/helm configuration and resumes the original conversation in its original pane.
+The resumed seat starts from the tmux server environment plus the journaled allow-list, so a variable exported only into the original seat is not restored.
 The resumed process and receipt are fresh; neither an old PID nor an old receipt is fabricated as restored.
 A repeated completed reverse leaves a live restored seat alone, including a seat that has since advanced its conversation.
 No ordinary Chat-card closure is claimed: the retired provider tree is stopped and its retained routing binding prevents later retries from following a restored pin.
@@ -66,7 +68,7 @@ No ordinary Chat-card closure is claimed: the retired provider tree is stopped a
 ## Recovery and durable records
 
 The home owns a private, mode-0700 `state/.helm` journal.
-It retains the original environment and must not be attached to an issue or committed as public evidence.
+It never records the inherited seat environment, but it still holds receipts and tokens and must not be attached to an issue or committed as public evidence.
 Only the existing `fm-lock.sh` writes operational lock/session/receipt sidecars.
 The planned receipt is durable before reservation and is minted under that writer's existing mutex.
 For a managed home's claim mutex only, a kernel-proven zombie publisher is dead even while `kill -0` succeeds; stopped or unreadable holders remain conservative.
