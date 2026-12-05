@@ -4069,6 +4069,40 @@ test_resume_moves_an_orca_seat_back_to_tmux() {
   pass "fm-control resume --backend tmux: the same path moves an Orca seat back to tmux on its session"
 }
 
+# A move whose replacement fails launch readback must stop that replacement on
+# the backend it was launched on, not the source backend still in hand.
+test_resume_move_stops_a_mismatched_replacement_on_its_new_backend() {
+  local dir out rc id=mv6 sid=0f9e8d7c-1111-4222-8333-4444555566ff sm
+  dir=$(new_move_seat move-mismatch "$id" "$sid")
+  sm=$(meta_field "$dir" "$id" home)
+  sed -i.bak "s|^window=.*|window=fm-$id|" "$dir/home/state/$id.meta"
+  printf 'backend=orca\nterminal=term-seat\norca_worktree_id=repo-home::%s\n' "$sm" >> "$dir/home/state/$id.meta"
+  ORCA_TERMINAL_HANDLE=term-seat "$dir/fake/claude" --resume "$sid" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$dir/fake/orca-agent.pid"
+  : > "$dir/fake/windows"
+  mkdir -p "$dir/requested-root/projects/seat" "$dir/user-home/.claude"
+  printf '{}\n' > "$dir/requested-root/projects/seat/$sid.jsonl"
+  printf '%s\n' "$dir/requested-root" > "$dir/home/config/claude-account"
+  fm_fake_exit0 "$dir/fakebin" claude
+  fm_test_claude_launch_readback "$dir/fakebin"
+  # The shared readback stand-in reads --session-id; a move resumes instead.
+  # The shared readback stand-in reads --session-id and the worktree's hooks; a
+  # moved seat resumes instead and carries its hooks in a --settings file.
+  sed -i.bak -e "s/args.index('--session-id')/args.index('--resume' if '--resume' in args else '--session-id')/" \
+    -e "s|(pathlib.Path(wt) / '.claude/settings.local.json')|pathlib.Path(args[args.index('--settings') + 1] if '--settings' in args else pathlib.Path(wt) / '.claude/settings.local.json')|" \
+    "$dir/fakebin/claude"
+  out=$(FM_FAKE_SESSION=$sid FM_FAKE_EXEC_LAUNCH=1 FM_READBACK_CASE="$dir" FM_READBACK_WT="$sm" \
+    FM_READBACK_SERVED_ROOT="$dir/wrong-root" \
+    run_control "$dir" "$id" resume --backend tmux 2>&1); rc=$?
+  stop_move_fixture_agents "$dir"
+  expect_code 1 "$rc" "a mismatched replacement must fail the move: $out"
+  assert_contains "$out" "LAUNCH MISMATCH $id" 'the mismatch must be reported'
+  [ -f "$dir/agent-alive" ] || fail "the replacement must actually execute its native hook: $out"
+  [ "$(cat "$dir/fake/command")" = zsh ] || fail "the mismatched tmux replacement was not stopped on tmux: $out"
+  if grep -q 'terminal close' "$dir/fake/orca-log"; then fail "a failed move closes no terminal"; fi
+  pass "fm-control resume --backend: a mismatched replacement is stopped on its new backend"
+}
+
 test_resume_move_refuses_what_it_cannot_carry() {
   local dir out rc id=mv5 sid=0f9e8d7c-1111-4222-8333-4444555566ee
   dir=$(new_move_seat move-refusals "$id" "$sid")
@@ -4192,3 +4226,4 @@ test_resume_move_refuses_while_the_session_runs_elsewhere
 test_resume_move_refuses_a_copy_left_live_after_the_stop
 test_resume_moves_an_orca_seat_back_to_tmux
 test_resume_move_refuses_what_it_cannot_carry
+test_resume_move_stops_a_mismatched_replacement_on_its_new_backend
