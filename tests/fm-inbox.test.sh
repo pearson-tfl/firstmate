@@ -153,6 +153,44 @@ assert_contains "$fail_out" "queued " "plain note still prints queued before the
 assert_contains "$fail_out" "NOT woken" "plain note still reports the wake failure"
 pass "plain note keeps exit 1 for a saved-but-unannounced failure"
 
+# --- first note on a home with no wake queue yet ----------------------------
+# Some awk builds still run END, then exit non-zero, when a named input file
+# is missing; the sequence scan must not append its fallback to that output.
+
+system_awk=$(command -v awk)
+fail_awk_dir="$TMP_ROOT/print-then-fail-awk"
+mkdir -p "$fail_awk_dir"
+cat > "$fail_awk_dir/awk" <<EOF
+#!/usr/bin/env bash
+missing=0
+args=()
+for arg in "\$@"; do
+  case "\$arg" in
+    /*) if [ ! -e "\$arg" ]; then missing=1; arg=/dev/null; fi ;;
+  esac
+  args+=("\$arg")
+done
+"$system_awk" "\${args[@]}" || exit
+[ "\$missing" = 0 ] || exit 2
+EOF
+chmod +x "$fail_awk_dir/awk"
+for awk_mode in system print-then-fail; do
+  home=$(make_home "first-note-$awk_mode")
+  awk_path=$PATH
+  [ "$awk_mode" = system ] || awk_path="$fail_awk_dir:$PATH"
+  set +e
+  out=$(PATH="$awk_path" run_inbox "$home" note "first note on a fresh home" 2>&1)
+  code=$?
+  set -e
+  expect_code 0 "$code" "$awk_mode awk: first note on a home with no wake queue should succeed: $out"
+  assert_equals "1" "$(count_notes "$home")" "$awk_mode awk: first note should be saved"
+  assert_equals "1	check" "$(awk -F '\t' '$4 ~ /^inbox:/ { print $2 "\t" $3 }' "$home/state/.wake-queue")" \
+    "$awk_mode awk: first note should append its check wake as sequence 1"
+  assert_equals "" "$(find "$home/state" -maxdepth 1 -name '.wake-queue.lock*' -print)" \
+    "$awk_mode awk: first note should release the wake-queue lock"
+done
+pass "the first note on a home with no wake queue appends sequence 1 and releases the lock"
+
 # --- duplicate request id returns the original identity ---------------------
 
 home=$(make_home idempotent)

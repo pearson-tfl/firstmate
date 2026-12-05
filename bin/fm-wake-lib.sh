@@ -2638,7 +2638,7 @@ fm_wake_append() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker
+  local recovery_marker scanned
   case "$kind" in
     signal|stale|check|heartbeat) ;;
     *) printf 'fm_wake_append: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
@@ -2661,14 +2661,20 @@ fm_wake_append_locked() {
     # outstanding sequence-bound acknowledgement would consume the new row.
     # Compare and print the decimal text, never an awk number: awk floats lose
     # exactness and may format large values in scientific notation.
-    seq=$(awk -F '\t' -v n="$seq" '
+    # Some awk builds run END and then fail on a missing queue file, so take
+    # only a clean number (never below the counter) and otherwise keep it.
+    scanned=$(awk -F '\t' -v n="$seq" '
       function digits(v) { sub(/^0+/, "", v); return v }
       NF >= 5 && $2 ~ /^[0-9]+$/ {
         a = digits($2); b = digits(n)
         if (length(a) > length(b) || (length(a) == length(b) && ("" a) > ("" b))) n = $2
       }
       END { print n }
-    ' "$FM_WAKE_QUEUE" 2>/dev/null || printf '%s\n' "$seq")
+    ' "$FM_WAKE_QUEUE" 2>/dev/null) || true
+    case "$scanned" in
+      ''|*[!0-9]*) ;;
+      *) seq=$scanned ;;
+    esac
     seq=$((10#$seq + 1))
     printf '%s\n' "$seq" > "$seq_file" || status=$?
   fi
