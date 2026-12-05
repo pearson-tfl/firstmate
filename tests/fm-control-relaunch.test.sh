@@ -2583,6 +2583,12 @@ test_only_a_delegated_descendant_runs_under_the_holders_lock() {
   dir=$(new_case delegated "$id")
   add_ship_task "$dir" "$id" claude
   lock="$dir/home/state/.control-$id.lock"
+  # Every backend command the delegated action runs records whether it
+  # inherited the owner token; only that action's own launches may carry it.
+  mv "$dir/fakebin/tmux" "$dir/fakebin/tmux.real"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${FM_CONTROL_LOCK_OWNER:-unset}" >> "%s"\nexec "%s" "$@"\n' \
+    "$dir/tmux-owner" "$dir/fakebin/tmux.real" > "$dir/fakebin/tmux"
+  chmod +x "$dir/fakebin/tmux"
   (
     # shellcheck source=/dev/null
     . "$ROOT/bin/fm-wake-lib.sh"
@@ -2596,6 +2602,9 @@ test_only_a_delegated_descendant_runs_under_the_holders_lock() {
   assert_not_contains "$(cat "$dir/delegated.out")" "another lifecycle action is already running" \
     "the command the holder delegated to must run under its hold"
   [ ! -e "$dir/released" ] || fail "a delegated action must not release the holder's lock"
+  [ -s "$dir/tmux-owner" ] || fail "the delegated action ran no backend command to observe"
+  [ "$(sort -u "$dir/tmux-owner")" = unset ] \
+    || fail "a delegated action must not pass its owner token to its other children: $(sort -u "$dir/tmux-owner")"
   pass "fm-control: only the action its holder delegates runs under a held control lock"
 }
 

@@ -275,6 +275,7 @@ die() {  # <message>
 
 CONTROL_LOCK=
 CONTROL_LOCK_HELD=0
+CONTROL_LOCK_DELEGATED=
 RELAUNCH_ACTIVE=0
 RELAUNCH_PHASE=start
 
@@ -416,13 +417,14 @@ CONTROL_LOCK="$STATE/.control-$ID.lock"
 trap control_cleanup EXIT
 # A holder that delegated this action names itself in FM_CONTROL_LOCK_OWNER (a
 # liveness relaunch reaching here through fm-spawn's Orca restore handoff); it
-# stays the owner, and this transaction's own launches carry the same owner.
+# stays the owner, and only this transaction's own launches are handed that
+# owner (CONTROL_LOCK_DELEGATED), never its other children.
 CONTROL_LOCK_OWNER=${FM_CONTROL_LOCK_OWNER:-}
 unset FM_CONTROL_LOCK_OWNER
 if fm_lock_try_acquire "$CONTROL_LOCK"; then
   CONTROL_LOCK_HELD=1
 elif fm_lock_delegated_from "$CONTROL_LOCK" "$CONTROL_LOCK_OWNER"; then
-  export FM_CONTROL_LOCK_OWNER=$CONTROL_LOCK_OWNER
+  CONTROL_LOCK_DELEGATED=$CONTROL_LOCK_OWNER
 else
   die "another lifecycle action is already running for task $ID"
 fi
@@ -1598,7 +1600,7 @@ do_relaunch() {
   if [ "$KIND" = secondmate ]; then
     # Use the launch owner's actual resolver, including the mate's omp profile
     # catalog, before any stop. The launch rechecks after exit under its locks.
-    FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
+    FM_CONTROL_LOCK_OWNER="$CONTROL_LOCK_DELEGATED" FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" --preflight-secondmate >/dev/null \
       || die "replacement preflight for secondmate $ID failed; its agent was not stopped"
   fi
@@ -1633,7 +1635,7 @@ do_relaunch() {
   RELAUNCH_TX="${BASHPID:-$$}.$(date -u +%Y%m%dT%H%M%SZ).$RANDOM"
   journal_write launching "${CHECKPOINT_LINES[@]}" "$note_line" "relaunch_tx=$RELAUNCH_TX"
   [ "$RESUME" = 0 ] || spawn_args+=(--resume-session "$RESUME_PROMPT")
-  if FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
+  if FM_CONTROL_LOCK_OWNER="$CONTROL_LOCK_DELEGATED" FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded
