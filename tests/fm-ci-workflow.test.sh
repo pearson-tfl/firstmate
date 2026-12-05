@@ -379,10 +379,8 @@ test_separate_prs_do_not_cancel_each_other() {
   pass "distinct PRs get distinct concurrency groups"
 }
 
-# Every main push gets a completed run: changes land on main directly, with no
-# PR run behind them, so a push neither cancels the main run in progress nor
-# waits in a shared group, where GitHub keeps one pending run and cancels the
-# older pending one when a third push arrives.
+# Every main push keeps its own run that no later push cancels; ci.yml's
+# Supersession comment owns why.
 test_main_pushes_never_cancel_a_main_run() {
   local first second pr
   first=$(resolve_concurrency event=push run_id=900010) || fail "could not resolve push concurrency"
