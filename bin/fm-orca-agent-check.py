@@ -9,9 +9,10 @@ read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
 an empty list. A pane carrying the exact live native session is picked over
 the recorded handle, and any pane with an unverified agent process refuses;
 a changed handle requires that identity.
-Census: session-census <claude|codex> <session-id>; print the PID of every
-live process of that harness running the session on any endpoint, one per line
-(nothing when none), exit 0; an unreadable process or another harness exits 2.
+Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
+of every live process of that harness running the session on any endpoint, one
+per line (nothing when none), exit 0. An unreadable process, a process in
+<seat-home> that names no session, or another harness exits 2.
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
@@ -28,6 +29,8 @@ from fm_helm_process import kernel, process, same  # noqa: E402
 
 
 def cwd(pid):
+    if Path('/proc/self/cwd').exists():
+        return os.readlink(f'/proc/{pid}/cwd')
     out = subprocess.check_output(['lsof', '-a', '-p', str(pid), '-d', 'cwd', '-F0n'], timeout=5)
     # lsof separates process/file sets with a newline even in NUL mode.
     fields = [part.removeprefix(b'\n') for part in out.split(b'\0')]
@@ -136,11 +139,18 @@ def agents(harness):
         yield item, 'claude' if 'claude' in (name, executable.removesuffix('.js')) else 'codex'
 
 
-def carries(item, harness, session):
-    flags = ('--resume', '--session-id') if harness == 'claude' else ('resume',)
+def named_session(item, harness):
+    """The session id the process argv names, or None when it names none."""
+    flags = ('--resume', '-r', '--session-id') if harness == 'claude' else ('resume',)
     argv = item['argv']
-    return any(arg in flags and i + 1 < len(argv) and argv[i + 1] == session
-               for i, arg in enumerate(argv))
+    for i, arg in enumerate(argv[:-1]):
+        if arg in flags and not argv[i + 1].startswith('-'):
+            return argv[i + 1]
+    return None
+
+
+def carries(item, harness, session):
+    return named_session(item, harness) == session
 
 
 def check(handle, harness, session=''):
@@ -165,16 +175,35 @@ def check(handle, harness, session=''):
     return 'unverified' if matches or unreadable else 'empty'
 
 
-def session_census(harness, session):
-    """PIDs of this user's live <harness> processes running <session>, on any endpoint."""
+def in_workspace(pid, workspace):
+    try:
+        return os.path.samefile(cwd(pid), workspace)
+    except (OSError, subprocess.SubprocessError):
+        if process(pid) is None:
+            return False  # exited since the listing: it runs nothing
+        raise
+
+
+def session_census(harness, session, workspace):
+    """PIDs of this user's live <harness> processes running <session>, on any endpoint.
+
+    A process naming no session (a bare resume picker or --continue) can only
+    reopen a conversation of its working folder, so one working in <workspace>
+    could be running this session and refuses.
+    """
     if harness not in ('claude', 'codex') or not session:
         raise ValueError(f'session census cannot attribute {harness} processes')
     pids = []
     for item, actual in agents(harness):
         if item is None:
             raise OSError('unreadable agent process; cannot prove where the session runs')
-        if actual == harness and carries(item, harness, session):
+        if actual != harness:
+            continue
+        named = named_session(item, harness)
+        if named == session:
             pids.append(item['pid'])
+        elif named is None and in_workspace(item['pid'], workspace):
+            raise OSError(f'{harness} process {item["pid"]} in {workspace} names no session and could be running it')
     return pids
 
 
@@ -216,7 +245,7 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['session-census'] and len(sys.argv) == 4:
+    if sys.argv[1:2] == ['session-census'] and len(sys.argv) == 5:
         try:
             print('\n'.join(str(pid) for pid in session_census(*sys.argv[2:])))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

@@ -33,6 +33,29 @@ for harness in claude codex; do
   [ "$out" = alive ] || fail "$harness $version kernel check returned $out"
   checked=$((checked + 1))
   printf 'ok - %s %s exact-handle process identity is live (no prompt submitted)\n' "$harness" "$version"
+  # The backend-move census: this launch names no session, so it blocks a
+  # census for its own working folder and is ignored for another one.
+  sid=$(python3 -c 'import uuid; print(uuid.uuid4())')
+  python3 "$ROOT/bin/fm-orca-agent-check.py" session-census "$harness" "$sid" "$T/$harness" >/dev/null 2>&1
+  expect_code 2 $? "$harness $version census must refuse an unnamed session in its seat home"
+  out=$(python3 "$ROOT/bin/fm-orca-agent-check.py" session-census "$harness" "$sid" "$T") \
+    || fail "$harness $version census outside the seat home failed: $out"
+  [ -z "$out" ] || fail "$harness $version census outside the seat home found '$out'"
   tmux -L "$socket" kill-session -t "$harness" || fail "stop $harness fixture"
+  if [ "$harness" = claude ]; then
+    # A launch naming the session is found on any endpoint.
+    tmux -L "$socket" new-session -d -s "$harness-named" -c "$T/$harness" "$launch --session-id $sid" \
+      || fail "start named $harness $version"
+    for _ in $(seq 1 100); do
+      out=$(python3 "$ROOT/bin/fm-orca-agent-check.py" session-census "$harness" "$sid" "$T" 2>&1) || true
+      [ -z "$out" ] || break
+      sleep 0.1
+    done
+    case "$out" in
+      ''|*[!0-9]*) fail "$harness $version census did not find its named session: '$out'" ;;
+    esac
+    printf 'ok - %s %s session census finds a named session and refuses an unnamed one in its seat home\n' "$harness" "$version"
+    tmux -L "$socket" kill-session -t "$harness-named" || fail "stop named $harness fixture"
+  fi
 done
 [ "$checked" -gt 0 ] || fail 'no installed restore harness was checked'

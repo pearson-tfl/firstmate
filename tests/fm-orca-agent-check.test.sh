@@ -102,14 +102,26 @@ expect_code 1 "$rc" "another pane cannot carry the agent: $out"
 out=$(check term-exact claude other-session); rc=$?
 expect_code 2 "$rc" "a different session must refuse adoption: $out"
 # A backend move asks where the session runs at all, on any endpoint or none.
-out=$(check session-census claude "$session"); rc=$?
+mkdir -p "$T/seat-home"
+out=$(check session-census claude "$session" "$T/seat-home"); rc=$?
 expect_code 0 "$rc" "census must find the live session: $out"
 [ "$out" = "$pid" ] || fail "census must print exactly the live session's pid, got '$out'"
-out=$(check session-census claude 22222222-2222-4222-8222-222222222222); rc=$?
+out=$(check session-census claude 22222222-2222-4222-8222-222222222222 "$T/seat-home"); rc=$?
 expect_code 0 "$rc" "census of an absent session must succeed empty: $out"
 [ -z "$out" ] || fail "census of an absent session must print nothing, got '$out'"
-out=$(check session-census pi "$session" 2>&1); rc=$?
+out=$(check session-census pi "$session" "$T/seat-home" 2>&1); rc=$?
 expect_code 2 "$rc" "census must refuse a harness whose processes it cannot attribute: $out"
+# A bare `claude --resume` (Orca's own reopen) names no session, so working in
+# the seat home it could be running this one; elsewhere it cannot.
+( cd "$T/seat-home" && exec "$T/claude" --resume ) &
+bare=$!
+sleep 0.2
+out=$(check session-census claude 22222222-2222-4222-8222-222222222222 "$T/seat-home" 2>&1); rc=$?
+expect_code 2 "$rc" "an unidentified claude in the seat home must refuse the census: $out"
+assert_contains "$out" "$bare" 'the refusal must name the unidentified process'
+out=$(check session-census claude 22222222-2222-4222-8222-222222222222 "$T"); rc=$?
+expect_code 0 "$rc" "an unidentified claude outside the seat home cannot hold its session: $out"
+kill "$bare"; wait "$bare" 2>/dev/null
 # The recorded pane can still be listed (an idle shell left behind) while the
 # recorded session runs in another pane of the same workspace. The live session
 # wins, so no restore resumes a second copy into the recorded shell.

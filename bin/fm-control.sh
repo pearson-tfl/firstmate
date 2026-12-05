@@ -1592,7 +1592,7 @@ reconcile_orca_restore() {
 # <allowed> live processes on this host run the recorded session.
 move_session_census() {
   local pids count
-  pids=$(python3 "$SCRIPT_DIR/fm-orca-agent-check.py" session-census "$HARNESS" "$RESUME_SESSION_ID" 2>&1) \
+  pids=$(python3 "$SCRIPT_DIR/fm-orca-agent-check.py" session-census "$HARNESS" "$RESUME_SESSION_ID" "$WT" 2>&1) \
     || die "cannot move $ID: ${pids#error: }; refusing rather than risking a second live copy of session $RESUME_SESSION_ID"
   count=$(printf '%s\n' "$pids" | grep -c '[0-9]' || true)
   [ "$count" -le "$1" ] \
@@ -1725,6 +1725,7 @@ do_relaunch() {
       fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
         || die "mismatched replacement endpoint could not be validated; inspect $META"
       T=$FM_BACKEND_VALIDATED_TARGET
+      BACKEND=$FM_BACKEND_VALIDATED_BACKEND
       HARNESS=$(fm_control_harness_family "$TARGET_HARNESS") || exit 1
       # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
       FM_COMPOSER_HARNESS=$HARNESS
