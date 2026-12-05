@@ -554,7 +554,7 @@ It polls the child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it 
 
 - An actionable close (a watcher reason line, or a `supervision-host:` line in host mode) resets `state/.turnend-blocks` and returns `{"decision":"continue","reason":"<wake>"}` on stdout, immediately starting a follow-up supervision turn.
 - When an `FM_AGY_PARK_TIMEOUT` bound is set and passes with the child still running, the hook stops the child and returns `{"decision":"continue","reason":"[supervision-park] ..."}` so the next turn boundary parks again.
-- In a secondmate home, a record in the seat's own steering inbox that no park has surfaced yet stops the child and returns `{"decision":"continue","reason":"firstmate steer waiting ..."}` carrying the inbox doorbell, because Antigravity holds the doorbell `bin/fm-send.sh` types until the park ends; the hook header owns the once-per-record rule.
+- In a secondmate home, a due record in the seat's own steering inbox stops the child and returns `{"decision":"continue","reason":"firstmate steer waiting ..."}` carrying the inbox doorbell; the hook header owns when a record is due.
 - A non-actionable close beside a verified healthy watcher, a host that stood down, or a fleet that no longer needs supervision resets `state/.turnend-blocks`, emits `{}`, and lets the turn end cleanly.
 - A park that cannot establish a cycle after two bounded attempts delegates to `bin/fm-turnend-guard.sh --agy` for a bounded 3-block repair nag before failing open.
 

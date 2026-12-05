@@ -488,7 +488,7 @@ test_turnend_guard_agy_bounded_repair_nag() {
 # parent home, and a stand-in agent that, like Antigravity, holds input typed
 # while its Stop hook runs and takes it only once the hook returns.
 test_turnend_guard_agy_parent_steer_ends_park() {
-  local root shim parent home log steer_end watchers i seat_path
+  local root shim parent home log steer_end watchers seat_path
   command -v tmux >/dev/null 2>&1 || { printf 'ok - fm-turnend-guard-agy parent steer park # SKIP tmux not found\n'; return 0; }
   root="$TMP_ROOT/park-steer"
   shim="$root/shim"
@@ -521,7 +521,7 @@ n=0
 while :; do
   n=$((n + 1))
   log "stop-hook-start $n"
-  out=$(printf '{"executionNum":%d,"terminationReason":"NO_TOOL_CALL"}' "$n" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" 2>/dev/null)
+  out=$(printf '{"executionNum":%d,"terminationReason":"NO_TOOL_CALL"}' "$n" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" 2>>"$LOG.err")
   log "stop-hook-end $n $(printf '%s' "$out" | tr '\n' ' ')"
   while IFS= read -r -t 1 line; do log "input: $line"; done
   case "$out" in *'"continue"'*) continue ;; esac
@@ -530,60 +530,64 @@ done
 SH
   seat_path="$shim:$PATH"
   PATH="$seat_path" tmux new-session -d -s rig -n fm-vcse -x 250 -y 50 -c "$home" \
-    "env FM_HOME=$home FM_ROOT_OVERRIDE=$home FM_LOCK_HOLDER=agy-vcse LOG=$log FM_AGY_PARK_POLL=1 FM_POLL=2 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_TASK_INBOX=$parent/state/vcse.inbox PATH=$seat_path agy -c 'bash $root/standin.sh'" \
+    "env FM_HOME=$home FM_ROOT_OVERRIDE=$home FM_LOCK_HOLDER=agy-vcse LOG=$log FM_AGY_PARK_POLL=1 FM_POLL=2 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_TASK_INBOX_GRACE_SECS=8 FM_TASK_INBOX_RING_MAX=2 FM_TASK_INBOX=$parent/state/vcse.inbox PATH=$seat_path agy -c 'bash $root/standin.sh'" \
     || fail "could not start the stand-in seat"
 
-  wait_for() {  # <pattern> <seconds>
-    local i=0
-    while ! grep -Eq "$1" "$log" 2>/dev/null; do
-      [ "$i" -lt "$(( $2 * 10 ))" ] || return 1
+  steers() { grep -c 'firstmate steer waiting' "$log" 2>/dev/null; }
+  # Stop-hook hand-back waits take a 60s wall-clock budget (CONTRIBUTING.md)
+  # and dump the seat's log, the hook's stderr, and the rig's processes.
+  wait_seat() {  # <what> <command...>
+    local what=$1 start=$SECONDS
+    shift
+    until "$@"; do
+      if [ $((SECONDS - start)) -ge 60 ]; then
+        printf -- '--- standin.log ---\n%s\n--- hook stderr ---\n%s\n--- processes ---\n%s\n' \
+          "$(cat "$log" 2>/dev/null)" "$(cat "$log.err" 2>/dev/null)" \
+          "$(ps -ww -o pid,ppid,args -p "$(pgrep -d, -f -- "$root/")" 2>/dev/null)" >&2
+        fail "$what"
+      fi
       sleep 0.1
-      i=$((i + 1))
     done
   }
-  wait_for '^[0-9]+ stop-hook-start 1$' 20 || fail "the stand-in seat never reached its first Stop hook"
-  i=0
-  until [ -s "$home/state/.watch.lock/pid" ] && kill -0 "$(cat "$home/state/.watch.lock/pid")" 2>/dev/null; do
-    [ "$i" -lt 300 ] || fail "the park never brought up the real watcher"
-    sleep 0.1
-    i=$((i + 1))
-  done
+  # shellcheck disable=SC2329 # invoked through wait_seat
+  watcher_up() { [ -s "$home/state/.watch.lock/pid" ] && kill -0 "$(cat "$home/state/.watch.lock/pid")" 2>/dev/null; }
+  logged() { grep -Eq "$1" "$log" 2>/dev/null; }
+  steers_are() { [ "$(steers)" -eq "$1" ]; }
+  wait_seat "the stand-in seat never reached its first Stop hook" logged '^[0-9]+ stop-hook-start 1$'
+  wait_seat "the park never brought up the real watcher" watcher_up
   sleep 2
-  grep -q 'stop-hook-end' "$log" && fail "the park closed before any steer: $(cat "$log")"
+  ! logged 'stop-hook-end' || fail "the park closed before any steer: $(cat "$log")"
 
   PATH="$seat_path" FM_HOME="$parent" "$parent/bin/fm-send.sh" vcse "park steer one" >/dev/null 2>&1 \
     || fail "fm-send could not steer the parked seat"
   [ -f "$parent/state/vcse.inbox/001.msg" ] || fail "fm-send wrote no steering-inbox record"
-  wait_for '^[0-9]+ stop-hook-end 1 ' 15 \
-    || fail "a parent steer stayed unread behind the park: $(cat "$log")"
+  wait_seat "a parent steer stayed unread behind the park" logged '^[0-9]+ stop-hook-end 1 '
   steer_end=$(grep -E '^[0-9]+ stop-hook-end 1 ' "$log")
   assert_contains "$steer_end" '"decision":"continue"' "a parent steer must end the park with a handling turn"
   assert_contains "$steer_end" "$parent/state/vcse.inbox" "the steer wake must name the seat's steering inbox"
   assert_contains "$steer_end" "Firstmate instruction waiting" "the steer wake must carry the inbox doorbell"
 
-  # The seat leaves the record unacknowledged: later parks must hold rather
-  # than wake again for a record already surfaced. Stopping the park child is
-  # a watcher close, so the next park may first surface the watcher's own
-  # recovery wake; that is the home's wake, not a repeated steer.
-  wait_for '^[0-9]+ stop-hook-start 2$' 10 || fail "the seat did not park again after the steer turn"
-  sleep 6
-  [ "$(grep -c 'firstmate steer waiting' "$log")" -eq 1 ] \
-    || fail "an already surfaced steer woke the park again: $(cat "$log")"
+  # The seat leaves the record unacknowledged, as an interrupted handling turn
+  # would. Later parks hold within the inbox grace, surface it again once after
+  # the grace, and then stop at the ring maximum. Stopping the park child is a
+  # watcher close, so a park may first surface the watcher's own recovery wake;
+  # that is the home's wake, not a repeated steer.
+  wait_seat "the seat did not park again after the steer turn" logged '^[0-9]+ stop-hook-start 2$'
+  sleep 4
+  steers_are 1 || fail "a surfaced steer woke the park again inside the inbox grace: $(cat "$log")"
+  wait_seat "an unacknowledged steer was not surfaced again after the inbox grace" steers_are 2
+  sleep 11
+  steers_are 2 || fail "an unacknowledged steer was surfaced past the ring maximum: $(cat "$log")"
   grep -Eq '^[0-9]+ stop-hook-start [0-9]+$' <(tail -n 1 "$log") \
-    || fail "the seat is not parked after the steer: $(cat "$log")"
+    || fail "the seat is not parked after the steers: $(cat "$log")"
   watchers=$(pgrep -f "^bash $home/bin/fm-watch.sh" | wc -l | tr -d ' ')
-  assert_equals 1 "$watchers" "a parked seat must run exactly one watcher after the steer"
+  assert_equals 1 "$watchers" "a parked seat must run exactly one watcher after the steers"
 
   PATH="$seat_path" FM_HOME="$parent" "$parent/bin/fm-send.sh" vcse "park steer two" >/dev/null 2>&1 \
     || fail "fm-send could not send the second steer"
-  i=0
-  until [ "$(grep -c 'firstmate steer waiting' "$log")" -eq 2 ]; do
-    [ "$i" -lt 150 ] || fail "a second parent steer stayed unread behind the park: $(cat "$log")"
-    sleep 0.1
-    i=$((i + 1))
-  done
+  wait_seat "a second parent steer stayed unread behind the park" steers_are 3
   PATH="$seat_path" tmux kill-server >/dev/null 2>&1 || true
-  pass "fm-turnend-guard-agy: a parent steer ends a parked secondmate seat's park, once per record"
+  pass "fm-turnend-guard-agy: a parent steer ends a parked secondmate seat's park, resurfacing an unacknowledged one up to the ring maximum"
 }
 
 # --- 4. PreToolUse seatbelts (--agy mode) ------------------------------------
