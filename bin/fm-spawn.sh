@@ -1867,6 +1867,9 @@ SPAWN_TASK_LOCK_HELD=0
 SPAWN_CONTROL_LOCK=
 SPAWN_CONTROL_LOCK_HELD=0
 SPAWN_CONTROL_PARENT=0
+# The control-lock owner that delegated this launch (fm_lock_delegated_from).
+SPAWN_CONTROL_OWNER=${FM_CONTROL_LOCK_OWNER:-}
+unset FM_CONTROL_LOCK_OWNER
 SPAWN_META_TMP=
 SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
@@ -2441,7 +2444,7 @@ spawn_require_relocated_queued_work() {
 }
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"
-  if fm_lock_held_by_ancestor "$SPAWN_CONTROL_LOCK"; then
+  if fm_lock_delegated_from "$SPAWN_CONTROL_LOCK" "${SPAWN_CONTROL_OWNER:-$PPID}"; then
     SPAWN_CONTROL_PARENT=1
   elif [ "$(fm_lease_actor)" = branch ]; then
     # Role partition refinement: branch recovery relaunches only through the
@@ -2609,7 +2612,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
       "$(fm_meta_get "$STATE/$ID.meta" harness)" \
       "$(fm_meta_get "$STATE/$ID.meta" agent_session_id)") || restored_rc=$?
     if [ "$restored_rc" = 0 ]; then
-      FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
+      FM_CONTROL_LOCK_OWNER="$SPAWN_CONTROL_OWNER" FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
       exit $?
     elif [ "$restored_rc" != 3 ]; then
       echo "error: Orca's restored panes for $ID are ambiguous; refusing to start a competing terminal" >&2

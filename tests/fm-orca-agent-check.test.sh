@@ -109,8 +109,12 @@ listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-ex
 out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
 expect_code 0 "$rc" "the pane running the recorded session must be picked: $out"
 [ "$out" = $'term-exact\tfalse' ] || fail "a listed recorded shell must not outrank the live session: $out"
-out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude other-session); rc=$?
-expect_code 0 "$rc" "with no live session the recorded pane stays the target: $out"
+out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude other-session 2>&1); rc=$?
+expect_code 1 "$rc" "an unverified agent in the workspace must refuse rather than fall back: $out"
+assert_contains "$out" 'term-exact' 'the refusal must name the unverified pane'
+listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-idle)]}}"
+out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
+expect_code 0 "$rc" "with the session proven absent the recorded pane stays the target: $out"
 [ "$out" = $'term-stale\tfalse' ] || fail "recorded pane expected without a live session: $out"
 # Drive the owner API, not an internal rebind helper: a stale address adopts
 # the live restored pane without exit, input, or creating another terminal.

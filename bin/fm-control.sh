@@ -414,11 +414,16 @@ ID=$RAW_ID
 fm_lease_guard "$ID" "lifecycle control (fm-control)"
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 trap control_cleanup EXIT
-# An ancestor's hold is this action's own episode (a liveness relaunch that
-# reached here through fm-spawn's Orca restore handoff); it stays the owner.
+# A holder that delegated this action names itself in FM_CONTROL_LOCK_OWNER (a
+# liveness relaunch reaching here through fm-spawn's Orca restore handoff); it
+# stays the owner, and this transaction's own launches carry the same owner.
+CONTROL_LOCK_OWNER=${FM_CONTROL_LOCK_OWNER:-}
+unset FM_CONTROL_LOCK_OWNER
 if fm_lock_try_acquire "$CONTROL_LOCK"; then
   CONTROL_LOCK_HELD=1
-elif ! fm_lock_held_by_ancestor "$CONTROL_LOCK"; then
+elif fm_lock_delegated_from "$CONTROL_LOCK" "$CONTROL_LOCK_OWNER"; then
+  export FM_CONTROL_LOCK_OWNER=$CONTROL_LOCK_OWNER
+else
   die "another lifecycle action is already running for task $ID"
 fi
 # do_exit runs in a command substitution. That subshell does not run this

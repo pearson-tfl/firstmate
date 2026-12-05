@@ -151,6 +151,7 @@ A refused seat spawn closes only that terminal (code).
 Retiring the second mate closes its terminal and never asks Orca to remove the home's entry (fake Orca).
 Steering doorbells reach the seat through the recorded terminal with the same agent-state, busy, and composer checks as any Orca worker (code).
 The recovery sweep relaunches a seat that reads missing only when Orca reports its terminal exited, or still lists the home's entry with no live terminal in it, because the desktop app re-attaches terminals under new handles after a restart (code).
+When the recorded session already runs in another terminal of the home, that relaunch hands it to owner `resume` under the sweep's own control lock, which rebinds the record and starts nothing (real kernel process, synthetic Orca).
 
 Away mode accepts a seat running in an Orca terminal; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns endpoint discovery and its nested-multiplexer precedence (fake Orca).
 The away daemon then injects through Orca's agent listing for busy and the shared composer classifier, as for any Orca endpoint (code).
@@ -180,7 +181,8 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 If the terminal keeps running after that wait but Orca no longer lists the agent on it, only the shell the agent left is running, and Firstmate closes that terminal as a last resort; it never closes a terminal Orca still lists an agent on (fake Orca).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
-It selects a connected local terminal in the recorded workspace by its recorded handle, or, if that handle is absent, by its exact live native harness and session identity; being the only terminal is not proof of seat ownership.
+It selects the connected local terminal in the recorded workspace that carries the exact live native harness and session identity, even while the recorded handle is still listed, and otherwise the terminal with the recorded handle; being the only terminal is not proof of seat ownership.
+Any terminal there with an unverified agent process refuses, since it could hold the session (real kernel process, synthetic Orca).
 A foreign pane can coexist with the identified seat, but an unrecognized shell under a new handle refuses by name without rebinding the record or receiving input (fake Orca).
 An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).

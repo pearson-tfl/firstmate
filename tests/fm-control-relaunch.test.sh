@@ -2575,6 +2575,30 @@ test_concurrent_relaunch_is_refused() {
   pass "fm-control relaunch: two control actions on one task serialize instead of interleaving"
 }
 
+# Descending from the holder is not delegation: a holder's other child still
+# serializes, and only the one command the holder names itself to
+# (FM_CONTROL_LOCK_OWNER, as a liveness relaunch does) runs under its hold.
+test_only_a_delegated_descendant_runs_under_the_holders_lock() {
+  local dir id=rl19d lock
+  dir=$(new_case delegated "$id")
+  add_ship_task "$dir" "$id" claude
+  lock="$dir/home/state/.control-$id.lock"
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$lock" || exit 1
+    run_control "$dir" "$id" exit > "$dir/undelegated.out"
+    FM_CONTROL_LOCK_OWNER=$BASHPID run_control "$dir" "$id" exit > "$dir/delegated.out"
+    [ -e "$lock" ] || printf 'released\n' > "$dir/released"
+  )
+  assert_contains "$(cat "$dir/undelegated.out")" "another lifecycle action is already running" \
+    "a holder's undelegated child must still refuse"
+  assert_not_contains "$(cat "$dir/delegated.out")" "another lifecycle action is already running" \
+    "the command the holder delegated to must run under its hold"
+  [ ! -e "$dir/released" ] || fail "a delegated action must not release the holder's lock"
+  pass "fm-control: only the action its holder delegates runs under a held control lock"
+}
+
 # shellcheck disable=SC2031
 test_direct_spawn_relaunch_participates_in_the_lifecycle_lock() {
   local dir out rc lock holder i=0
@@ -3920,6 +3944,7 @@ test_secondmate_relaunch_refuses_an_unmarked_home
 test_secondmate_checkpoint_refuses_unreadable_child_state
 test_secondmate_checkpoint_ignores_a_vanished_scratch_find_walk
 test_concurrent_relaunch_is_refused
+test_only_a_delegated_descendant_runs_under_the_holders_lock
 test_direct_spawn_relaunch_participates_in_the_lifecycle_lock
 test_promotion_participates_in_the_lifecycle_lock_before_metadata_resolution
 test_spawn_relaunch_refuses_a_live_agent

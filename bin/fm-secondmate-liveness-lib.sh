@@ -313,7 +313,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # FM_SM_LIVE_BUSY=1 marks the lock-wait expiry, where another relaunch is
 # in flight. Caller holds the liveness lock and owns reporting.
 fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
-  local meta=$1 id=$2 timeout=${3:-} relaunch_lock wait_seconds rc=0
+  local meta=$1 id=$2 timeout=${3:-} relaunch_lock wait_seconds rc=0 owner
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0 FM_SM_LIVE_BUSY=0
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped
@@ -381,10 +381,12 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   # Orca is never auto-detected, so a seat recorded there is relaunched there.
   local -a spawn_backend=()
   [ "$(fm_backend_of_meta "$meta")" != orca ] || spawn_backend=(--backend orca)
+  # The caller's control-lock hold delegates an Orca restore handoff to owner resume.
+  fm_current_pid owner || owner=
   if [ -n "$timeout" ]; then
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 fm_run_timed "$timeout" "$FM_ROOT/bin/fm-spawn.sh" "$id" --secondmate ${spawn_backend[@]+"${spawn_backend[@]}"} 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(FM_CONTROL_LOCK_OWNER=$owner FM_SPAWN_NO_GUARD=1 fm_run_timed "$timeout" "$FM_ROOT/bin/fm-spawn.sh" "$id" --secondmate ${spawn_backend[@]+"${spawn_backend[@]}"} 2>&1) || rc=$?
   else
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "$id" --secondmate ${spawn_backend[@]+"${spawn_backend[@]}"} 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(FM_CONTROL_LOCK_OWNER=$owner FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "$id" --secondmate ${spawn_backend[@]+"${spawn_backend[@]}"} 2>&1) || rc=$?
   fi
   FM_SM_LIVE_RC=$rc
   if [ "$rc" -eq 0 ]; then
