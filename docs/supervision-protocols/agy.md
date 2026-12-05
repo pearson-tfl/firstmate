@@ -13,6 +13,7 @@ When this session owns supervision and away mode is not active:
 4. The Stop-hook park checks its tracked child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it under the 28800-second hook timeout, so an idle cycle spends no turn.
    Only when the optional `FM_AGY_PARK_TIMEOUT` bound is set and passes without a wake does it stop the child and returns `{"decision":"continue","reason":"..."}` carrying `[supervision-park]`; end the turn briefly so the next turn boundary parks again.
    When nothing needs supervision, or the park closed beside a verified healthy watcher, the hook returns `{}` and allows normal turn completion.
+   In a secondmate home, a parent steer also ends the park with a `firstmate steer waiting` follow-up naming your steering inbox; read, act on, and acknowledge its records as that doorbell says.
    When `.executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, default 180) while supervision is still needed, the hook returns one `FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED` notice; drain and handle queued wakes yourself, and past the ceiling the hook returns `{}`.
    Only normal turn completions with `.terminationReason == "NO_TOOL_CALL"` trigger a park; other termination reasons pass through with `{}`.
 5. The captain keeps control while the hook is parked.

@@ -20,6 +20,13 @@
 #     returns {"decision":"continue","reason":"<wake>"} on stdout.
 #   - A non-actionable close beside a verified healthy watcher, or a host that
 #     stood down, ends the turn with {}.
+#   - In a secondmate home, a steering-inbox record this park has not surfaced
+#     before stops the child and returns {"decision":"continue"} carrying the
+#     inbox doorbell. Antigravity holds text typed while the hook runs, so the
+#     doorbell fm-send types would otherwise wait until something in this home
+#     closed the park. Surfaced records are listed in state/.agy-park-steers so
+#     an unacknowledged one does not wake every later park; the parent's re-ring
+#     ladder still owns a record the seat never acknowledges.
 #   - When the park cannot establish supervision after bounded attempts, the
 #     shared bin/fm-turnend-guard.sh --agy owns the bounded repair nag.
 #
@@ -72,6 +79,12 @@ continue_turn() {  # <reason>
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+# shellcheck source=bin/fm-parent-channel-lib.sh
+. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-pending-reply-lib.sh
+. "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 
 PAYLOAD=$(cat 2>/dev/null || true)
 [ -n "$PAYLOAD" ] || allow_stop
@@ -119,6 +132,23 @@ park_still_ours() {
   [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
 }
 
+# A main home has no steering inbox, so it never takes the steer path.
+STEER_INBOX=$(fm_pending_reply_mate_inbox_dir "$FM_HOME" "$STATE" 2>/dev/null) || STEER_INBOX=
+STEERS_SURFACED="$STATE/.agy-park-steers"
+
+# Print the first pending steering-inbox record this park has not surfaced yet.
+unsurfaced_steer() {
+  local rec
+  [ -n "$STEER_INBOX" ] || return 1
+  for rec in "$STEER_INBOX"/*.msg; do
+    [ -f "$rec" ] || continue
+    grep -Fxq -- "$rec" "$STEERS_SURFACED" 2>/dev/null && continue
+    printf '%s' "$rec"
+    return 0
+  done
+  return 1
+}
+
 ARM_OUT=
 ARM_PID=
 ACTIONABLE=0
@@ -150,6 +180,18 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
     # or away mode started and its daemon now owns the watcher.
     if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
       allow_stop
+    fi
+    if STEER=$(unsurfaced_steer); then
+      kill "$ARM_PID" 2>/dev/null
+      ARM_PID=
+      # The doorbell names the whole inbox, so every pending record is surfaced.
+      for rec in "$STEER_INBOX"/*.msg; do
+        [ -f "$rec" ] && printf '%s\n' "$rec"
+      done > "$STEERS_SURFACED" 2>/dev/null
+      rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
+      continue_turn "firstmate steer waiting - your parent's steering inbox $STEER_INBOX holds a record this park had not surfaced, and the doorbell typed for it stays queued until this turn.
+$(fm_task_inbox_doorbell_line "$STEER")
+This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle parks automatically."
     fi
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
       kill "$ARM_PID" 2>/dev/null

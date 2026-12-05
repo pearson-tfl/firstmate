@@ -483,6 +483,109 @@ test_turnend_guard_agy_bounded_repair_nag() {
   pass "fm-turnend-guard --agy & fm-turnend-guard-agy: bounded repair nag blocks 3 times then fails open with {}"
 }
 
+# A parked secondmate seat with real Firstmate pieces: the real park hook, arm
+# and watcher in a disposable secondmate home, a real fm-send steer from its
+# parent home, and a stand-in agent that, like Antigravity, holds input typed
+# while its Stop hook runs and takes it only once the hook returns.
+test_turnend_guard_agy_parent_steer_ends_park() {
+  local root shim parent home log steer_end watchers i seat_path
+  command -v tmux >/dev/null 2>&1 || { printf 'ok - fm-turnend-guard-agy parent steer park # SKIP tmux not found\n'; return 0; }
+  root="$TMP_ROOT/park-steer"
+  shim="$root/shim"
+  parent="$root/parent"
+  home="$root/vcse"
+  log="$home/data/standin.log"
+  mkdir -p "$shim" "$parent/state" "$parent/config" "$parent/data" \
+    "$home/state" "$home/config" "$home/data"
+  printf '#!/usr/bin/env bash\nexec %q -f /dev/null -S %q "$@"\n' \
+    "$(command -v tmux)" "$root/tmux.sock" > "$shim/tmux"
+  chmod +x "$shim/tmux"
+  cp "$FAKE_AGY" "$shim/agy"
+  : > "$parent/AGENTS.md"
+  : > "$home/AGENTS.md"
+  cp -R "$ROOT/bin" "$parent/bin"
+  cp -R "$ROOT/bin" "$home/bin"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$home/.fm-secondmate-parent"
+  printf 'vcse\n' > "$home/.fm-secondmate-home"
+  fm_write_secondmate_meta "$parent/state/vcse.meta" "$home" rig:fm-vcse alpha agy
+  # A registered silent check is the home's only supervision need, so nothing
+  # in the seat's own home can close the park and mask the steer.
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$home/state/quiet.check.sh"
+  chmod 700 "$home/state/quiet.check.sh"
+  FM_HOME="$home" "$home/bin/fm-check-register.sh" quiet >/dev/null || fail "could not register the quiet check"
+  printf 'holder:agy-vcse\n' > "$home/state/.lock"
+  fm_test_track_watcher_state "$home/state"
+  cat > "$root/standin.sh" <<'SH'
+log() { printf '%s %s\n' "$(date +%s)" "$*" >> "$LOG"; }
+n=0
+while :; do
+  n=$((n + 1))
+  log "stop-hook-start $n"
+  out=$(printf '{"executionNum":%d,"terminationReason":"NO_TOOL_CALL"}' "$n" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" 2>/dev/null)
+  log "stop-hook-end $n $(printf '%s' "$out" | tr '\n' ' ')"
+  while IFS= read -r -t 1 line; do log "input: $line"; done
+  case "$out" in *'"continue"'*) continue ;; esac
+  IFS= read -r line && log "input: $line"
+done
+SH
+  seat_path="$shim:$PATH"
+  PATH="$seat_path" tmux new-session -d -s rig -n fm-vcse -x 250 -y 50 -c "$home" \
+    "env FM_HOME=$home FM_ROOT_OVERRIDE=$home FM_LOCK_HOLDER=agy-vcse LOG=$log FM_AGY_PARK_POLL=1 FM_POLL=2 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_TASK_INBOX=$parent/state/vcse.inbox PATH=$seat_path agy -c 'bash $root/standin.sh'" \
+    || fail "could not start the stand-in seat"
+
+  wait_for() {  # <pattern> <seconds>
+    local i=0
+    while ! grep -Eq "$1" "$log" 2>/dev/null; do
+      [ "$i" -lt "$(( $2 * 10 ))" ] || return 1
+      sleep 0.1
+      i=$((i + 1))
+    done
+  }
+  wait_for '^[0-9]+ stop-hook-start 1$' 20 || fail "the stand-in seat never reached its first Stop hook"
+  i=0
+  until [ -s "$home/state/.watch.lock/pid" ] && kill -0 "$(cat "$home/state/.watch.lock/pid")" 2>/dev/null; do
+    [ "$i" -lt 300 ] || fail "the park never brought up the real watcher"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  sleep 2
+  grep -q 'stop-hook-end' "$log" && fail "the park closed before any steer: $(cat "$log")"
+
+  PATH="$seat_path" FM_HOME="$parent" "$parent/bin/fm-send.sh" vcse "park steer one" >/dev/null 2>&1 \
+    || fail "fm-send could not steer the parked seat"
+  [ -f "$parent/state/vcse.inbox/001.msg" ] || fail "fm-send wrote no steering-inbox record"
+  wait_for '^[0-9]+ stop-hook-end 1 ' 15 \
+    || fail "a parent steer stayed unread behind the park: $(cat "$log")"
+  steer_end=$(grep -E '^[0-9]+ stop-hook-end 1 ' "$log")
+  assert_contains "$steer_end" '"decision":"continue"' "a parent steer must end the park with a handling turn"
+  assert_contains "$steer_end" "$parent/state/vcse.inbox" "the steer wake must name the seat's steering inbox"
+  assert_contains "$steer_end" "Firstmate instruction waiting" "the steer wake must carry the inbox doorbell"
+
+  # The seat leaves the record unacknowledged: later parks must hold rather
+  # than wake again for a record already surfaced. Stopping the park child is
+  # a watcher close, so the next park may first surface the watcher's own
+  # recovery wake; that is the home's wake, not a repeated steer.
+  wait_for '^[0-9]+ stop-hook-start 2$' 10 || fail "the seat did not park again after the steer turn"
+  sleep 6
+  [ "$(grep -c 'firstmate steer waiting' "$log")" -eq 1 ] \
+    || fail "an already surfaced steer woke the park again: $(cat "$log")"
+  grep -Eq '^[0-9]+ stop-hook-start [0-9]+$' <(tail -n 1 "$log") \
+    || fail "the seat is not parked after the steer: $(cat "$log")"
+  watchers=$(pgrep -f "^bash $home/bin/fm-watch.sh" | wc -l | tr -d ' ')
+  assert_equals 1 "$watchers" "a parked seat must run exactly one watcher after the steer"
+
+  PATH="$seat_path" FM_HOME="$parent" "$parent/bin/fm-send.sh" vcse "park steer two" >/dev/null 2>&1 \
+    || fail "fm-send could not send the second steer"
+  i=0
+  until [ "$(grep -c 'firstmate steer waiting' "$log")" -eq 2 ]; do
+    [ "$i" -lt 150 ] || fail "a second parent steer stayed unread behind the park: $(cat "$log")"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  PATH="$seat_path" tmux kill-server >/dev/null 2>&1 || true
+  pass "fm-turnend-guard-agy: a parent steer ends a parked secondmate seat's park, once per record"
+}
+
 # --- 4. PreToolUse seatbelts (--agy mode) ------------------------------------
 
 test_arm_pretool_check_agy() {
@@ -632,6 +735,7 @@ fm_test_run \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
   test_turnend_guard_agy_bounded_repair_nag \
+  test_turnend_guard_agy_parent_steer_ends_park \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \
   test_subagent_pretool_check_agy \
