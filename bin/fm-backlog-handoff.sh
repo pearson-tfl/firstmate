@@ -652,7 +652,7 @@ remote_handoff_counter_write() { # <counter-path> <generation>
 }
 
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter current marker put_err stored adopted wake_rc=0 wake_state=pending
+  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter current marker put_err put_rc stored adopted wake_rc=0 wake_state=pending
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
@@ -706,14 +706,17 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
       rm -f -- "$snapshot" "$put_err"
       return 1
     }
-    if "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
-      "$bytes" "$hash" "$generation" <"$snapshot" 2>"$put_err"; then
+    put_rc=0
+    "$SCRIPT_DIR/fm-on.sh" --stdin "$id" fm-remote-file.sh put "$remote_rel" 1048576 \
+      "$bytes" "$hash" "$generation" <"$snapshot" 2>"$put_err" || put_rc=$?
+    if [ "$put_rc" -eq 0 ]; then
       cat -- "$put_err" >&2
       break
     fi
     # Another sending home owns the remote's generation record: adopt it once.
+    # Exit 255 is unknown completion and is never resent here.
     stored=$(sed -n 's/.*remote stored generation \([0-9][0-9]*\) .*/\1/p' "$put_err" | head -n 1)
-    if [ "$adopted" = 0 ] && [ -n "$stored" ] && [ "${#stored}" -le 17 ] && [ "$stored" -ge "$generation" ]; then
+    if [ "$put_rc" -ne 255 ] && [ "$adopted" = 0 ] && [ -n "$stored" ] && [ "${#stored}" -le 17 ] && [ "$stored" -ge "$generation" ]; then
       adopted=1
       echo "note: $id holds remote generation $stored from another sending home; resending as $((stored + 1))" >&2
       generation=$((stored + 1))

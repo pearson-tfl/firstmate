@@ -10,10 +10,8 @@
 # Put is deliberately narrower: it atomically replaces only a backlog handoff
 # scratch file under state/handoff. There is no delete operation and no generic
 # write path; the receiving command owns scratch cleanup after committed ingest.
-# The remote keeps one upload generation per id, shared by every sending home.
-# A put whose generation is older, or equal with a different payload, is refused
-# with exit 1 and a message naming the remote stored generation; the sender
-# adopts it and resends above it.
+# A put refused as superseded names the remote stored generation; sender
+# adoption is owned by fm-backlog-handoff.sh.
 set -eu
 
 FM_HOME=${FM_HOME:?FM_HOME is required}
@@ -24,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 refuse_generation() { # <sent> <stored>; fm-backlog-handoff.sh parses "remote stored generation <n>"
   printf 'error: handoff transfer generation %s is superseded or conflicting: remote stored generation %s for %s; remedy: resend with generation %s or above (fm-backlog-handoff.sh adopts the stored generation and resends automatically)\n' \
     "$1" "$2" "$ID" "$(($2 + 1))" >&2

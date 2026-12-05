@@ -669,6 +669,27 @@ assert_absent "$PARENT/data/handoff/ios.outbox.md" "the trailing sending home's 
   || fail "the trailing sending home did not adopt the remote generation"
 pass "two sending homes hand off to one remote mate without generation collision"
 
+# A refusal that arrives with unknown transport completion (exit 255) is not
+# resent in the same call; the preserved outbox adopts on the next resume.
+printf '## In flight\n\n## Queued\n- [ ] from-other-2 - other home work again (repo: alpha)\n\n## Done\n' \
+  > "$OTHER/data/backlog.md"
+printf '%s\n' "$((other_generation + 20))" > "$OTHER/state/.remote-handoff-ios.generation"
+FM_HOME="$OTHER" handoff_env env FM_HOME="$OTHER" "$ROOT/bin/fm-backlog-handoff.sh" ios from-other-2 \
+  > "$TMP_ROOT/other-sender-2.out" 2>&1 \
+  || fail "the other sending home's second handoff failed: $(cat "$TMP_ROOT/other-sender-2.out")"
+write_backlog '- [ ] from-parent-2 - trailing home work behind a dropped link (repo: alpha)'
+if FM_FAKE_SSH_MODE=after-put handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios from-parent-2 \
+  > "$TMP_ROOT/trailing-255.out" 2>&1; then
+  fail "a refused transfer with unknown completion reported success"
+fi
+assert_no_grep 'resending as' "$TMP_ROOT/trailing-255.out" "a transfer with unknown completion was resent"
+assert_present "$PARENT/data/handoff/ios.outbox.md" "a transfer with unknown completion lost its outbox"
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/trailing-resume.out" 2>&1 \
+  || fail "resume did not adopt the remote generation: $(cat "$TMP_ROOT/trailing-resume.out")"
+assert_grep 'from-parent-2' "$REMOTE/data/backlog.md" "resume did not deliver the trailing home's item"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "resume left the trailing home's outbox pending"
+pass "a refusal with unknown completion is not resent until resume"
+
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"
 handoff_lock="$PARENT/state/.backlog-handoff-ios.lock"
