@@ -561,7 +561,7 @@ It polls the child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it 
 Before parking, the hook stands down with `{}` in crewmate or scout linked worktrees, passes through non-normal termination reasons, and verifies session-lock ownership so a foreign session never steals supervision.
 When `executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, default 180) while supervision is still needed, it returns one ceiling notice instead of parking; past the ceiling it emits `{}`.
 Each invocation publishes a unique claim in `state/.agy-park-owner` and yields cleanly with `{}` if a newer Stop hook supersedes this park while waiting.
-A park killed outright runs no cleanup, so before claiming, each Antigravity or Cursor park removes the arm capture files no live park owns and records each removal in `state/.park-output-sweep.log`; `bin/fm-supervision-lib.sh` owns that sweep.
+A park killed outright leaves its arm capture file, which the next park sweeps; `bin/fm-supervision-lib.sh` owns that sweep.
 
 ### Adapter failures in the pull guard
 

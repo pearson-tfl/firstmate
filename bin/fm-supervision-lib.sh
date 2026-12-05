@@ -125,12 +125,20 @@ fm_park_output_new() {
 # fm_park_output_sweep <state-dir> <harness> <recorded-owner-pid>
 # Remove each capture file whose hook pid is not alive, and record each removal
 # in state/.park-output-sweep.log (capped). A legacy file (no pid in its name)
-# can be owned only by the park the owner record names, so it is kept while
-# <recorded-owner-pid> is alive.
+# is kept while <recorded-owner-pid> is alive: only the recorded owner reads its
+# capture, since a superseded park stands down before reading. Sweeps serialize
+# on state/.park-output-sweep.lock (bin/fm-wake-lib.sh); a busy lock skips this
+# sweep for the next park.
 # shortcut: a dead hook's reused pid keeps its file until that pid exits.
 fm_park_output_sweep() {
-  local state=$1 prefix=".$2-park-output." owner=$3 f rest pid log tmp
+  local state=$1 prefix=".$2-park-output." owner=$3 f rest pid log tmp lock i=0
   log="$state/.park-output-sweep.log"
+  lock="$state/.park-output-sweep.lock"
+  while ! fm_lock_try_acquire "$lock"; do
+    [ "$i" -lt 20 ] || return 0
+    sleep 0.02
+    i=$((i + 1))
+  done
   for f in "$state/$prefix"*; do
     [ -f "$f" ] || continue
     rest=${f##*/"$prefix"}
@@ -146,8 +154,9 @@ fm_park_output_sweep() {
     rm -f "$f" 2>/dev/null || continue
     printf '%s\tremoved\t%s\towner pid %s not alive\n' "$(date +%s)" "$f" "${pid:-unrecorded}" >> "$log" 2>/dev/null || true
   done
-  [ -f "$log" ] && [ "$(wc -l < "$log")" -gt 200 ] || return 0
-  tmp=$(mktemp "$log.tmp.XXXXXX" 2>/dev/null) || return 0
-  tail -n 100 "$log" > "$tmp" 2>/dev/null && mv -f "$tmp" "$log" 2>/dev/null
-  rm -f "$tmp" 2>/dev/null || true
+  if [ -f "$log" ] && [ "$(wc -l < "$log")" -gt 200 ] && tmp=$(mktemp "$log.tmp.XXXXXX" 2>/dev/null); then
+    tail -n 100 "$log" > "$tmp" 2>/dev/null && mv -f "$tmp" "$log" 2>/dev/null
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  fm_lock_release "$lock"
 }
