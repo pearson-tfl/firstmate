@@ -2613,12 +2613,12 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
   fm_backend_validate_task_endpoint "$STATE/$ID.meta" "$ID" >/dev/null || exit 1
   if [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ]; then
     restored_rc=0
-    restored_candidate=$(fm_backend_orca_restore_target \
+    fm_backend_orca_restore_target \
       "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" \
       "$(fm_meta_get "$STATE/$ID.meta" worktree)" \
       "$(fm_meta_get "$STATE/$ID.meta" terminal)" \
       "$(fm_meta_get "$STATE/$ID.meta" harness)" \
-      "$(fm_meta_get "$STATE/$ID.meta" agent_session_id)") || restored_rc=$?
+      "$(fm_meta_get "$STATE/$ID.meta" agent_session_id)" >/dev/null || restored_rc=$?
     if [ "$restored_rc" = 0 ]; then
       FM_CONTROL_LOCK_OWNER="$SPAWN_CONTROL_OWNER" FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
       exit $?
