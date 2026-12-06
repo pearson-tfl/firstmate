@@ -222,7 +222,7 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
   Legacy root-only records retain their old behavior until the owner resumes the seat.
   Writing a pin record installs the snippet next to the records.
 - An interrupt is reported delivered with its cancellation unconfirmed unless the harness keeps its own confirmation record (muse confirms from its session log), and an interrupt for a harness that must read its screen between or after presses (Devin and Command Code) is refused because Orca's screen read has never been verified with a real Devin or Command Code on it (code); [`agent-control.md`](agent-control.md) owns the per-backend control matrix.
-- Outside the narrowly verified local restored-shell path, a running terminal with no listed agent stays unverified and control refuses (code).
+- Agent-unlisted terminal reuse is limited to the proven paths in [Exit and relaunch](#exit-and-relaunch) (code).
 - Orca Codex launches retain hooks, including after a relaunch; they never pass `--disable hooks` (fake Orca).
   Codex still has no owner-control exact-session `resume` form; Orca's own native tab resume is separate.
 - `exit` and `resume --backend` have run against a real Claude second mate on real Orca; `relaunch` has not.
