@@ -1555,6 +1555,11 @@ Both files are local and gitignored.
 | --- | --- | --- | --- |
 | `claude` | `config/claude-account` | `CLAUDE_CONFIG_DIR` | the variable unset, so Claude uses its default login |
 | `pi`, `pi-signed` | `config/pi-account` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` |
+| `grok` | AHR `ops/grok-pool` (not a home pin file) | `GROK_HOME` | no wrap when that apply script is absent |
+
+Grok launches optionally prefix Agent-Harness-Reconfig `ops/grok-pool/apply.sh`, which exports `GROK_HOME` for a signed-in slot under 95 percent.
+That README owns the slot list and usage probe.
+Without the script, the launch keeps the ambient `GROK_HOME`, or `~/.grok`.
 
 ### File format and provider selection
 

@@ -986,6 +986,27 @@ test_grok_omits_invalid_xhigh_reasoning_effort() {
   pass "grok omits unsupported xhigh reasoning effort"
 }
 
+test_grok_launch_prefixes_ahr_pool_apply() {
+  local rec id out status launch apply
+  id=profile-grok-pool-z6c3
+  rec=$(make_spawn_case profile-grok-pool grok "$id")
+  read_case_record "$rec"
+  apply="$CASE_DIR/apply.sh"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$apply"
+  chmod +x "$apply"
+
+  out=$(AHR_GROK_POOL_APPLY="$apply" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --model grok-4 --effort high --mac-reason 'macOS Keychain credential fixture')
+  status=$?
+  expect_code 0 "$status" "grok spawn with the AHR pool apply prefix should succeed"
+  launch=$(cat "$LAUNCH_LOG")
+  assert_contains "$launch" "--lane firstmate --ticket '$id' -- grok " \
+    "grok launch must run through AHR ops/grok-pool/apply.sh when that script exists"
+  assert_contains "$launch" "/apply.sh'" "grok launch did not invoke the pool apply script"
+  assert_contains "$launch" "grok --always-approve" "grok launch did not keep grok after the pool wrap"
+  pass "grok launch prefixes the AHR login-pool apply script"
+}
+
 test_cursor_threads_model_workspace_and_omits_effort_axis() {
   local rec id out status launch
   id=profile-cursor-z6c
@@ -2985,6 +3006,7 @@ test_codex_approval_mode_contract
 test_grok_threads_model_and_reasoning_effort
 test_grok_omits_invalid_max_reasoning_effort
 test_grok_omits_invalid_xhigh_reasoning_effort
+test_grok_launch_prefixes_ahr_pool_apply
 test_cursor_threads_model_workspace_and_omits_effort_axis
 test_cursor_refuses_model_absent_from_live_catalog
 test_cursor_failed_catalog_probe_does_not_block_spawn

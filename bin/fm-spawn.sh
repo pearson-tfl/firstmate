@@ -8209,6 +8209,16 @@ LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 case "$HARNESS" in
 pi | pi-signed) LAUNCH=${LAUNCH//__PIBIN__/"$(shell_quote "$PI_BIN")"} ;;
 cursor) LAUNCH=${LAUNCH//__CURSORBIN__/"$(shell_quote "$CURSOR_BIN")"} ;;
+grok)
+  # AHR's grok login pool exports GROK_HOME for the chosen slot, the
+  # same role claude-account / omp-profile play for those runners. Absent
+  # apply.sh keeps today's ambient GROK_HOME. The apply script's header
+  # owns the slot list and usage probe.
+  GROK_POOL_APPLY="${AHR_GROK_POOL_APPLY:-${HOME:-}/Code/Agent-Harness-Reconfig/ops/grok-pool/apply.sh}"
+  if [ -x "$GROK_POOL_APPLY" ]; then
+    LAUNCH="$(shell_quote "$GROK_POOL_APPLY") --lane firstmate --ticket $(shell_quote "$ID") -- $LAUNCH"
+  fi
+  ;;
 gemini) LAUNCH=${LAUNCH//__GEMINISETTINGS__/"$(shell_quote "$STATE_REAL/$ID.gemini-settings.json")"} ;;
 omp)
   LAUNCH=${LAUNCH//__OMPBIN__/"$(shell_quote "$OMP_BIN")"}
