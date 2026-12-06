@@ -824,10 +824,22 @@ test_secondmate_no_projects_charter() {
     "project-less charter kept the with-projects operating-model line"
   assert_grep '# The captain and the parent channel' "$brief" \
     "secondmate charter lost the parent-channel section"
-  assert_grep 'Nobody reads this chat' "$brief" \
-    "secondmate charter no longer says the chat is unread"
-  assert_grep 'in this home it IS the captain' "$brief" \
-    "secondmate charter no longer names the parent channel as the captain"
+  assert_grep 'That file is your parent channel to main, not the captain.' "$brief" \
+    "secondmate charter did not distinguish main from the captain"
+  assert_grep 'When the captain types into this pane, answer them here; otherwise, never address the captain in this chat.' "$brief" \
+    "secondmate charter lost its direct captain-intervention exception"
+  assert_grep 'a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label, and only for a genuine decision' "$brief" \
+    "secondmate charter did not route genuine issue decisions to the tracker"
+  assert_grep 'Any other issue question is decided here and recorded on the issue.' "$brief" \
+    "secondmate charter did not keep non-decision issue questions local"
+  assert_grep 'Anything for the captain that does not belong on an issue goes to main on the parent channel; main decides whether to relay it through the firstmate bot.' "$brief" \
+    "secondmate charter did not give main the non-issue relay decision"
+  assert_grep "File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\`" "$brief" \
+    "secondmate charter did not replace captain holds"
+  assert_no_grep 'in this home it IS the captain' "$brief" \
+    "secondmate charter still equates the parent channel with the captain"
+  assert_no_grep 'a task you hold for the captain and its answer' "$brief" \
+    "secondmate charter still advertises captain-hold publication"
   assert_grep 'working [key=<work-slug>]' "$brief" \
     "secondmate charter did not key material routed-work phases"
   assert_grep 'resolved [key=<work-slug>]' "$brief" \
@@ -897,8 +909,14 @@ test_secondmate_marked_request_reporting_contract() {
     "secondmate charter lost detailed document pointers"
   assert_grep 'Report only true captain-relevant outcomes or a declared external wait' "$brief" \
     "secondmate charter lost declared external waits"
-  assert_grep 'a captain decision, a real blocker, a failure, work ready for review, or work you landed' "$brief" \
-    "secondmate charter lost decisions, blockers, failures, ready outcomes, or landed work"
+  assert_grep 'a decision for main, a real blocker, a failure, work ready for review, or work you landed' "$brief" \
+    "secondmate charter lost main decisions, blockers, failures, ready outcomes, or landed work"
+  assert_no_grep 'a captain decision, a real blocker' "$brief" \
+    "secondmate charter still routes captain decisions through the parent channel"
+  assert_grep 'A message with NO marker is the captain typing directly into your pane' "$brief" \
+    "secondmate charter lost unmarked captain intervention"
+  assert_grep 'do not force it onto the status path' "$brief" \
+    "secondmate charter lost conversational replies to unmarked intervention"
   # Under standing merge authority nothing is ever "ready for review", so the
   # landed merge is the trigger a charter without this line silently omits.
   assert_grep 'a merge you performed yourself under standing merge authority and one the captain merged on the forge' "$brief" \
