@@ -500,7 +500,7 @@ test_kill_succeeds_when_the_reread_reports_exited() {
   pass "fm_backend_orca_kill: closes, then succeeds on a re-read that reports exited"
 }
 
-# A close that did not take - the terminal still running, a stale handle, or a
+# A close that did not take - running, stale without inventory proof, or a
 # re-read with no answer - is reported, never passed off as a closed terminal.
 test_kill_refuses_when_the_close_did_not_take() {
   local case_name resp out status n
@@ -512,7 +512,8 @@ test_kill_refuses_when_the_close_did_not_take() {
       silent) resp='' ;;
     esac
     printf '{"ok":true,"result":{"close":{"ptyKilled":false}}}\n' > "$RESP/1.out"
-    for n in 2 3 4 5 6 7 8 9 10 11; do
+    # Stale reads also consume one inventory response per confirmation try.
+    for n in {2..21}; do
       [ -z "$resp" ] || printf '%s\n' "$resp" > "$RESP/$n.out"
     done
     out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
@@ -525,7 +526,59 @@ test_kill_refuses_when_the_close_did_not_take() {
       stale) assert_contains "$out" "terminal_handle_stale" "kill did not name the stale handle" ;;
     esac
   done
-  pass "fm_backend_orca_kill: a terminal still running, a stale handle, or a silent re-read reports the close failed"
+  pass "fm_backend_orca_kill: running, unproven stale, and silent terminals report the close failed"
+}
+
+# A forgotten handle needs positive inventory evidence, never a failed query.
+# Exercise the read-only close classifier; the ship test below covers teardown.
+test_terminal_closed_checks_complete_inventory_for_stale_handles() {
+  local scenario out rc expected
+  for scenario in absent other live unavailable error malformed missing-terminals missing-truncation truncated meta-truncated partial-count omitted-host invalid-entry read-unavailable; do
+    orca_case "closed-inventory-$scenario"
+    printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false}}' > "$RESP/inventory"
+    printf '0\n' > "$RESP/inventory-exit"
+    case "$scenario" in
+      other) printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-1234"}],"truncated":false,"totalCount":1,"hostScope":{"omittedHostIds":[]}}}' > "$RESP/inventory" ;;
+      live) printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-123"}],"truncated":false}}' > "$RESP/inventory" ;;
+      unavailable) printf '1\n' > "$RESP/inventory-exit" ;;
+      error) printf '%s\n' '{"ok":false,"error":{"code":"runtime_unreachable"},"result":{"terminals":[],"truncated":false}}' > "$RESP/inventory" ;;
+      malformed) printf 'not json\n' > "$RESP/inventory" ;;
+      missing-terminals) printf '%s\n' '{"ok":true,"result":{"truncated":false}}' > "$RESP/inventory" ;;
+      missing-truncation) printf '%s\n' '{"ok":true,"result":{"terminals":[]}}' > "$RESP/inventory" ;;
+      truncated) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":true}}' > "$RESP/inventory" ;;
+      meta-truncated) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false},"_meta":{"truncated":true}}' > "$RESP/inventory" ;;
+      partial-count) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' > "$RESP/inventory" ;;
+      omitted-host) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"hostScope":{"omittedHostIds":["local"]}}}' > "$RESP/inventory" ;;
+      invalid-entry) printf '%s\n' '{"ok":true,"result":{"terminals":[{}],"truncated":false}}' > "$RESP/inventory" ;;
+    esac
+    cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'terminal read')
+    if [ "$FM_ORCA_SCENARIO" = read-unavailable ]; then
+      printf '{"ok":false,"error":{"code":"runtime_unreachable"}}\n'
+    else
+      printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'
+    fi
+    exit 1 ;;
+  'terminal list') cat "$FM_ORCA_RESPONSES/inventory"; exit "$(cat "$FM_ORCA_RESPONSES/inventory-exit")" ;;
+  *) exit 99 ;;
+esac
+SH
+    rc=0
+    out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" FM_ORCA_SCENARIO="$scenario" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_terminal_closed term-123' "$ROOT" 2>&1 ) || rc=$?
+    expected=1
+    case "$scenario" in absent|other) expected=0 ;; esac
+    expect_code "$expected" "$rc" "closed classifier for $scenario: $out"
+    if [ "$scenario" = read-unavailable ]; then
+      case "$(cat "$LOG")" in *'terminal list'*) fail 'a runtime read failure must not be reinterpreted as a stale handle' ;; esac
+    else
+      assert_contains "$(cat "$LOG")" 'terminal list --json' "stale handle did not query the unfiltered inventory ($scenario)"
+    fi
+  done
+  pass "fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; live, failed, malformed and partial queries refuse"
 }
 
 # test_kill_succeeds_when_the_reread_reports_exited above has an `orca` stub
@@ -2000,6 +2053,65 @@ test_ship_teardown_removes_orca_worktree_when_id_path_matches() {
   pass "fm-teardown.sh backend=orca: ship teardown requires a matching Orca id path and deletes a landed branch"
 }
 
+# A handle forgotten by Orca is not a surviving endpoint when the complete
+# terminal inventory no longer lists it. Exercise the normal landed ship path,
+# without --force, so the endpoint proof cannot stand in for landed-work proof.
+test_ship_teardown_accepts_orca_terminal_absent_from_inventory() {
+  local proj wt data state config id out rc neutral
+  id=orcashipgone
+  proj="$TMP_ROOT/ship-gone-project"
+  wt="$TMP_ROOT/ship-gone-wt"
+  data="$TMP_ROOT/ship-gone-data"
+  state="$TMP_ROOT/ship-gone-state"
+  config="$TMP_ROOT/ship-gone-config"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config"
+  touch "$state/.last-watcher-beat"
+  fm_write_meta "$state/$id.meta" \
+    "window=fm-$id" "endpoint_task_id=$id" "terminal=term-ship-gone" "worktree=$wt" "project=$proj" \
+    "harness=claude" "kind=ship" "mode=local-only" "yolo=off" \
+    "backend=orca" "orca_worktree_id=wt-ship-gone::$wt"
+  orca_case ship-gone
+  # Route at the external CLI boundary, rather than coupling the fixture to
+  # the number of close confirmation retries.
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf 'orca' >> "$FM_ORCA_LOG"
+printf '\x1f%s' "$@" >> "$FM_ORCA_LOG"
+printf '\n' >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'worktree show') printf '{"ok":true,"result":{"worktree":{"path":"%s"}}}\n' "$FM_ORCA_TEST_WT" ;;
+  'terminal close'|'terminal read')
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'
+    exit 1 ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[],"truncated":false}}\n' ;;
+  'worktree rm') printf '{"ok":true,"result":{"removed":true}}\n' ;;
+  *) exit 2 ;;
+esac
+SH
+  neutral=$(neutral_fm_root "$CASE_DIR/neutral")
+  printf 'do not discard\n' > "$wt/dirty.txt"
+  rc=0
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_TEST_WT="$wt" \
+    FM_ROOT_OVERRIDE="$neutral" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    "$ROOT/bin/fm-teardown.sh" "$id" 2>&1 ) || rc=$?
+  [ "$rc" -ne 0 ] || fail "gone-terminal evidence must not override dirty-work refusal"
+  assert_present "$state/$id.meta" "dirty gone-terminal teardown lost metadata"
+  assert_present "$wt/dirty.txt" "dirty gone-terminal teardown discarded work"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1fworktree\x1frm' "dirty gone-terminal teardown released the worktree"
+  rm "$wt/dirty.txt"
+  : > "$LOG"
+  rc=0
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_TEST_WT="$wt" \
+    FM_ROOT_OVERRIDE="$neutral" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    "$ROOT/bin/fm-teardown.sh" "$id" 2>&1 ) || rc=$?
+  expect_code 0 "$rc" "a terminal absent from Orca's inventory should not strand a landed ship"$'\n'"$out"
+  assert_contains "$(cat "$LOG")" $'orca\x1fworktree\x1frm' "gone-terminal teardown did not release its worktree"
+  assert_contains "$(cat "$LOG")" "--delete-branch" "gone-terminal teardown lost the landed branch decision"
+  assert_absent "$state/$id.meta" "gone-terminal teardown kept its metadata"
+  pass "fm-teardown.sh backend=orca: a terminal absent from the complete inventory permits landed cleanup"
+}
+
 # The landed-work test is the only authority on the branch: with work that has
 # not landed, a forced teardown discards the worktree but keeps the branch.
 test_ship_force_teardown_keeps_an_unlanded_orca_branch() {
@@ -2502,6 +2614,7 @@ test_send_key_escape_and_composer_keys_are_raw_bytes
 test_kill_succeeds_when_the_reread_reports_exited
 test_kill_refuses_when_the_close_did_not_take
 test_kill_refuses_when_the_orca_cli_is_absent
+test_terminal_closed_checks_complete_inventory_for_stale_handles
 test_cli_resolves_orca_ide_and_paired_server_install
 test_paired_server_install_beats_a_non_orca_orca_on_path
 test_remove_worktree_refuses_empty_id
@@ -2548,6 +2661,7 @@ test_teardown_preserves_metadata_when_orca_remove_error_json
 test_scout_teardown_refuses_orca_missing_report_when_path_missing
 test_ship_teardown_refuses_orca_missing_worktree_path
 test_ship_teardown_removes_orca_worktree_when_id_path_matches
+test_ship_teardown_accepts_orca_terminal_absent_from_inventory
 test_ship_teardown_refuses_orca_unresolvable_worktree_id
 test_ship_teardown_refuses_orca_id_path_mismatch
 test_teardown_refuses_orca_missing_worktree_id

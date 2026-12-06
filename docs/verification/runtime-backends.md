@@ -573,7 +573,7 @@ The Orca arm's re-read was measured on 2026-11-23 against Orca 1.4.271 on macOS 
 
 ```text
 ok - fm_backend_orca_kill: closes, then succeeds on a re-read that reports exited
-ok - fm_backend_orca_kill: a terminal still running, a stale handle, or a silent re-read reports the close failed
+ok - fm_backend_orca_kill: running, unproven stale, and silent terminals report the close failed
 ok - fm-teardown.sh backend=orca: stops and reports when the terminal close does not take
 ```
 
@@ -583,7 +583,7 @@ The refusal is reached only through a close that could not do its job, and each 
 | Backend | already gone | a close that failed |
 | --- | --- | --- |
 | tmux | 0, silent | 1, resolved by re-reading the window's exact recorded identity; a read that itself could not run refuses rather than passing for absence |
-| orca | 0, silent: a re-close still reads `exited` | 1 unless a re-read after the close reports `exited`: a terminal still `running`, a stale handle, a read with no answer, or a missing CLI that never attempted the close |
+| orca | 0, silent when its [checked-close proof](../orca-backend.md#current-lifecycle-and-safety) succeeds | 1 when that proof fails, including an unavailable CLI or incomplete inventory |
 | zellij | 0, silent | 0, not yet distinguishable |
 | cmux | 0, silent | 0, not yet distinguishable |
 | tern | 0, silent | 1 when its inventory re-read cannot run, the block moved to another session, its tab no longer carries the task's scoped title, or it is still listed after the close; portable fixtures only (`tests/fm-backend-tern.test.sh`), contract in [tern-backend.md](../tern-backend.md) |
@@ -605,7 +605,7 @@ T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-an
 
 The Orca close refuses under `--force` too.
 The step immediately after it removes the Orca worktree: with the CLI absent a forced continue would die there having removed nothing while claiming the records were already gone, and otherwise it would remove the worktree from under a terminal Orca has not reported exited.
-A stale handle therefore stops Orca cleanup even under `--force`; after an Orca restart, close the task's terminal in Orca and reconcile the task's records by hand.
+The [Orca checked-close proof](../orca-backend.md#current-lifecycle-and-safety) governs stale handles under `--force` too; the read-only inventory verification is recorded under "Orca forgotten-terminal inventory" below.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
 
 The retained record is this run's, not a durable guarantee.
@@ -3136,6 +3136,34 @@ Pi asks no permission questions either, so waiting for input is unsupported for 
 After Claude, Pi, or Oh My Pi exited and left the shell running, the listing dropped the agent, while `orca terminal show` still named Pi and Oh My Pi as `agentIdentity`.
 An unknown handle answered `{"ok":false,"error":{"code":"terminal_handle_stale"}}`.
 `tests/fm-backend-orca.test.sh` and `tests/fm-spawn-orca-worktree.test.sh` pin the mapping, the pane match, and the launch file's exit.
+
+### Orca forgotten-terminal inventory
+
+Verified on 2026-12-06 against Orca CLI 1.4.290 on a Linux paired server.
+A real throwaway terminal disappeared from a successful terminal listing after close, while a plain read retained its `exited` tombstone.
+A separately authorized, already-stale recorded handle answered `terminal_handle_stale` and was absent from a successful unfiltered inventory with `truncated=false`, a matching `totalCount`, and no omitted hosts.
+The read-only classifier accepted that absence:
+
+```sh
+# From the repository root, TERMINAL is an authorized recorded stale handle.
+bash -c '. bin/backends/orca.sh; fm_backend_orca_terminal_closed "$1"; rc=$?; printf "classifier exit=%s\\n" "$rc"; exit "$rc"' bash "$TERMINAL"
+```
+
+```text
+classifier exit=0
+```
+
+This verifies only the backend decision, not a live worktree release: no close, kill, teardown, or state mutation was performed against the stale handle.
+The CLI-fixture regressions exercise landed teardown and fail-closed inventory cases:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh tests/fm-teardown-endpoint-safety.test.sh
+```
+
+```text
+ok - fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; live, failed, malformed and partial queries refuse
+ok - fm-teardown.sh backend=orca: a terminal absent from the complete inventory permits landed cleanup
+```
 
 ### Orca checked close and branch choice
 

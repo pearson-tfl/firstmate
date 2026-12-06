@@ -1195,8 +1195,9 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
 # resolves a failed close against the window's exact recorded identity, Rex
 # proves the closed block gone through a structured not-found, tern
 # re-reads its inventory and refuses while the block is still present or the
-# inventory cannot be read, Orca re-reads the terminal and refuses unless Orca
-# reports it exited, and the remaining arms still report 0 for a close command
+# inventory cannot be read, Orca uses its checked-close classifier (see
+# bin/backends/orca.sh fm_backend_orca_terminal_closed), and the remaining arms
+# still report 0 for a close command
 # that failed after being accepted.
 # docs/verification/runtime-backends.md "Endpoint close" is the per-backend
 # record.

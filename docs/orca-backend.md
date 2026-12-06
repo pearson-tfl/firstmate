@@ -127,8 +127,8 @@ Before release, cleanup resolves the recorded Orca worktree id and verifies its 
 A missing, unreadable, or mismatched identity preserves metadata and stops rather than deleting anything (fake Orca).
 After those checks, Firstmate closes the exact terminal and releases the exact worktree with Orca's worktree command.
 Closing an Orca terminal ends the process running in it, and a re-read then reports the terminal `exited` (real Orca).
-Firstmate re-reads the terminal after its close and, unless Orca reports it `exited`, stops cleanup with the metadata intact and names what it read: a terminal still running, a stale handle, or no answer (fake Orca).
-A stale handle is not treated as closed, because after an Orca restart the terminal may live on under a new handle.
+Firstmate re-reads the terminal after its close and accepts `exited`; for `terminal_handle_stale`, it queries the unfiltered terminal inventory and accepts only when a successful, complete listing omits that exact handle (real Orca for the read-only stale-handle decision; fake Orca for teardown).
+A stale handle alone proves nothing: a listed terminal, failed query, malformed response, truncated inventory, count mismatch, or omitted host stops cleanup with the metadata intact (fake Orca).
 The release keeps the task branch unless asked to delete it (real Orca).
 Firstmate asks only when the landed-work test passed, so a scout, a `--force` discard, or a missing worktree keeps the branch (real Orca for a landed and a forced ship).
 Orca preserves a branch it cannot prove merged (real Orca); [checked close and branch choice](verification/runtime-backends.md#orca-checked-close-and-branch-choice) records the deletion cases exercised.

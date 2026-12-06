@@ -978,31 +978,65 @@ fm_backend_orca_send_text_submit() {  # <terminal-id> <text> <retries> <enter-sl
     "$terminal" "$retries" "$sleep_s"
 }
 
-# fm_backend_orca_terminal_closed: one read of <terminal> after its close.
-# Only Orca reporting the terminal `exited` proves it closed; a terminal still
-# `running`, a stale handle (Orca restarted, or the handle came from another
-# server, so the terminal may live on under a new one), or a read that could
-# not run proves nothing. Prints the reason when it is not closed.
+# fm_backend_orca_terminal_closed: read <terminal> after its close. An exited
+# read proves closure. A stale handle needs a successful, complete, unfiltered
+# terminal inventory proving that exact handle absent; stale alone proves
+# nothing. Running terminals and unreadable/partial inventories refuse.
+# Prints the reason when closure cannot be proven. This probe is read-only.
 fm_backend_orca_terminal_closed() {  # <terminal-id>
-  fm_backend_orca_cli terminal read --terminal "$1" --limit 1 --json 2>/dev/null | node -e '
+  local terminal=$1 out reason read_rc=0 verdict
+  out=$(fm_backend_orca_cli terminal read --terminal "$terminal" --limit 1 --json 2>/dev/null) || read_rc=$?
+  if reason=$(printf '%s' "$out" | node -e '
 let d;
 try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) {
   console.log("Orca gave no readable answer to a read of the terminal"); process.exit(1);
 }
-if (d.ok === false) {
+if (d && d.ok === false) {
   console.log("a read of the terminal answered " + ((d.error && (d.error.code || d.error.message)) || "an error"));
-  process.exit(1);
+  process.exit(d.error && d.error.code === "terminal_handle_stale" ? 2 : 1);
+}
+if (process.argv[1] !== "0" || !d || d.ok !== true) {
+  console.log("Orca terminal read failed"); process.exit(1);
 }
 const status = ((d.result || {}).terminal || {}).status;
 if (status === "exited") process.exit(0);
 console.log("Orca still reports the terminal " + (status || "with no status"));
 process.exit(1);
-'
+' "$read_rc"); then
+    return 0
+  else
+    verdict=$?
+  fi
+  if [ "$verdict" != 2 ]; then
+    printf '%s\n' "$reason"
+    return 1
+  fi
+  if ! out=$(fm_backend_orca_cli terminal list --json 2>/dev/null); then
+    printf '%s; Orca terminal inventory could not be queried\n' "$reason"
+    return 1
+  fi
+  printf '%s' "$out" | node -e '
+function refuse(reason) {
+  console.log("Orca terminal inventory " + reason + "; terminal_handle_stale alone does not prove closure");
+  process.exit(1);
+}
+let d;
+try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) { refuse("is unreadable"); }
+const r = d && d.result;
+if (!d || d.ok !== true || !r || !Array.isArray(r.terminals)) refuse("query failed or has no terminals array");
+if (r.truncated !== false || (d._meta || {}).truncated === true || d.truncated === true ||
+    (r.totalCount !== undefined && r.totalCount !== r.terminals.length) ||
+    (r.hostScope && (!Array.isArray(r.hostScope.omittedHostIds) || r.hostScope.omittedHostIds.length))) {
+  refuse("is incomplete");
+}
+if (r.terminals.some(t => !t || typeof t.handle !== "string" || !t.handle)) refuse("has an invalid terminal entry");
+if (r.terminals.some(t => t.handle === process.argv[1])) refuse("still lists the terminal " + process.argv[1]);
+' "$terminal"
 }
 
-# fm_backend_orca_kill: close one recorded task terminal, then re-read it and
-# succeed only when Orca reports it exited (bin/fm-backend.sh fm_backend_kill
-# owns the contract). A re-close of an already-closed terminal still reads
+# fm_backend_orca_kill: close one recorded task terminal, then prove it closed
+# with fm_backend_orca_terminal_closed (bin/fm-backend.sh fm_backend_kill owns
+# the contract). A re-close of an already-closed terminal normally still reads
 # `exited`, so a re-run of cleanup stays quiet. A missing CLI is a close that
 # was never attempted and reports its tool check's failure. The re-read is
 # repeated briefly before giving up; real Orca reported `exited` on the first
