@@ -2647,10 +2647,31 @@ fake_card() {  # <dir> <page-id> <data-source-id> <state> [in_trash] [property k
     "$2" "${5:-false}" "$3" "$prop" "$kind" "$kind" "$4" > "$1/$2.json"
 }
 
-test_card_cited_holds_leave_all_startup_projections() {
-  local rec root home fakebin out mode backend encoded rows
-  rec=$(new_world notion-context)
+# make_bsd_awk <fakebin>: an awk with macOS's BSD awk rule that a -v value may
+# not hold a newline. The one-true-awk (original-awk) when installed, else the
+# host awk behind a guard that rejects such a value the way BSD awk does.
+make_bsd_awk() {
+  local real
+  if real=$(command -v original-awk); then ln -s "$real" "$1/awk"; return; fi
+  real=$(PATH=$BASE_PATH command -v awk)
+  { printf '#!/usr/bin/env bash\nreal=%q\n' "$real"; cat <<'SH'; } > "$1/awk"
+prev=
+for arg in "$@"; do
+  value=
+  if [ "$prev" = -v ]; then value=$arg; else case $arg in -v?*) value=${arg#-v} ;; esac; fi
+  case $value in *$'\n'*) printf 'awk: newline in string %s... at source line 1\n' "${value%%$'\n'*}" >&2; exit 2 ;; esac
+  prev=$arg
+done
+exec "$real" "$@"
+SH
+  chmod +x "$1/awk"
+}
+
+test_card_cited_holds_leave_all_startup_projections() {  # [bsd]
+  local rec root home fakebin out mode backend encoded rows flavour=${1:-}
+  rec=$(new_world "notion-context${flavour:+-$flavour}")
   IFS='|' read -r root home fakebin <<< "$rec"
+  [ -z "$flavour" ] || make_bsd_awk "$fakebin"
   make_fake_toolchain "$fakebin"
   make_fake_tasks_axi_compact "$fakebin"
   make_fake_ps_claude "$fakebin"
@@ -2683,11 +2704,28 @@ EOF
       assert_not_contains "$out" 'Remote card detail' "$backend/$mode: another home\u0027s forwarded hold leaked"
       assert_contains "$out" '2 held on Notion cards (not listed)' "$backend/$mode: missing count"
       assert_contains "$out" 'Visible local question' "$backend/$mode: uncarded item lost"
+      if [ "$backend" = manual ]; then
+        assert_contains "$out" '- [ ] uncarded - Visible local question' "$backend/$mode: uncarded backlog row lost"
+      else
+        assert_contains "$out" '  uncarded,queued,ship' "$backend/$mode: uncarded held row lost"
+        assert_contains "$out" '  blocked-followup,queued,scout' "$backend/$mode: blocked queued row lost"
+      fi
       assert_contains "$out" 'Parent local blocker' "$backend/$mode: unrelated parent decision lost"
       assert_contains "$out" 'Compact startup digest' "$backend/$mode: active row lost"
     done
   done
-  pass 'card-cited holds leave startup, reemit, lane/orphan/forwarded history and both backlog backends without board access'
+  pass "card-cited holds leave startup, reemit, lane/orphan/forwarded history and both backlog backends without board access${flavour:+ ($flavour awk)}"
+}
+
+test_notion_held_filter_failure_is_visible() {
+  local fakebin out
+  fakebin="$TMP_ROOT/held-filter-fails/fakebin"
+  mkdir -p "$fakebin"
+  printf '#!/bin/sh\necho "awk: simulated failure" >&2\nexit 2\n' > "$fakebin/awk"
+  chmod +x "$fakebin/awk"
+  out=$(PATH="$fakebin:$BASE_PATH" bash -c '. "$1"; FM_NOTION_HELD_IDS=$(printf "held-a\nheld-b\n"); printf "held[1]{id}:\n  kept,Kept row\n" | fm_notion_held_filter_toon' _ "$ROOT/bin/fm-notion-held-lib.sh" 2>/dev/null)
+  assert_contains "$out" 'Notion-held filter failed (awk exit 2)' 'a failed held filter printed no diagnostic'
+  pass 'a failed Notion-held filter prints a diagnostic instead of a silently empty group'
 }
 
 test_captain_board_leaves_out_only_proven_items() {
@@ -3553,6 +3591,8 @@ EOF
 
 test_ordinary_startup_matches_public_output_fixture
 test_card_cited_holds_leave_all_startup_projections
+test_card_cited_holds_leave_all_startup_projections bsd
+test_notion_held_filter_failure_is_visible
 test_captain_board_leaves_out_only_proven_items
 test_startup_and_reemit_compact_only_waiting_lane_history
 test_startup_and_reemit_backlog_projection_and_overlap

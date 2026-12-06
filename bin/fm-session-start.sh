@@ -551,8 +551,9 @@ print_backlog_manual_compact() {
   local path=$1 reason=$2
   printf 'compact backlog listing (%s; done rows omitted; every in-flight and blocked title line kept; held bounded to %s; other queued bounded to %s; indented task bodies omitted)\n' \
     "$reason" "$HELD_LIMIT" "$QUEUED_LIMIT"
-  awk -v ids="$FM_NOTION_HELD_IDS" -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
-    BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
+  # Newline-separated ids go through ENVIRON: BSD awk rejects them in -v.
+  { FM_NOTION_HELD_IDS=$FM_NOTION_HELD_IDS awk -v max="$QUEUED_LIMIT" -v hmax="$HELD_LIMIT" -v keep_re="$MANUAL_KEEP_RE" '
+    BEGIN { n = split(ENVIRON["FM_NOTION_HELD_IDS"], a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
     function state_for_heading(line, heading) {
       heading = line
       sub(/^##[[:space:]]+/, "", heading)
@@ -601,7 +602,7 @@ print_backlog_manual_compact() {
         }
       }
     }
-  ' "$path" | fm_hold_reason_decode_stream markdown
+  ' "$path" || printf 'title-line listing failed (awk exit %s) - read data/backlog.md\n' "$?"; } | fm_hold_reason_decode_stream markdown
 }
 
 # tasks-axi closes every listing with its own help block. This section composes

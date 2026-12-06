@@ -82,14 +82,18 @@ fm_notion_held_filter_status() {
   fm_notion_held_count "$(printf '%s' "$ids" | sort -u | awk 'NF { n++ } END { print n + 0 }')"
 }
 
+# The id list is newline-separated, so it reaches awk through ENVIRON: BSD awk
+# (macOS) rejects a newline in a -v value. A failed filter says so in the digest.
 fm_notion_held_filter_toon() {
-  awk -v ids="$FM_NOTION_HELD_IDS" '
-    BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
+  local rc=0
+  FM_NOTION_HELD_IDS=$FM_NOTION_HELD_IDS awk '
+    BEGIN { n = split(ENVIRON["FM_NOTION_HELD_IDS"], a, "\n"); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
     /^  / {
       id = $0; sub(/^  /, "", id); sub(/,.*/, "", id)
       if (id in drop) { omitted[id] = 1; next }
     }
     { print }
     END { for (id in omitted) count++; if (count) printf "%d held on Notion cards (not listed)\n", count }
-  '
+  ' || rc=$?
+  [ "$rc" -eq 0 ] || printf 'Notion-held filter failed (awk exit %s); this group may be incomplete - read data/backlog.md\n' "$rc"
 }
