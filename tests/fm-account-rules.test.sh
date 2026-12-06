@@ -393,8 +393,9 @@ PY2
   pass 'launch readback compares folders by identity: symlinked and bind-mounted names verify, a different folder mismatches'
 }
 
-# A fake Orca pane executes the real staged launch. The fake native Claude
-# then emits SessionStart using its served environment, independently of argv.
+# A real PTY login shell executes the staged launch and records its kernel
+# identity. The fake native Claude then emits SessionStart using its served
+# environment, independently of argv.
 # Orca's listing and terminal lifetime model the existing fm-control exit path.
 test_orca_launch_readback_stops_a_mismatched_worker() {
   local out rc id=readback-orca
@@ -430,7 +431,11 @@ elif cmd == 'terminal read':
 elif cmd == 'terminal send':
     text = a[a.index('--text') + 1] if '--text' in a else ''
     if text.startswith(". '"):
-        subprocess.run(['bash', '-c', text], cwd=wt, check=True, stdout=subprocess.DEVNULL)
+        fixture = pathlib.Path(os.environ['FM_READBACK_ROOT']) / 'tests/orca-shell-fixture.py'
+        subprocess.run([sys.executable, str(fixture), 'term-readback', sys.executable,
+                        str(fixture), '--send-command', text],
+                       env=dict(os.environ, FM_TEST_SHELL_CWD=wt),
+                       check=True, stdout=subprocess.DEVNULL)
     elif text == '/exit':
         (case / 'agent-stopped').touch()
 elif cmd == 'terminal wait':
@@ -443,7 +448,7 @@ print(json.dumps({'ok': True, 'result': result}))
 PY
   chmod +x "$FAKEBIN/claude" "$FAKEBIN/orca"
   ln -s orca "$FAKEBIN/orca-ide"
-  out=$(FM_READBACK_CASE="$CASE" FM_READBACK_WT="$WT" FM_READBACK_SERVED_ROOT="$CASE/orca-account-4" \
+  out=$(FM_READBACK_ROOT="$ROOT_DIR" FM_READBACK_CASE="$CASE" FM_READBACK_WT="$WT" FM_READBACK_SERVED_ROOT="$CASE/orca-account-4" \
     spawn_ship "$id" --backend orca --model opus --effort high 2>&1); rc=$?
   expect_code 1 "$rc" "a proven mismatch must refuse a successful spawn: $out"
   assert_contains "$out" "LAUNCH MISMATCH $id: asked account=2 model=opus; served account-root=$CASE/orca-account-4 model=unknown." 'the served root must come from the fake native hook'
