@@ -5091,6 +5091,84 @@ EOF
   pass "an answered captain call archived to a user-configured location still satisfies the completion gate"
 }
 
+test_condition_met_closes_with_a_durable_evidence_record() {
+  local home show out evidence
+  home=$(make_home condition-met-close)
+  evidence="$home/evidence.txt"
+  printf 'Signed Notion in to the Orca browser; authenticated page loaded at 2026-12-06T19:00Z.\n' > "$evidence"
+  printf 'type=scout\n' > "$home/state/investigation.meta"
+  run_captain "$home" hold browser-login --title 'Wait for browser login' \
+    --reason 'Sign Notion in to the Orca browser' --origin investigation >/dev/null \
+    || fail "could not hold the login call"
+  run_captain "$home" complete investigation browser-login >/dev/null \
+    || fail "could not attest the held call"
+  out=$(run_captain "$home" condition-met browser-login --evidence-file "$evidence") \
+    || fail "a verified release condition could not close without a captain answer or board request"
+  assert_contains "$out" 'condition-met: browser-login' "close did not identify its resolution"
+  show=$(tasks_in "$home" show browser-login --full)
+  assert_contains "$show" 'state: done' "the fulfilled call did not close"
+  assert_contains "$show" 'Resolution mode: condition-met' "close lost its condition-met mode"
+  assert_contains "$show" 'Condition-met evidence:' "close lost its evidence label"
+  assert_contains "$show" 'authenticated page loaded at 2026-12-06T19:00Z' "close lost its evidence"
+  assert_not_contains "$show" 'Captain decision:' "evidence was recorded as a captain ruling"
+  if run_captain "$home" open browser-login; then fail "the fulfilled call is still open"; fi
+  run_captain "$home" verify investigation >/dev/null \
+    || fail "the condition-met record did not satisfy the durable completion gate"
+  pass "condition-met closes a fulfilled call with evidence, not a captain ruling"
+}
+
+test_condition_met_refuses_missing_or_blank_evidence() {
+  local home out rc variant show before
+  home=$(make_home condition-met-evidence-required)
+  run_captain "$home" hold needs-proof --title 'Wait for browser login' \
+    --reason 'Sign Notion in to the Orca browser' >/dev/null || fail "could not hold the login call"
+  before=$(tasks_in "$home" show needs-proof --full)
+  for variant in missing empty whitespace; do
+    rc=0
+    if [ "$variant" = missing ]; then
+      out=$(run_captain "$home" condition-met needs-proof 2>&1) || rc=$?
+    else
+      if [ "$variant" = empty ]; then : > "$home/evidence.txt"; else printf ' \t\n\r\n' > "$home/evidence.txt"; fi
+      out=$(run_captain "$home" condition-met needs-proof --evidence-file "$home/evidence.txt" 2>&1) || rc=$?
+    fi
+    [ "$rc" -ne 0 ] || fail "condition-met accepted $variant evidence"
+    show=$(tasks_in "$home" show needs-proof --full)
+    [ "$show" = "$before" ] || fail "refused $variant evidence mutated the held task: $out"
+  done
+  pass "condition-met requires a non-blank evidence note before mutation"
+}
+
+test_condition_met_releases_gated_work_without_completing_it() {
+  local home show out rc evidence
+  home=$(make_home condition-met-release)
+  evidence="$home/evidence.txt"
+  printf 'Browser login verified; Notion workspace is accessible.\n' > "$evidence"
+  run_captain "$home" hold gated-work --title 'Build after browser login' \
+    --reason 'Sign Notion in to the Orca browser before building' >/dev/null \
+    || fail "could not hold gated work"
+  run_captain "$home" condition-met gated-work --evidence-file "$evidence" --release >/dev/null \
+    || fail "a verified condition could not release gated work"
+  show=$(tasks_in "$home" show gated-work --full)
+  assert_contains "$show" 'state: queued' "condition-met completed unfinished work"
+  assert_contains "$show" 'held: no' "condition-met did not lift the work gate"
+  assert_contains "$show" 'Resolution mode: condition-met-released' "release lost its close mode"
+  assert_contains "$show" 'Condition-met evidence:' "release lost its evidence label"
+  assert_not_contains "$show" 'Captain decision:' "release invented a captain ruling"
+  run_captain "$home" condition-met gated-work --evidence-file "$evidence" --release >/dev/null \
+    || fail "an exact release replay was not idempotent"
+  [ "$(tasks_in "$home" show gated-work --full)" = "$show" ] || fail "release replay changed its durable record"
+  rc=0
+  out=$(run_captain "$home" condition-met gated-work --evidence-file "$evidence" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a condition-met close replayed a release"
+  rc=0
+  out=$(run_captain "$home" answer gated-work --decision-file "$evidence" --release 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "condition-met evidence replayed as a captain answer: $out"
+  pass "condition-met releases gated work and preserves the evidence-only mode on retries"
+}
+
+test_condition_met_releases_gated_work_without_completing_it
+test_condition_met_refuses_missing_or_blank_evidence
+test_condition_met_closes_with_a_durable_evidence_record
 test_hold_reason_round_trips_awkward_characters
 test_hold_origins_follow_backend_holds
 test_interrupted_origin_move_does_not_inherit_the_previous_answer

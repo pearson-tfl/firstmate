@@ -27,6 +27,7 @@
 # directing the owning seat to fm-pr-merge. bin/fm-merge-ask-lib.sh owns the
 # classification and explicit irreversible/destructive exception field.
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh condition-met <task-id> --evidence-file <path> [--release]
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
@@ -82,6 +83,19 @@
 # answered captain call. A hold that expired by date (`--until` in the past) is
 # still answerable: the surviving hold annotations, not tasks-axi's live
 # `held:` bit, prove the captain owned it.
+#
+# `condition-met` resolves a hold whose stated release condition has verifiably
+# happened without a captain answer. The invoking agent verifies that condition;
+# the script requires a non-blank evidence note of at most 8192 bytes through
+# --evidence-file, not a board request. It uses the same archived resolution
+# record, close ordering, parent publication, and pending-request retirement as
+# `answer`, but labels the note `Condition-met evidence:`, never `Captain decision:`.
+# By default it closes the task with mode `condition-met`; `--release` lifts the
+# hold without completing gated work and records mode `condition-met-released`.
+# An exact retry requires matching evidence and mode, and finishes an interrupted
+# transition or normalization without duplicating the record. It refuses tasks
+# not held for the captain except for matching retries; it never repairs an
+# unrecorded out-of-band close.
 #
 # ONE KEYED-ANSWER INTAKE, FED BY EVERY CHANNEL.
 # "A keyed answer resolves its matching captain-held task" is a single
@@ -194,8 +208,8 @@
 # bin/fm-teardown.sh asks it before its automatic
 # backlog close and, on 0, returns the row to Queued with its deliverable
 # recorded instead (bin/fm-backlog-transition-lib.sh owns that transition), so
-# holding the very work item a question gates is safe; only `answer` with the
-# captain's words or evidence-backed `reconcile close` closes the call.
+# holding the very work item a question gates is safe; only the resolution paths
+# documented above (`answer`, `condition-met`, and `reconcile close`) resolve it.
 # bin/fm-watch.sh asks it when an ordinary
 # crew task reaches a due stale alarm - its open backlog hold need not appear in
 # the task's last status line - and on a 0 bounds repeated alarms from new pane
@@ -207,15 +221,16 @@
 # state/.diverged-cache.* rather than walking the backlog again.
 #
 # Resolution records: the block written into the body names this script, the
-# decision digest, and a `Resolution mode:` of answered, released, repaired, or
-# reconciled. Records written by the retired fm-decision-hold.sh (routed,
+# decision digest, and a `Resolution mode:` of answered, released, repaired,
+# reconciled, condition-met, or condition-met-released.
+# Records written by the retired fm-decision-hold.sh (routed,
 # declined, answered, repaired) are recognized everywhere a record is read, so
 # nothing already closed needs rewriting.
 #
 # Parent channel: inside a secondmate home a task held for the captain, and its
-# answer, are captain-facing facts the moment they are recorded, so `hold`
-# publishes `needs-decision [key=captain-hold-<task>-<n>]` and `answer` (and
-# `answers`) the matching `resolved` line on the parent channel through
+# resolution, are captain-facing facts the moment they are recorded, so `hold`
+# publishes `needs-decision [key=captain-hold-<task>-<n>]` and each resolution
+# path publishes the matching `resolved` line on the parent channel through
 # bin/fm-parent-channel-lib.sh, whether or not the mate model appends anything.
 # <n> is the count of resolution records the body already carries plus one, so
 # a released and re-held task opens and closes a distinct parent decision with
@@ -478,12 +493,13 @@ meta_value() {  # <meta> <key>
 }
 
 # A resolution record written by this script or by the retired
-# fm-decision-hold.sh. Both carry the same leader-then-captain-decision shape.
+# fm-decision-hold.sh, with a leader followed by its decision or evidence label.
 body_has_resolution_record() {  # <task-body>
   case "$1" in
     *"Resolution recorded by fm-captain-hold."*"Captain decision:"*) return 0 ;;
     *"Resolution recorded by fm-decision-hold."*"Captain decision:"*) return 0 ;;
     *"Resolution recorded by fm-captain-hold."*"Reconciliation evidence:"*) return 0 ;;
+    *"Resolution recorded by fm-captain-hold."*"Condition-met evidence:"*) return 0 ;;
   esac
   return 1
 }
@@ -529,18 +545,20 @@ closed_answer_replay_mode_compatible() {  # <mode> <task-body>
   return 1
 }
 
-# The record's label is what keeps an evidence-backed reconciliation from
-# reading as the captain's own words. `reconciled` closes a call that went moot
-# and carries verified evidence; every other mode carries what the captain said.
+# The record's label keeps evidence-only outcomes distinct from the captain's
+# own words.
 resolution_block() {  # <mode>
   local label='Captain decision:'
-  [ "$1" != reconciled ] || label='Reconciliation evidence:'
+  case "$1" in
+    reconciled) label='Reconciliation evidence:' ;;
+    condition-met|condition-met-released) label='Condition-met evidence:' ;;
+  esac
   printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
     "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
 }
 
 # Durable state of one captain call: an active captain hold (annotations
-# surviving even when a date gate has expired) or a recorded captain answer.
+# surviving even when a date gate has expired) or a recorded resolution.
 # Without captain annotations, an open task's leading stamp can signal an
 # incomplete re-hold or unfinished release normalization; the old record alone
 # cannot vouch for that state. Done tasks retain their recorded resolution as
@@ -1417,6 +1435,60 @@ command_answer() {
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
+}
+
+command_condition_met() {
+  local id=${1:-} evidence_file='' release=0 outcome=condition-met show state hold_kind body occurrence
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --evidence-file) shift; evidence_file=${1:-} ;;
+      --release) release=1; outcome=condition-met-released ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  [ -n "$evidence_file" ] || fail "--evidence-file is required; record how the stated release condition was met"
+  load_decision "$evidence_file"
+  [ -n "$(printf '%s' "$DECISION_TEXT" | LC_ALL=C tr -d '[:space:]')" ] \
+    || fail "evidence file must contain a non-blank note"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  body=$(show_field "$show" body)
+  occurrence=$(( $(resolution_record_count "$body") + 1 ))
+  if [ "$state" = "done" ] || [ "$hold_kind" != captain ]; then
+    body_has_resolution_record "$body" \
+      && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
+      && [ "$(recorded_resolution_mode "$body" || true)" = "$outcome" ] \
+      || fail "task $id is not captain-held; it is not a matching condition-met retry"
+    if [ "$release" = 1 ]; then
+      [ "$state" != "done" ] || fail "--release cannot reopen closed task $id"
+    else
+      [ "$state" = "done" ] || fail "task $id is not a closed condition-met call"
+    fi
+    occurrence=$(resolution_record_count "$body")
+  else
+    if body_has_resolution_record "$body" \
+      && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
+      [ "$(recorded_resolution_mode "$body" || true)" = "$outcome" ] \
+        || fail "task $id records this resolution with a different mode; it is not a condition-met retry"
+      occurrence=$(resolution_record_count "$body")
+    else
+      write_resolution_record "$id" "$outcome" "$body"
+    fi
+    close_answered "$id" "$release" || fail "could not resolve condition-met captain-held task $id"
+  fi
+  remove_interrupted_answer_stamp "$id"
+  task_show_or_fail "$id" "task $id disappeared after closing"
+  body_has_resolution_record "$(show_field "$show" body)" \
+    || fail "captain-held task $id did not retain its durable resolution record"
+  publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome"
+  printf '%s: %s\n' "$outcome" "$id"
 }
 
 # --- the one keyed-answer intake, and the source bindings that feed it --------
@@ -2300,6 +2372,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
+  condition-met) shift; command_condition_met "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
   bind) shift; command_bind "$@" ;;
