@@ -156,7 +156,11 @@ When the recorded session already runs in another terminal of the home, that rel
 
 Away mode accepts a seat running in an Orca terminal; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns endpoint discovery and its nested-multiplexer precedence (fake Orca).
 The away daemon then injects through Orca's agent listing for busy and the shared composer classifier, as for any Orca endpoint (code).
-Away mode's `start` has no hidden-terminal launch on Orca, so the daemon runs there only as a harness's own tracked background job (`start-native`) (code).
+For a primary admitted by the existing [harness and supervision-host gates](../bin/fm-afk-launch.sh), away/quiet mode's `start` on a ready local headless Orca server creates a separate background terminal; the [manual lifecycle proof](verification/runtime-backends.md#orca-hidden-awayquiet-terminal) covers both modes in scratch homes on an existing runtime (real Orca).
+Before daemon input, it records the exact handle and requires a background surface plus the adapter's fresh-shell check (fake Orca).
+Refresh reuses the running daemon; stop closes only its recorded terminal and retains the handle if closure cannot be confirmed (real Orca for refresh and stop; fake Orca for failed closure).
+Desktop Orca still refuses `start` before creating a terminal: ordinary terminal creation can add a visible tab, and no hidden-create primitive is verified there (code).
+A harness's own tracked background tool can use `start-native` under the same gates (code).
 The host hand-back retry in `bin/fm-supervision-handoff.sh` types into the seat's Orca terminal only when Orca lists an idle agent on it, the session holds its terminal's foreground, and the composer reads empty; like its tmux path, it stays inert until #5138 restores session ownership (code).
 
 ## Agent state
@@ -202,7 +206,8 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
   Pointing this home's own Orca adapter at another machine with `--environment` or `ORCA_ENVIRONMENT` is unsupported.
   A remote secondmate recorded with `remote_backend=orca` is a different path: the remote home still lives on that host, and the parent rings its paired doorbell with `--environment` / `--on` ([remote second mates](remote-secondmates.md#where-the-remote-agent-runs)).
 - The Orca runtime must be running and report ready.
-- A real agent has run as a second mate on Orca only after a [backend move](verification/runtime-backends.md#orca-second-mate-backend-move), and away mode's `start` has no Orca launch (code).
+- A real agent has run as a second mate on Orca only after a [backend move](verification/runtime-backends.md#orca-second-mate-backend-move).
+  The [away/quiet launch proof](verification/runtime-backends.md#orca-hidden-awayquiet-terminal) covers local headless Orca only; desktop Orca retains its launch refusal.
 - A Claude worker account pin (an ordinary pin, a cswap lane pin, an account-rules cswap choice, or an explicit config root) is launched with the same wrap as tmux, and a pin record for the seat working directory is written so the login-shell snippet (`bin/fm-orca-claude-pin.sh`) restores it on Orca reopen, where Orca types plain `claude --resume` over its managed-profile `CLAUDE_CONFIG_DIR` (code).
   The record holds the config root, which the snippet exports, or `default` when the pin is the ordinary `~/.claude` login, which the snippet keeps by unsetting `CLAUDE_CONFIG_DIR`; setting it to `$HOME/.claude` would make Claude read a differently keyed Keychain item.
   Orca has no per-seat account flag (`orca account select` is host-wide).
@@ -225,6 +230,7 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
 ## Regression entry points
 
 ```sh
+tests/fm-afk-launch.test.sh
 tests/fm-backend-orca.test.sh
 tests/fm-backend-orca-live-safety.test.sh
 tests/fm-spawn-orca-worktree.test.sh

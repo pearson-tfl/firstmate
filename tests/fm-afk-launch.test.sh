@@ -1646,6 +1646,99 @@ unit_flag_write_failure_aborts() {
   rm -rf "$st"
 }
 
+# The real headless-Orca refusal is pinned at the launcher's public CLI.
+# The fixture implements only the external Orca protocol; it never creates
+# worktrees or contacts an operator's runtime.
+unit_orca_hidden_terminal_lifecycle() {
+  local st out rc
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-orca.XXXXXX")
+  mkdir -p "$st/bin" "$st/state" "$st/protocol"
+  printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$ROOT/tests/orca-afk-fixture.py" > "$st/bin/orca-ide"
+  chmod +x "$st/bin/orca-ide"
+  enter_posture "$st" || fail "orca: fixture entry failed"
+  out=$(PATH="$st/bin:$PATH" FM_TEST_ORCA_AFK="$st/protocol" FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" \
+    FM_SUPERVISOR_TARGET=term_captain FM_SUPERVISOR_BACKEND=orca FM_AFK_LAUNCH_ENTRY="$SLEEPER" "$LAUNCH" start 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -f "$st/protocol/sent" ] \
+    && [ "$(cut -f1,2 "$st/state/.afk-daemon-terminal" 2>/dev/null)" = $'orca\tterm_afk-owned' ] \
+    && grep -F 'FM_SUPERVISOR_TARGET=term_captain' "$st/protocol/sent" >/dev/null; then
+    pass "orca: headless start launches a recorded hidden terminal targeting the captain"
+  else
+    fail "orca: headless start refused or lost exact ownership (rc=$rc): $out"
+  fi
+  out=$(PATH="$st/bin:$PATH" FM_TEST_ORCA_AFK="$st/protocol" FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" stop 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(cat "$st/protocol/closed" 2>/dev/null)" = term_afk-owned ] \
+    && [ ! -e "$st/state/.afk-daemon-terminal" ] && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-contract" ]; then
+    pass "orca: stop confirms exact terminal closure before discarding lifecycle state"
+  else
+    fail "orca: stop did not close the recorded terminal (rc=$rc): $out"
+  fi
+  rm -rf "$st"
+}
+
+unit_orca_unsafe_launches_refuse() {
+  local st mode out rc
+  for mode in desktop visible foreign send-failed; do
+    st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-orca-refuse.XXXXXX")
+    mkdir -p "$st/bin" "$st/state" "$st/protocol"
+    printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$ROOT/tests/orca-afk-fixture.py" > "$st/bin/orca-ide"
+    chmod +x "$st/bin/orca-ide"
+    enter_posture "$st" || fail "orca $mode: fixture entry failed"
+    out=$(PATH="$st/bin:$PATH" FM_TEST_ORCA_AFK="$st/protocol" FM_TEST_ORCA_AFK_MODE="$mode" \
+      FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_SUPERVISOR_TARGET=term_captain \
+      FM_SUPERVISOR_BACKEND=orca FM_AFK_LAUNCH_ENTRY="$SLEEPER" "$LAUNCH" start 2>&1)
+    rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-daemon-terminal" ] \
+      && [ -f "$st/state/.afk-contract" ]; then
+      pass "orca $mode: unsafe start refuses and rolls back only daemon state"
+    else
+      fail "orca $mode: unsafe start succeeded or left lifecycle state (rc=$rc): $out"
+    fi
+    case "$mode" in
+      desktop)
+        [ ! -e "$st/protocol/created" ] || fail "orca desktop: created a possibly visible tab"
+        ;;
+      *)
+        [ "$(cat "$st/protocol/closed" 2>/dev/null)" = term_afk-owned ] \
+          || fail "orca $mode: failed to close only its created terminal"
+        ;;
+    esac
+    if [ "$mode" != send-failed ] && [ -e "$st/protocol/sent" ]; then
+      fail "orca $mode: typed before hidden fresh-shell proof"
+    fi
+    rm -rf "$st"
+  done
+}
+
+unit_orca_unconfirmed_close_preserves_exact_id() {
+  local st out rc
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-orca-close.XXXXXX")
+  mkdir -p "$st/bin" "$st/state" "$st/protocol"
+  printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$ROOT/tests/orca-afk-fixture.py" > "$st/bin/orca-ide"
+  chmod +x "$st/bin/orca-ide"
+  enter_posture "$st" || fail "orca close: fixture entry failed"
+  printf 'orca\tterm_afk-owned\ttest-repo::/scratch/seat\n' > "$st/state/.afk-daemon-terminal"
+  out=$(PATH="$st/bin:$PATH" FM_TEST_ORCA_AFK="$st/protocol" FM_TEST_ORCA_AFK_MODE=unconfirmed \
+    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" reconcile 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ] && [ -f "$st/state/.afk-daemon-terminal" ] \
+    && [ "$(cat "$st/protocol/closed" 2>/dev/null)" = term_afk-owned ]; then
+    pass "orca: unreadable close preserves exact ownership for retry"
+  else
+    fail "orca: unreadable close discarded ownership (rc=$rc): $out"
+  fi
+  out=$(PATH="$st/bin:$PATH" FM_TEST_ORCA_AFK="$st/protocol" FM_HOME="$st" \
+    FM_STATE_OVERRIDE="$st/state" "$LAUNCH" reconcile 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ ! -e "$st/state/.afk-daemon-terminal" ]; then
+    pass "orca: reconciliation retries the same id and removes it only after confirmed closure"
+  else
+    fail "orca: reconciliation retry failed (rc=$rc): $out"
+  fi
+  rm -rf "$st"
+}
+
 # ---------------------------------------------------------------------------
 # E2E herdr: topology invariant.
 # ---------------------------------------------------------------------------
@@ -1864,6 +1957,9 @@ unit_clear_failure_aborts_entry
 unit_confirmed_absence_succeeds
 unit_incomplete_restore_retains_backup
 unit_flag_write_failure_aborts
+unit_orca_hidden_terminal_lifecycle
+unit_orca_unsafe_launches_refuse
+unit_orca_unconfirmed_close_preserves_exact_id
 e2e_herdr
 e2e_tmux
 e2e_rex

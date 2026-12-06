@@ -59,9 +59,13 @@ SB=$(fm_test_tmproot fm-orca-live)
 SERVE_PID=''
 WT_ID=''
 TERM_ID=''
+AFK_HOME=''
 
 stop_runtime() {
   local i
+  if [ -n "$AFK_HOME" ]; then
+    FM_HOME="$AFK_HOME" bash "$ROOT/bin/fm-afk-launch.sh" stop >/dev/null 2>&1 || true
+  fi
   if [ -n "$WT_ID" ]; then
     orca worktree rm --worktree "id:$WT_ID" --force --json >/dev/null 2>&1 || true
   fi
@@ -198,6 +202,39 @@ own_shell idle
 # shellcheck disable=SC2016
 fm_backend_orca_send_text_line "$TERM_ID" 'echo fm-after-interrupt-$((6*9))' || fail "Orca $VERSION: send after interrupt failed"
 saw fm-after-interrupt-54
+
+# A real daemon runs in a separate hidden background terminal on headless
+# Orca, with its exact lifecycle owned by the launcher in an isolated FM_HOME.
+if [ "$(field "$(orca status --json)" result.runtime.remoteUpdateSupport.installMode)" = unsupported-headless-serve ]; then
+  AFK_HOME="$SB/away-home"
+  mkdir -p "$AFK_HOME/config" "$AFK_HOME/state"
+  for mode in away quiet; do
+    afk_launch() {
+      FM_HOME="$AFK_HOME" FM_CONFIG_OVERRIDE="$AFK_HOME/config" FM_TEST_SEAM=1 FM_TEST_HARNESS=codex \
+        FM_SUPERVISOR_TARGET="$TERM_ID" FM_SUPERVISOR_BACKEND=orca FM_AFK_MODE="$mode" \
+        bash "$ROOT/bin/fm-afk-launch.sh" "$@"
+    }
+    afk_launch enter --words 'isolated Orca lifecycle check' >/dev/null || fail "Orca $VERSION: $mode entry failed"
+    afk_launch start || fail "Orca $VERSION: hidden $mode daemon start failed"
+    daemon_term=$(cut -f2 "$AFK_HOME/state/.afk-daemon-terminal")
+    [ -n "$daemon_term" ] && [ "$daemon_term" != "$TERM_ID" ] || fail "Orca $VERSION: daemon used the captain terminal"
+    assert_equals running "$(field "$(orca terminal read --terminal "$daemon_term" --limit 10 --json)" result.terminal.status)" \
+      "Orca $VERSION: the hidden $mode terminal must run"
+    grep -F "target=$TERM_ID;" "$AFK_HOME/state/.supervise-daemon.log" >/dev/null || fail "Orca $VERSION: daemon did not target the captain"
+    afk_launch start || fail "Orca $VERSION: $mode refresh failed"
+    assert_equals "$daemon_term" "$(cut -f2 "$AFK_HOME/state/.afk-daemon-terminal")" "Orca $VERSION: refresh created another terminal"
+    afk_launch stop || fail "Orca $VERSION: $mode stop failed"
+    assert_equals exited "$(field "$(orca terminal read --terminal "$daemon_term" --limit 1 --json)" result.terminal.status)" \
+      "Orca $VERSION: the hidden $mode terminal must exit"
+    [ ! -e "$AFK_HOME/state/.afk" ] && [ ! -e "$AFK_HOME/state/.afk-daemon-terminal" ] \
+      && [ ! -e "$AFK_HOME/state/.afk-contract" ] || fail "Orca $VERSION: $mode lifecycle state survived stop"
+    own_shell idle
+    pass "orca live: hidden $mode daemon starts, targets captain, refreshes, and stops by exact id"
+  done
+  AFK_HOME=''
+else
+  echo "skip: hidden away/quiet launch requires a headless-serve runtime"
+fi
 
 # The close is checked against a running program, and a re-close still succeeds.
 own_shell idle

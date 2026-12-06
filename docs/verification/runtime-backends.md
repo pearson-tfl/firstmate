@@ -2738,6 +2738,59 @@ tests/fm-bootstrap.test.sh
 
 The fake-Orca suite covers readiness, registration, create response parsing, metadata routing, popup-safe submit, path-matched release refusal, and the drawn-screen read contract.
 
+### Orca hidden away/quiet terminal
+
+Verified on 2026-12-06 on Linux (hetzner-ax102) with Orca 1.4.290, against the existing local headless-serve runtime.
+Both away and quiet mode ran a real `fm-supervise-daemon.sh` in a newly created terminal whose returned surface was `background`, distinct from the scratch captain terminal.
+Each mode used its own task-owned scratch `FM_HOME`, with the supervision host disabled and `FM_TEST_SEAM=1 FM_TEST_HARNESS=codex` selecting the daemon-eligible path; this is terminal-lifecycle proof, not a real Codex primary or Pi daemon launch.
+No live home's away state was used.
+
+The manual proof used a separately created scratch captain terminal, with `FM_HOME` and `FM_CONFIG_OVERRIDE` pointing only at that mode's scratch home and config.
+The following procedure normalizes the task paths, entry words and handles into variables:
+
+```sh
+# Once per mode, with mode=away or mode=quiet:
+FM_AFK_MODE="$mode" bash "$ROOT/bin/fm-afk-launch.sh" enter --words "$words"
+bash "$ROOT/bin/fm-afk-launch.sh" start
+# The recorded terminal handle is $daemon; these are read-only Orca probes:
+orca-ide terminal show --environment local --terminal "$daemon" --json
+orca-ide terminal read --environment local --terminal "$daemon" --limit 20 --json
+# Refresh, then stop from the task process with the same scratch home:
+bash "$ROOT/bin/fm-afk-launch.sh" start
+bash "$ROOT/bin/fm-afk-launch.sh" stop
+orca-ide terminal read --environment local --terminal "$daemon" --limit 1 --json
+```
+
+Observed for both modes (handles normalized):
+
+```text
+start_exit=0
+fm-afk-launch: daemon launched in hidden Orca terminal <daemon>, supervising <captain>
+result.terminal.status=running
+fm-afk-launch: daemon already running; refreshed away-mode flag (no new terminal)
+result.terminal.status=exited
+```
+
+Successful launch passed the mandatory create-result `surface=background` check; `terminal show` itself does not return a surface field.
+The daemon's process and startup log independently confirmed it was running with `backend=orca` and the scratch captain as target.
+Refresh kept the exact recorded terminal; stop removed `.afk`, `.afk-daemon-terminal`, and the live `.afk-contract`, archiving the contract.
+Only the created captain and daemon terminals were closed.
+Desktop Orca was not exercised; its pre-create refusal remains in place.
+The portable launcher regression covers desktop refusal, visible/foreign-shell rejection before daemon input, failed send rollback, and exact-id retention after unconfirmed closure:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-afk-launch.test.sh tests/fm-backend-orca.test.sh tests/fm-backend-orca-live-safety.test.sh tests/fm-spawn-orca-worktree.test.sh
+```
+
+The isolated runtime lane now also checks both modes when its runtime advertises headless-serve:
+
+```sh
+FM_ORCA_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-backend-orca-live-e2e.test.sh
+```
+
+That lane did **not** pass on this host: the paired-server CLI could not start or target a private runtime, and two attempts stopped before its new lifecycle checks with `not ok - Orca 1.4.290: the scratch runtime never reported ready:`.
+The manual shared-runtime proof above, limited to task-owned terminals and scratch homes, supplies the live evidence here.
+
 ### Pane-free Claude away supervision
 
 Verified on 2026-11-30 on macOS with Claude Code 2.1.332 in a real pinned Orca bot against an isolated scratch home.

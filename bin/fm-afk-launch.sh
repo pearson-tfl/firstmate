@@ -100,10 +100,13 @@
 #                              only on a home that runs the host; exit 2 with one
 #                              line naming a live away record on that home.
 #
-# Supported backends: herdr, tmux, and rex for `start`; t3code only through
-# `start-native` (T3 hosts no terminal to create, so the daemon runs as the
+# Supported backends: herdr, tmux, rex, and local headless Orca for `start`;
+# Orca requires a ready headless-serve runtime and a returned background
+# surface, then the adapter's fresh-shell check before any daemon input.
+# Desktop Orca retains the refusal: no hidden-create primitive is verified.
+# t3code only through `start-native` (T3 hosts no terminal to create, so the daemon runs as the
 # captain's own tracked background job, which means a Codex captain on t3code
-# has no away mode). Others (zellij, orca, cmux, paseo, tern) have no verified
+# has no away mode). Others (zellij, cmux, paseo, tern) have no verified
 # non-visible-launch primitive here yet and refuse loudly. On rex the daemon
 # runs in a dedicated Rex session of its own, so the captain's session gains no
 # tab and keeps its focus. A pane-free omp primary whose watch extension is
@@ -443,6 +446,7 @@ fm_afk_launch_record_read() {
     herdr) [ -n "$extra" ] ;;
     rex) [ "${extra%%:*}" = session ] && [ "${FM_AFK_REC_TARGET%%:*}" = "${extra#session:}" ] ;;
     tmux) : ;;
+    orca) [[ "$FM_AFK_REC_TARGET" =~ ^term_[A-Za-z0-9-]+$ ]] && [[ "$extra" == *::/* ]] ;;
     none) [ "$FM_AFK_REC_TARGET" = - ] && [ "$extra" = native ] ;;
     *) return 2 ;;
   esac || { fm_afk_launch_log "daemon terminal record is malformed; refusing to act on it"; return 2; }
@@ -455,6 +459,18 @@ fm_afk_launch_record_validate_if_present() {
   [ "$result" -ne 2 ]
 }
 
+# The away terminal is local even when a caller selected a paired Orca.
+# Scope the CLI override to a subshell so adapter helpers keep their checked
+# read/close behaviour but every nested call carries the explicit local route.
+fm_afk_launch_orca_local() (
+  fm_backend_orca_cli() {
+    local bin
+    bin=$(fm_backend_orca_bin) || return 127
+    "$bin" "$@" --environment local
+  }
+  "$@"
+)
+
 # Close a recorded terminal by EXACT id (never a broad sweep). The
 # recorded workspace id (herdr) needs no separate close: closing the pane takes
 # its single-tab dedicated workspace with it. A rex daemon owns a dedicated
@@ -462,6 +478,10 @@ fm_afk_launch_record_validate_if_present() {
 fm_afk_launch_close_terminal() {  # <backend> <target> [extra]
   local backend=$1 target=$2 extra=${3:-}
   case "$backend" in
+    orca)
+      fm_backend_source orca || return 1
+      fm_afk_launch_orca_local fm_backend_orca_kill "$target"
+      ;;
     rex)
       fm_backend_source rex || return 1
       [ "${extra%%:*}" = session ] || return 1
@@ -490,6 +510,10 @@ fm_afk_launch_close_terminal() {  # <backend> <target> [extra]
 fm_afk_launch_terminal_absent() {  # <backend> <target>
   local backend=$1 target=$2 session pane out result code
   case "$backend" in
+    orca)
+      fm_backend_source orca || return 1
+      fm_afk_launch_orca_local fm_backend_orca_terminal_closed "$target" >/dev/null
+      ;;
     rex)
       fm_backend_source rex || return 1
       [ "$(fm_backend_rex_block_presence "$target")" = missing ]
@@ -532,6 +556,10 @@ fm_afk_launch_close_recorded() {
 fm_afk_launch_terminal_alive() {  # <backend> <target>
   local backend=$1 target=$2 session pane
   case "$backend" in
+    orca)
+      fm_backend_source orca || return 1
+      fm_afk_launch_orca_local fm_backend_orca_target_ready "$target"
+      ;;
     rex)
       fm_backend_source rex || return 1
       fm_backend_rex_target_ready "$target"
@@ -767,6 +795,64 @@ fm_afk_launch_create_tmux() {  # <captain-target> <captain-backend>
   fm_afk_launch_log "daemon launched in detached tmux session '$session', supervising $captain_target"
 }
 
+# Headless Orca returns a background terminal without adopting a visible tab.
+# Create an empty terminal, persist its exact id, and prove both its background
+# surface and fresh-shell ownership BEFORE typing the daemon command. Desktop
+# runtimes refuse before create because ordinary terminal create can add a tab.
+fm_afk_launch_create_orca() {  # <captain-target> <captain-backend>
+  local captain_target=$1 captain_backend=$2 out worktree terminal cmd result=0
+  fm_backend_source orca || return 1
+  out=$(fm_backend_orca_cli status --environment local --json) || return 1
+  if ! printf '%s' "$out" | jq -e '
+    .ok == true and .result.runtime.reachable == true and
+    .result.runtime.state == "ready" and
+    .result.runtime.remoteUpdateSupport.installMode == "unsupported-headless-serve"
+  ' >/dev/null 2>&1; then
+    fm_afk_launch_log "no verified non-visible Orca launch on this runtime; a ready local headless-serve runtime is required (desktop Orca remains unsupported)"
+    return 1
+  fi
+  out=$(fm_backend_orca_cli terminal show --terminal "$captain_target" --environment local --json) || return 1
+  worktree=$(printf '%s' "$out" | jq -er --arg target "$captain_target" '
+    select(.ok == true) | .result.terminal |
+    select(.handle == $target and .executionHostId == "local" and .connected == true) |
+    .worktreeId | strings | select(contains("::/"))
+  ') || { fm_afk_launch_log "cannot prove the captain is a connected local Orca terminal"; return 1; }
+  out=$(fm_backend_orca_cli terminal create --worktree "id:$worktree" \
+    --title "$FM_AFK_LAUNCH_WS_LABEL" --environment local --json) || result=$?
+  terminal=$(printf '%s' "$out" | jq -er --arg wt "$worktree" '
+    .result.terminal | select(.worktreeId == $wt and .executionHostId == "local") |
+    .handle | strings | select(test("^term_[A-Za-z0-9-]+$"))
+  ') || { fm_afk_launch_log "Orca create yielded no exact local terminal id; refusing daemon input"; return 1; }
+  if [ "$terminal" = "$captain_target" ]; then
+    fm_afk_launch_log "Orca create returned the captain terminal; refusing to run or close it"
+    return 1
+  fi
+  if ! fm_afk_launch_record_write orca "$terminal" "$worktree"; then
+    fm_afk_launch_log "failed to persist Orca daemon terminal record; closing $terminal"
+    fm_afk_launch_close_terminal orca "$terminal"
+    return 1
+  fi
+  FM_AFK_REC_BACKEND=orca FM_AFK_REC_TARGET=$terminal FM_AFK_REC_EXTRA=$worktree
+  if [ "$result" -ne 0 ] || ! printf '%s' "$out" | jq -e \
+    '.ok == true and .result.terminal.surface == "background"' >/dev/null 2>&1; then
+    fm_afk_launch_log "Orca did not confirm a hidden background terminal; refusing daemon input"
+    fm_afk_launch_close_recorded || true
+    return 1
+  fi
+  if ! fm_afk_launch_orca_local fm_backend_orca_fresh_shell "$terminal" "$worktree"; then
+    fm_afk_launch_close_recorded || true
+    return 1
+  fi
+  cmd=$(fm_afk_launch_daemon_cmd "$captain_target" "$captain_backend")
+  if ! fm_afk_launch_orca_local fm_backend_orca_send_text_line "$terminal" "$cmd"; then
+    fm_afk_launch_log "failed to run daemon in Orca terminal $terminal; closing it"
+    fm_afk_launch_close_recorded || true
+    return 1
+  fi
+  fm_afk_launch_commit_terminal orca "$terminal" "$worktree" 1 || return 1
+  fm_afk_launch_log "daemon launched in hidden Orca terminal $terminal, supervising $captain_target"
+}
+
 # A pane-free omp primary (an Orca bot) has no terminal to type into: its live
 # watch extension starts the daemon itself while state/.afk exists and
 # delivers the escalations as turns, so `start` prepares state as start-native.
@@ -845,8 +931,9 @@ fm_afk_launch_start() {
       herdr) fm_afk_launch_create_herdr "$captain_target" "$captain_backend"; result=$? ;;
       tmux)  fm_afk_launch_create_tmux "$captain_target" "$captain_backend"; result=$? ;;
       rex)   fm_afk_launch_create_rex "$captain_target" "$captain_backend"; result=$? ;;
+      orca)  fm_afk_launch_create_orca "$captain_target" "$captain_backend"; result=$? ;;
       *)
-        fm_afk_launch_log "no non-visible daemon-launch primitive for backend '$captain_backend' yet (supported: herdr, tmux, rex)"
+        fm_afk_launch_log "no non-visible daemon-launch primitive for backend '$captain_backend' yet (supported: herdr, tmux, rex, local headless orca)"
         result=1
         ;;
     esac
