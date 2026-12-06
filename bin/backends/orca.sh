@@ -819,9 +819,10 @@ fm_backend_orca_local_agent_in() {  # <dir>
 # that has not reported yet, one whose pane Orca orphaned, or one that ended and
 # left its shell - is alive only when the terminal runs on this machine and a
 # harness process under an Orca terminal host works in the terminal's folder
-# (fm_backend_orca_local_agent_in); otherwise it stays unverified, and dead is
-# never claimed. Firstmate's Orca launch ends the terminal with the agent
-# (route A), which makes an ended agent read missing.
+# (fm_backend_orca_local_agent_in). A local terminal reads dead only when the
+# kernel revalidates the launch-recorded shell's PID, birth and tty, with no
+# tty/session peers or descendants. Missing or unreadable shell
+# identity stays unverified; absence from the agent listing alone is no proof.
 fm_backend_orca_agent_state() {  # <terminal-id>
   local out dir
   case "$(fm_backend_orca_agent_probe "$1")" in
@@ -832,6 +833,9 @@ fm_backend_orca_agent_state() {  # <terminal-id>
         && dir=$(printf '%s' "$out" | fm_backend_orca_agent_json local-path 2>/dev/null) \
         && fm_backend_orca_local_agent_in "$dir"; then
         printf 'alive'
+      elif [ -n "${dir:-}" ] && [ -n "${FM_BACKEND_ORCA_SHELL_RECORD:-}" ] \
+        && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" idle-shell "$1" "$dir" "$FM_BACKEND_ORCA_SHELL_RECORD" >/dev/null 2>&1; then
+        printf 'dead'
       else
         printf 'unverified'
       fi

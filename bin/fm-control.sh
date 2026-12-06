@@ -559,36 +559,28 @@ wait_agent_state() {  # <timeout> <wanted>...
   return 1
 }
 
-# agent_gone: exit's postcondition. Orca never reads `dead`: its agent ends its
-# terminal (route A in bin/backends/orca.sh), so a stop there is Orca
-# reporting the recorded terminal exited.
+# agent_gone: a proven idle shell preserves the endpoint. Legacy Orca
+# launches may instead end the terminal; an authoritative exited read proves
+# those stopped too, but a stale or unreadable handle never does.
 agent_gone() {
-  if [ "$BACKEND" = orca ]; then
-    [ "$(fm_backend_orca_terminal_status "$T")" = exited ]
-  else
-    [ "$(agent_state)" = dead ]
-  fi
+  [ "$(agent_state)" != dead ] || return 0
+  [ "$BACKEND" = orca ] && [ "$(fm_backend_orca_terminal_status "$T")" = exited ]
 }
 
-# wait_agent_gone <timeout>: wait for agent_gone; Orca through
-# `orca terminal wait --for exit`.
+# wait_agent_gone <timeout>: poll either stop proof, without closing a shell
+# merely because Orca stopped listing its agent.
 wait_agent_gone() {  # <timeout>
-  if [ "$BACKEND" = orca ]; then
-    fm_backend_orca_wait_exit "$T" "$1"
-  else
+  local elapsed=0
+  if [ "$BACKEND" != orca ]; then
     wait_agent_state "$1" dead >/dev/null
+    return
   fi
-}
-
-# close_orca_agentless_terminal: Orca's last resort once the exit command did
-# not end the terminal. Exit acts only on an agent Orca lists, so a terminal
-# Orca still runs with no agent listed on it holds only the shell the agent
-# left (a launch without route A's trailing `exit`); the checked close ends
-# that shell and nothing else. A terminal with a listed agent is never closed.
-close_orca_agentless_terminal() {
-  [ "$BACKEND" = orca ] || return 1
-  [ "$(fm_backend_orca_agent_probe "$T")" = none ] || return 1
-  fm_backend_kill orca "$T" >/dev/null 2>&1
+  while :; do
+    agent_gone && return 0
+    awk -v e="$elapsed" -v t="$1" 'BEGIN{exit !(e < t)}' || return 1
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
 }
 
 require_state_verified_backend() {  # <verb>
@@ -1049,7 +1041,7 @@ do_exit() {
       fi
       ;;
   esac
-  wait_agent_gone "$EXIT_WAIT" || close_orca_agentless_terminal || {
+  wait_agent_gone "$EXIT_WAIT" || {
     state=$(agent_state)
     # A submit can return before any read sees the picker: a native busy
     # verdict needs no composer read, and a cleared composer can be read

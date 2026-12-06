@@ -13,7 +13,11 @@ Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
 of every live process of that harness running the session on any endpoint, one
 per line (nothing when none), exit 0. An unreadable process, a process in
 <seat-home> that names no session id, or another harness exits 2.
-Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
+Recorded shell: record-shell <file> <handle> <pid> <tty> <workspace> saves
+Linux birth/tty identity from a fresh terminal's sourcing shell. Read-only
+idle-shell <handle> <workspace> <file> refuses tty/session peers and descendants.
+It reads stat/cmdline/cwd/fd facts, never process environments or terminal input.
+Legacy nonce shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
 """
@@ -103,6 +107,111 @@ def check_shell(handle, pid, tty, workspace):
             return 'unverified'
     after = process(shell['pid'])
     if not same(shell, after) or after['argv'] != argv:
+        return 'unverified'
+    return 'shell'
+
+
+def proc_stat(pid):
+    """Linux kernel facts, including for nondumpable/other-user processes."""
+    root = Path('/proc') / str(int(pid))
+    try:
+        raw = (root / 'stat').read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    fields = raw[raw.rfind(b')') + 1:].split()
+    if len(fields) < 20:
+        raise OSError('incomplete process stat')
+    if fields[0] in (b'Z', b'X', b'x'):
+        return None
+    return dict(pid=int(pid), state=fields[0].decode(), ppid=int(fields[1]),
+                pgid=int(fields[2]), sid=int(fields[3]), tty_nr=int(fields[4]),
+                tpgid=int(fields[5]), start=int(fields[19]))
+
+
+def shell_identity(pid, tty, workspace):
+    if sys.platform != 'linux' or not tty.startswith('/dev/'):
+        raise ValueError('recorded idle-shell proof requires local Linux kernel facts')
+    shell = proc_stat(pid)
+    if not shell or shell['tty_nr'] == 0 or shell['pgid'] != shell['pid']:
+        raise ValueError('not an interactive shell')
+    root = Path('/proc') / str(int(pid))
+    if root.stat().st_uid != os.geteuid() or not same_folder(cwd(pid), workspace):
+        raise ValueError('shell owner or workspace changed')
+    if (os.stat(root / 'fd/0').st_rdev != os.stat(tty).st_rdev
+            or os.stat(tty).st_rdev != shell['tty_nr']):
+        raise ValueError('shell tty changed')
+    argv = [os.fsdecode(arg) for arg in (root / 'cmdline').read_bytes().split(b'\0')[:-1]]
+    if not argv or Path(argv[0].lstrip('-')).name not in ('zsh', 'bash', 'sh', 'dash', 'ksh', 'fish'):
+        raise ValueError('not a shell executable')
+    login = argv[0].startswith('-')
+    for arg in argv[1:]:
+        if arg in ('--login', '--interactive', '--noprofile', '--norc', '--no-config'):
+            login = login or arg == '--login'
+        elif arg.startswith('-') and len(arg) > 1 and set(arg[1:]) <= set('dfil'):
+            login = login or 'l' in arg
+        else:
+            raise ValueError('not a login prompt')
+    if not login:
+        raise ValueError('not a login shell')
+    shell['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    if not shell['boot'] or shell['start'] != proc_stat(pid)['start']:
+        raise ValueError('shell identity changed')
+    return shell
+
+
+def record_shell(record, handle, pid, tty, workspace):
+    """Called by the freshly created terminal's own sourcing shell, before launch."""
+    import tempfile
+    shell = shell_identity(int(pid), tty, workspace)
+    data = dict(handle=handle, workspace=workspace, tty=tty, shell=shell)
+    path = Path(record)
+    fd, temp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream)
+            stream.write('\n')
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def idle_shell(handle, workspace, record):
+    """Accept only the launch-recorded shell with no tty/session peers or jobs.
+
+    No environments, screen probes or inputs are read. Missing/changed identity
+    and unreadable process stats refuse. The entire kernel table is considered,
+    including other owners and nondumpable processes.
+    """
+    data = json.loads(Path(record).read_text())
+    if data['handle'] != handle or not same_folder(data['workspace'], workspace):
+        return 'unverified'
+    before = shell_identity(data['shell']['pid'], data['tty'], workspace)
+    keys = ('pid', 'ppid', 'pgid', 'sid', 'tty_nr', 'start', 'boot')
+    if any(before[key] != data['shell'][key] for key in keys):
+        return 'unverified'
+    if before['state'] != 'S' or before['tpgid'] != before['pgid']:
+        return 'unverified'
+    table = {}
+    for entry in Path('/proc').iterdir():
+        if entry.name.isdigit():
+            item = proc_stat(int(entry.name))
+            if item:
+                table[item['pid']] = item
+    for item in table.values():
+        if item['pid'] == before['pid']:
+            continue
+        if item['tty_nr'] == before['tty_nr'] or item['sid'] == before['sid']:
+            return 'unverified'
+        parent, seen = item['ppid'], set()
+        while parent in table and parent not in seen:
+            if parent == before['pid']:
+                return 'unverified'
+            seen.add(parent)
+            parent = table[parent]['ppid']
+    after = shell_identity(before['pid'], data['tty'], workspace)
+    if (any(before[key] != after[key] for key in keys)
+            or after['state'] != 'S' or after['tpgid'] != after['pgid']):
         return 'unverified'
     return 'shell'
 
@@ -251,6 +360,19 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['record-shell'] and len(sys.argv) == 7:
+        try:
+            record_shell(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['idle-shell'] and len(sys.argv) == 5:
+        try:
+            verdict = idle_shell(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            verdict = 'unverified'
+        print(verdict)
+        raise SystemExit(0 if verdict == 'shell' else 2)
     if sys.argv[1:2] == ['session-census'] and len(sys.argv) == 5:
         try:
             print('\n'.join(str(pid) for pid in session_census(*sys.argv[2:])))

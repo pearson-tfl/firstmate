@@ -742,19 +742,19 @@ test_orca_exit_types_the_exit_command_and_waits_for_the_terminal() {
   pass "fm-control exit on orca types the exit command, waits for the terminal to exit, and is idempotent"
 }
 
-test_orca_exit_closes_only_an_agentless_shell() {
+test_orca_exit_preserves_an_unproven_shell() {
   local dir out rc
   dir=$(orca_exit_case orca-exit-shell shell)
   out=$(run_control "$dir" t1 exit); rc=$?
-  expect_code 0 "$rc" "exit should close the shell the agent left"$'\n'"$out"
-  assert_contains "$out" "stopped t1" "exit should report the stop"
-  [ -e "$dir/fake/orca-closed" ] || fail "the agentless shell was not closed"
+  expect_code 1 "$rc" "absence from the listing alone must not confirm exit"$'\n'"$out"
+  assert_contains "$out" "exit=unconfirmed" "the unproven shell must refuse"
+  [ ! -e "$dir/fake/orca-closed" ] || fail "exit closed an unproven shell"
   dir=$(orca_exit_case orca-exit-stubborn stubborn)
   out=$(run_control "$dir" t1 exit); rc=$?
   expect_code 1 "$rc" "exit must not claim a stop while Orca still lists the agent"$'\n'"$out"
   assert_contains "$out" "exit=unconfirmed" "the refusal should say the stop is unconfirmed"
   [ ! -e "$dir/fake/orca-closed" ] || fail "exit closed a terminal Orca still lists an agent on"
-  pass "fm-control exit on orca closes a terminal only once Orca lists no agent on it"
+  pass "fm-control exit on orca never closes an unproven shell or listed agent"
 }
 
 test_unverified_state_backends_refuse_stop_verbs() {
@@ -1477,7 +1477,7 @@ test_backend_key_capability_matrix
 test_harness_kind_capability
 test_orca_delivers_an_escape_harness_interrupt
 test_orca_exit_types_the_exit_command_and_waits_for_the_terminal
-test_orca_exit_closes_only_an_agentless_shell
+test_orca_exit_preserves_an_unproven_shell
 test_unverified_state_backends_refuse_stop_verbs
 test_commandcode_relaunch_off_tmux_and_herdr_refuses_before_stopping
 test_state_verified_backends_are_exactly_tmux_herdr_and_rex

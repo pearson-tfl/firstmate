@@ -484,7 +484,8 @@ fm_backend_endpoint_matches() {  # <target> <window> <terminal> <t3-thread>
 # opaque runtime ids do not encode the task label. Legacy tmux records remain
 # valid only when their window name itself is exactly fm-<task-id>.
 # On success, sets FM_BACKEND_VALIDATED_BACKEND and
-# FM_BACKEND_VALIDATED_TARGET. On failure, prints one refusal and returns 1.
+# FM_BACKEND_VALIDATED_TARGET, and binds FM_BACKEND_ORCA_SHELL_RECORD to this
+# task's adjacent launch identity file. On failure, prints one refusal and returns 1.
 fm_backend_meta_exact_value() {  # <meta-file> <key>
   local meta=$1 key=$2 count value
   count=$(grep -c "^$key=" "$meta" 2>/dev/null || true)
@@ -792,6 +793,10 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
   FM_BACKEND_VALIDATED_BACKEND=$backend
   # shellcheck disable=SC2034 # Output globals are consumed by sourcing callers.
   FM_BACKEND_VALIDATED_TARGET=$window
+  # Only the validated task's launch record can authorize Orca shell reuse.
+  # The adapter verifies its handle, workspace, tty and kernel birth identity.
+  # shellcheck disable=SC2034
+  FM_BACKEND_ORCA_SHELL_RECORD=${meta%.meta}.orca-shell.json
   return 0
 }
 

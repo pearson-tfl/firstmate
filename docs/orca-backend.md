@@ -171,9 +171,9 @@ Working reads busy, done reads idle, and waiting or blocked reads as an agent he
 `fm-crew-state.sh` reports that wait as `parked` with `waiting for input`, ahead of Firstmate's own turn record, which still reads busy while Claude waits on a permission prompt (real Orca).
 With no Firstmate turn record, Orca's busy is trusted as busy and its idle is not, as for the other native backends (code).
 Orca drops an agent from that listing when it ends, but `orca terminal show` keeps naming Pi and Oh My Pi after they exit, so only the listing counts as presence (real Orca).
-A running terminal with no listed agent reads unverified, as before: a harness Orca does not hook, one that has not reported yet, and one that ended and left its shell look the same (code).
+An unlisted agent is not proof of an idle shell; the [exit and relaunch policy](#exit-and-relaunch) governs when that endpoint can read `dead` rather than `unverified` (code).
 
-Firstmate's Orca launch ends the terminal with the agent: the staged launch file exits the pane shell once the worker returns, while a refused launch keeps the shell (fake Orca).
+Firstmate preserves a Linux terminal's shell after a standard adapter launch returns; raw launch commands and other hosts retain the terminal-ending route (code).
 An ended terminal reads `exited`, and a handle Orca no longer knows answers `terminal_handle_stale`; the agent-state classifier maps both to a gone endpoint (real Orca).
 That classification does not prove a safe close for cleanup; the cleanup rules above govern release.
 `orca terminal wait --for exit` reports the same end but not a trustworthy exit code (real Orca), so nothing here reads that code.
@@ -182,8 +182,13 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 
 ## Exit and relaunch
 
-`fm-control.sh exit` types the harness's exit command, then waits with `orca terminal wait --for exit` until Orca reports the terminal exited, because the agent ends its own terminal (fake Orca).
-If the terminal keeps running after that wait but Orca no longer lists the agent on it, only the shell the agent left is running, and Firstmate closes that terminal as a last resort; it never closes a terminal Orca still lists an agent on (fake Orca).
+`fm-control.sh exit` types the harness's exit command only after its existing agent, busy, and composer checks pass, then waits for a proven stop (code).
+A running local Linux terminal reads `dead` only when Orca lists no agent and the kernel validates the shell identity recorded by that terminal's own login shell before its first standard adapter launch (real PTY shell, synthetic Orca).
+That proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
+It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
+A missing or changed shell record stays unproven, as do remote terminals and terminals with live jobs (real PTY shell, synthetic Orca for missing records, changed birth, and live jobs; code for remote terminals).
+A proven idle shell is preserved, an already-stopped `exit` sends nothing, and `relaunch` reuses that terminal after rechecking the proof before input (real Orca for Pi exit followed by already-stopped exit and relaunch; real PTY shell, synthetic Orca for no input).
+An absent agent listing alone never licenses closing the terminal or launching a replacement (code).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
 It selects the connected local terminal in the recorded workspace that carries the exact live native harness and session identity, even while the recorded handle is still listed, and otherwise the terminal with the recorded handle; being the only terminal is not proof of seat ownership.

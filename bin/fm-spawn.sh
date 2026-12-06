@@ -8586,6 +8586,20 @@ if [ "$BACKEND" = t3code ]; then
     }
   fi
 else
+# Adopted endpoints must still be agent-free before the first environment
+# export, not just before the later launch-file source command.
+spawn_orca_adoption_check() {
+  [ "$BACKEND" = orca ] && [ "$RELAUNCH" -eq 1 ] && [ "$RELAUNCH_REBIND" -eq 0 ] || return 0
+  if [ -n "${FM_CONTROL_ORCA_RESTORE:-}" ]; then
+    fm_backend_orca_restore_shell "$T" "$ORCA_WORKTREE_ID" "$WT" "$RELAUNCH_PRIOR_HARNESS"
+  else
+    [ "$(fm_backend_agent_state orca "$T")" = dead ]
+  fi || {
+    echo "error: adopted Orca terminal $T is no longer proven agent-free; refusing launch input" >&2
+    return 1
+  }
+}
+spawn_orca_adoption_check || exit 1
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
@@ -8708,11 +8722,22 @@ else
   fi
   LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
-  # Orca route A: the pane shell exits once the worker it launched returns, so
-  # the terminal ends with the agent and an exited terminal reads as gone
-  # (bin/backends/orca.sh). Inside the file, a refused launch never reaches it;
-  # its own line keeps a trailing comment in a custom launch from swallowing it.
-  [ "$BACKEND" != orca ] || LAUNCH="$LAUNCH"$'\n''exit'
+  if [ "$BACKEND" = orca ]; then
+    if [ "$(uname -s)" = Linux ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+      # Source this prefix in the fresh terminal's own login shell, outside
+      # the worker's /bin/sh wrapper. Never overwrite an adopted shell's birth.
+      if [ "$RELAUNCH" -eq 0 ] || [ "$RELAUNCH_REBIND" -eq 1 ]; then
+        shell_record="$STATE_REAL/$ID.orca-shell.json"
+        shell_recorder="python3 $(shell_quote "$FM_ROOT/bin/fm-orca-agent-check.py") record-shell $(shell_quote "$shell_record") $(shell_quote "$T")"
+        # shellcheck disable=SC2016 # PID and tty must come from the terminal shell.
+        LAUNCH="$shell_recorder"' "$$" "$(tty)" '"$(shell_quote "$WT") || { echo 'error: cannot record Orca shell identity; refusing worker launch' >&2; return 1; }; $LAUNCH"
+      fi
+    else
+      # Raw launch commands and hosts without the Linux kernel proof retain
+      # the terminal-ending route; a missing record never authorizes reuse.
+      LAUNCH="$LAUNCH"$'\n''exit'
+    fi
+  fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
     # The sourcing shell already holds the open file; unlink the credentials
     # before launching the worker, including on a later command failure.
@@ -8738,6 +8763,7 @@ else
     trap 'exit 143' TERM
   fi
   sleep 0.3
+  spawn_orca_adoption_check || exit 1
   spawn_orca_launch_send_fail() {
     rm -f -- "$LAUNCH_FILE" 2>/dev/null || true
     kimi_spawn_fail "launch command could not be delivered to Orca terminal $T"

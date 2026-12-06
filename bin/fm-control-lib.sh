@@ -396,9 +396,8 @@ fm_control_backend_supports_key() {  # <backend> <key>
 # rex, t3code, and orca implement fm_backend_agent_state; zellij, cmux, and paseo
 # report `unverified`, and tern's `tern process` classifier answers for display
 # but is not promoted to this list, so no reading of theirs can prove an agent
-# stopped. Orca never reads `dead`: its agent ends its terminal (route A in
-# bin/backends/orca.sh), so a stopped Orca agent reads `missing` and goes
-# through the absence proof below.
+# stopped. Orca's adapter owns its launch-recorded idle-shell proof; a missing
+# terminal still needs the separate absence proof below.
 # The control plane refuses a stop-proving verb there instead of reporting an
 # unprovable transition as success.
 fm_control_backend_state_verified() {  # <backend>

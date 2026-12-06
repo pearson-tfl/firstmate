@@ -13,6 +13,69 @@ if [ "${1:-}" = --shell-proof ]; then
   expect_code 2 "$rc" 'probe tty must match the kernel tty'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" /); rc=$?
   expect_code 2 "$rc" 'probe shell must inhabit the recorded workspace'
+  if [ "$(uname -s)" = Linux ]; then
+  # The public lifecycle seam must recognize this exact idle shell without
+  # typing a probe into it or destroying the terminal merely to prove exit.
+  mkdir -p "$FM_TEST_SHELL_CWD/fakebin" "$FM_TEST_SHELL_CWD/home/state"
+  cat > "$FM_TEST_SHELL_CWD/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_SHELL_CWD/calls"
+case "$1 $2" in
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running"}}}\n' ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt-shell","tabId":"tab","leafId":"leaf","executionHostId":"local","worktreePath":"%s"}}}\n' "$FM_TEST_SHELL_CWD" ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FM_TEST_SHELL_CWD/fakebin/orca-ide"
+  cat > "$FM_TEST_SHELL_CWD/home/state/idle.meta" <<EOF
+window=fm-idle
+endpoint_task_id=idle
+backend=orca
+terminal=term-shell
+orca_worktree_id=wt-shell::$FM_TEST_SHELL_CWD
+worktree=$FM_TEST_SHELL_CWD
+project=$FM_TEST_SHELL_CWD
+kind=scout
+harness=pi
+EOF
+  out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
+  expect_code 1 "$rc" 'a shell without a launch record stays unproven'
+  check record-shell "$FM_TEST_SHELL_CWD/home/state/idle.orca-shell.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'record exact shell identity'
+  # This unrelated process deliberately hides its environment, as real host
+  # processes do. Its readable stat must suffice; the divergence is asserted.
+  python3 -c 'import ctypes, pathlib, sys, time; assert ctypes.CDLL(None).prctl(4, 0) == 0; pathlib.Path(sys.argv[1]).touch(); time.sleep(120)' "$FM_TEST_SHELL_CWD/opaque-ready" &
+  opaque=$!
+  for _ in {1..100}; do [ ! -e "$FM_TEST_SHELL_CWD/opaque-ready" ] || break; sleep .01; done
+  python3 - "$opaque" <<'PY' || fail 'nondumpable fixture must really hide environ, not stat'
+from pathlib import Path
+import sys
+root = Path('/proc') / sys.argv[1]
+assert (root / 'stat').read_bytes()
+try:
+    (root / 'environ').read_bytes()
+except PermissionError:
+    pass
+else:
+    raise SystemExit('fixture environment remained readable')
+PY
+  out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
+  kill "$opaque"; wait "$opaque" 2>/dev/null || true
+  expect_code 0 "$rc" "a proven idle Orca shell must be preserved despite unrelated hidden environments: $out"
+  assert_contains "$out" 'already-stopped idle' 'exit recognizes the agent-free endpoint'
+  if grep -Eq 'terminal (send|close|create)' "$FM_TEST_SHELL_CWD/calls"; then fail 'idle shell exit must not type or replace the terminal'; fi
+  # A reused PID/changed birth cannot authorize adoption.
+  python3 - "$FM_TEST_SHELL_CWD/home/state/idle.orca-shell.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text())
+data['shell']['start'] += 1
+p.write_text(json.dumps(data))
+PY
+  out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
+  expect_code 1 "$rc" 'a changed shell birth must refuse'
+  check record-shell "$FM_TEST_SHELL_CWD/home/state/idle.orca-shell.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'restore shell identity fixture'
+  fi
   # Expand the inner PTY fixture's PID/tty/cwd, not the outer shell's.
   # shellcheck disable=SC2016
   FM_TEST_SHELL_CWD="$FM_TEST_SHELL_CWD" python3 "$ROOT/tests/orca-shell-fixture.py" term-other \
@@ -21,14 +84,46 @@ if [ "${1:-}" = --shell-proof ]; then
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-command 'sleep 120 &' || fail 'start background child'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'background child must refuse despite shell retaining foreground'
+  if [ "$(uname -s)" = Linux ]; then
+    out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
+    expect_code 1 "$rc" "an unlisted job must not prove the agent stopped: $out"
+    if grep -Eq 'terminal (send|close|create)' "$FM_TEST_SHELL_CWD/calls"; then fail 'an unproven shell must receive no lifecycle input'; fi
+  fi
   pass 'real PTY login shell accepts idle history and ignores separate terminal sessions; wrong tty/cwd and background children refuse'
   exit 0
 fi
 if [ "${1:-}" = --foreground-proof ]; then
+  if [ "$(uname -s)" = Linux ]; then
+    check record-shell "$FM_TEST_SHELL_CWD/record.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'record foreground fixture'
+  fi
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-foreground 'sleep 120' || fail 'start foreground child'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'a foreground program must not count as an idle shell'
+  if [ "$(uname -s)" = Linux ]; then
+    out=$(check idle-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/record.json"); rc=$?
+    expect_code 2 "$rc" 'recorded shell with a foreground child must refuse'
+  fi
   pass 'foreground child refuses kernel adoption'
+  exit 0
+fi
+if [ "${1:-}" = --detached-proof ]; then
+  check record-shell "$FM_TEST_SHELL_CWD/record.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'record detached fixture'
+  python3 "$ROOT/tests/orca-shell-fixture.py" --send-command "set +m; python3 -c 'import os,time; os.setsid(); time.sleep(120)' </dev/null >/dev/null 2>&1 & printf '%s\\n' \$! > '$FM_TEST_SHELL_CWD/child.pid'" || fail 'start detached descendant'
+  child=$(<"$FM_TEST_SHELL_CWD/child.pid")
+  # Prove tty/session checks are blind here; only ancestry can block adoption.
+  python3 - "$child" "$FM_TEST_SHELL_PID" <<'PY'
+from pathlib import Path
+import sys
+raw = (Path('/proc') / sys.argv[1] / 'stat').read_bytes()
+f = raw[raw.rfind(b')') + 1:].split()
+assert f[1].decode() == sys.argv[2] and f[4] == b'0' and f[3].decode() != sys.argv[2]
+PY
+  rc=$?
+  out=$(check idle-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/record.json"); verdict=$?
+  kill "$child" || fail 'stop detached fixture'
+  expect_code 0 "$rc" 'detached child must really lose tty/session affiliation'
+  expect_code 2 "$verdict" "descendant without tty/session affiliation must refuse: $out"
+  pass 'recorded shell proof refuses descendants even after they detach from its tty/session'
   exit 0
 fi
 if [ "${1:-}" = --restore-proof ]; then
@@ -197,4 +292,7 @@ pass 'kernel liveness requires a live process on the exact handle/session; owner
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real PTY shell proof'
 FM_TEST_SHELL=/bin/bash python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real bash login shell proof'
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --foreground-proof || fail 'foreground refusal proof'
+if [ "$(uname -s)" = Linux ]; then
+  python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --detached-proof || fail 'detached descendant refusal proof'
+fi
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --restore-proof || fail 'exact-handle nonce proof'

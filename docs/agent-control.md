@@ -227,7 +227,7 @@ The worktree and the task's records are unaffected either way.
   T3 Code has no composer, so Escape and Ctrl+C are both a turn interrupt and Ctrl+U is refused.
 - `exit` and `relaunch` require a backend with a recovery-grade agent-state classifier - tmux, herdr, rex, t3code, and orca - because without one the "the agent stopped" postcondition cannot be proven.
   zellij, cmux, and paseo are refused rather than reported as successful blind.
-- On orca, an agent ends its own terminal, so `exit` types the exit command and waits for Orca to report the terminal exited; [`orca-backend.md`](orca-backend.md#exit-and-relaunch) owns the Orca details, including the one case where it closes the terminal.
+- On orca, [`orca-backend.md`](orca-backend.md#exit-and-relaunch) owns the stop proof, safe shell reuse, and legacy terminal-ending route.
 - On t3code, `exit` refuses before anything is sent: a T3 thread has no composer for a typed exit command, and T3's `/mcp` tools offer no session stop.
 - `relaunch` additionally requires a backend that can host a replacement agent - tmux, herdr, rex, and orca.
   t3code is refused before anything is stopped: a T3 thread keeps its conversation, so a new turn or a provider change on it continues the same agent rather than launching a fresh one.

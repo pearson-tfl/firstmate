@@ -3188,7 +3188,15 @@ Pi replied in plain text that it has no interactive question tool and stopped; `
 Pi asks no permission questions either, so waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states remain proved.
 After Claude, Pi, or Oh My Pi exited and left the shell running, the listing dropped the agent, while `orca terminal show` still named Pi and Oh My Pi as `agentIdentity`.
 An unknown handle answered `{"ok":false,"error":{"code":"terminal_handle_stale"}}`.
-`tests/fm-backend-orca.test.sh` and `tests/fm-spawn-orca-worktree.test.sh` pin the mapping, the pane match, and the launch file's exit.
+`tests/fm-backend-orca.test.sh` and `tests/fm-spawn-orca-worktree.test.sh` pin the mapping, the pane match, and the legacy/raw launch file's exit.
+
+On 2026-12-06, Orca 1.4.290 on Linux with Pi 1.6.1 and `openai-codex/gpt-6.1-sol` also passed a same-terminal replacement through the standard Pi adapter.
+The worker replied `A5_WORKER_READY`; native `/quit` returned it to the launch-recorded shell, and `fm-control.sh <id> exit` printed `already-stopped <id> harness=pi backend=orca endpoint=<handle> worktree=<worktree>`.
+`fm-control.sh <id> relaunch --harness pi --model openai-codex/gpt-6.1-sol --note <probe-note>` printed `relaunched <id> harness=pi from=pi model=openai-codex/gpt-6.1-sol effort=default backend=orca endpoint=<handle> worktree=<worktree>`, and a fresh `orca-ide terminal read --terminal <handle> --screen --json` contained the replacement's `A5_RELAUNCHED_READY` reply.
+Before/after `orca-ide terminal show --terminal <handle> --json` reads matched on handle, PTY, incarnation, tab, leaf, and worktree IDs, and `/proc/<shell-pid>/stat` retained the recorded PID/start time.
+The live Pi run's unknown-composer refusal through the typed `fm-control.sh exit` path remained intact; this check proves native exit followed by already-stopped exit and replacement, not that typed exit path or other harnesses.
+Refresh the token-free kernel/owner-control refusal cases with `bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh`: a missing record, changed birth, foreground/background job, and a descendant detached from the tty/session refuse, while an unrelated process whose environment is unreadable does not block the idle-shell proof.
+The [Orca lifecycle policy](../orca-backend.md#exit-and-relaunch) owns the current reuse boundary.
 
 ### Orca forgotten-terminal inventory
 
