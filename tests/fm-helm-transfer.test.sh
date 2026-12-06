@@ -212,6 +212,14 @@ status=$(status_for "$FIXTURE_ROOT/home")
 assert_contains "$status" '"transport": "bot"' 'forward admits the bot, not a same-name tmux seat'
 assert_contains "$status" 'portable-bot' 'forward waits for the incoming native hook to bind its distinct trusted session'
 assert_no_journal_sentinel forward
+chats=$(HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" \
+  "$ROOT/tests/fixtures/helm-orca.py" bot chats --bot firstmate --json)
+printf '%s' "$chats" | python3 -c 'import json,sys; rows=json.load(sys.stdin)["result"]["chats"]; assert len(rows) == 1 and rows[0]["id"] == "portable-home" and rows[0]["home"], "handoff must reuse existing Home without creating a chat"' \
+  || fail 'forward created a chat instead of using Home'
+pass 'forward reuses the existing Home Chat without creating a sidebar chat'
+mail=$(HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" \
+  "$ROOT/tests/fixtures/helm-orca.py" orchestration inbox --terminal orca_session_id:portable-home --full --json)
+old_subject=$(printf '%s' "$mail" | python3 -c 'import json,sys; rows=json.load(sys.stdin)["result"]["messages"]; assert len(rows) == 1 and rows[0]["subject"] == "Firstmate helm transfer"; print(rows[0]["body"].splitlines()[0].removeprefix("Helm transfer generation: "))')
 bot_before=$status
 HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" \
   "$ROOT/tests/fixtures/helm-orca.py" crash
@@ -267,5 +275,30 @@ assert_contains "$status" 'portable-after-resume' 'completed reverse must not re
 current_pid=$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["pid"])')
 assert_equals "$resumed_pid" "$current_pid" 'idempotent reverse never replaces a progressed original seat'
 pass 'completed reverse leaves a progressed live original context alone'
+HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
+  ORCA_CLI_COMMAND="$ROOT/tests/fixtures/helm-orca.py" \
+  ORCA_TERMINAL_HANDLE=portable-operator \
+  HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" HELM_FIXTURE_HOME="$FIXTURE_ROOT/home" \
+  bash "$TRANSFER" forward --socket "$TEST_SOCKET" --pane "$pane" \
+  --bot firstmate --prompt-file "$FIXTURE_ROOT/request.md" > "$TMP_ROOT/forward-again.out" 2>&1 \
+  || fail "Home could not be reused after reverse: $(cat "$TMP_ROOT/forward-again.out")"
+rc=0
+HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
+  ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=portable-home \
+  FM_HELM_REQUEST_SUBJECT="$old_subject" \
+  bash "$TRANSFER" run --transport bot -- "$FIXTURE_ROOT/claude" -c 'exit 99' \
+  > "$TMP_ROOT/retired-home.out" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail 'retired Home generation was admitted'
+assert_contains "$(cat "$TMP_ROOT/retired-home.out")" 'retired Chat generation' 'old Home provider cannot follow refreshed binding'
+chats=$(HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" \
+  "$ROOT/tests/fixtures/helm-orca.py" bot chats --bot firstmate --json)
+printf '%s' "$chats" | python3 -c 'import json,sys; rows=json.load(sys.stdin)["result"]["chats"]; assert len(rows) == 2 and sum(bool(row["home"]) for row in rows) == 1' \
+  || fail 'repeated transfer created another chat'
+HOME="$FIXTURE_ROOT/user" FM_HOME="$FIXTURE_ROOT/home" \
+  ORCA_CLI_COMMAND="$ROOT/tests/fixtures/helm-orca.py" \
+  HELM_FIXTURE_ROOT="$FIXTURE_ROOT" HELM_FIXTURE_CODE="$ROOT" HELM_FIXTURE_HOME="$FIXTURE_ROOT/home" \
+  bash "$TRANSFER" rollback > "$TMP_ROOT/back-final.out" 2>&1 \
+  || fail "reverse after Home reuse failed: $(cat "$TMP_ROOT/back-final.out")"
+pass 'Home binding is reusable after reverse but retired provider generations refuse'
 python3 "$ROOT/tests/helm-transfer-crash.py" || fail 'interrupted-start reverse failed'
 pass 'half-start kill and lost accepted reply recover through one shipped reverse'

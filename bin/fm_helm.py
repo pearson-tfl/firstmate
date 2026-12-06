@@ -306,6 +306,9 @@ class Home:
                 raise Refused('existing claim requires explicit transfer, not cold admission')
             self.private.mkdir(mode=0o700, exist_ok=True)
             orca_session = os.environ.get('ORCA_AGENT_SESSION_ID')
+            if (transport == 'bot' and not rotated and tx.get('home_chat_id')
+                    and (orca_session != tx['home_chat_id'] or bound != tx['subject'])):
+                raise Refused('Home bootstrap is not the requested transfer generation')
             if transport == 'bot' and (os.environ.get('ORCA_STRUCTURED_SESSION') != '1' or not orca_session):
                 raise Refused('bot launch requires its real structured Orca session')
             pending = {'schema': 'fm-helm-run.v1', 'home': str(self.home),

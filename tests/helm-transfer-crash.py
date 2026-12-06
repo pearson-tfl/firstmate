@@ -49,6 +49,17 @@ class InterruptedTransfer(unittest.TestCase):
     def test_definite_send_rejection_restores_original_with_one_rollback(self):
         self.exercise('reject-send')
 
+    def test_lost_reply_cannot_resolve_unrelated_or_duplicate_generation_mail(self):
+        for fault in ('wrong-generation', 'duplicate-mail'):
+            with self.subTest(fault=fault):
+                self.exercise(fault)
+
+    def test_forward_requires_the_returned_message_id_to_match_durable_mail(self):
+        self.exercise('wrong-receipt')
+
+    def test_error_with_message_id_is_not_a_definite_rejection(self):
+        self.exercise('error-message-id')
+
     def exercise(self, fault, *, worker_marker=False, refusal_mode='read'):
         code = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(code / 'bin'))
@@ -110,11 +121,13 @@ class InterruptedTransfer(unittest.TestCase):
                 operator['HELM_FIXTURE_WORKER_SENDER'] = '1'
             if fault == 'reject-send':
                 operator['HELM_FIXTURE_REJECT_SEND'] = 'no_active_sender_terminal'
+            if fault in ('wrong-generation', 'duplicate-mail', 'wrong-receipt', 'error-message-id'):
+                operator['HELM_FIXTURE_MAIL_FAULT'] = fault
             if fault in ('receipt', 'session'):
                 operator.update(HELM_FIXTURE_STALL_FILE=fault,
                                 PATH=str(root / 'bin') + os.pathsep + env['PATH'])
             if fault in ('session', 'unknown', 'escape', 'foreign', 'inherited-argv',
-                         'resume-refusal', 'no-sender', 'worker-sender', 'reject-send'):
+                         'resume-refusal', 'no-sender', 'worker-sender', 'reject-send', 'wrong-receipt'):
                 operator.pop('HELM_FIXTURE_DROP_SEND_REPLY')
             if fault == 'resume-refusal':
                 operator['HELM_FIXTURE_PRESTOPPED_CHILD'] = '1'
@@ -274,6 +287,13 @@ class InterruptedTransfer(unittest.TestCase):
                     self.assertEqual(status()['session'], 'portable-original-crash')
                     self.assertEqual((bot / 'firstmate-pin').read_text(), str(saved) + '\n')
                     return
+                if fault == 'wrong-receipt':
+                    self.assertNotEqual(forwarding.wait(timeout=30), 0, output.read_text())
+                    self.assertIn('Home Chat generation/message', output.read_text())
+                    back = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertEqual(back.returncode, 0, back.stderr)
+                    self.assertEqual(status()['session'], 'portable-original-crash')
+                    return
                 if fault == 'reject-send':
                     self.assertNotEqual(forwarding.wait(timeout=30), 0, output.read_text())
                     self.assertFalse(status().get('alive'), output.read_text())
@@ -302,8 +322,8 @@ class InterruptedTransfer(unittest.TestCase):
                     self.assertNotIn('kernel', incoming, 'fault occurs before the owner journal publication')
                 else:
                     self.assertEqual(incoming['transport'], 'bot')
-                    if fault == 'owner':
-                        self.assertIsNone(incoming['session'], 'fault occurs before native SessionStart adoption')
+                    if fault in ('owner', 'wrong-generation', 'duplicate-mail', 'error-message-id'):
+                        self.assertIsNone(incoming['session'], 'bootstrap has not been granted native SessionStart adoption')
                     else:
                         self.assertEqual(incoming['session'], 'portable-bot')
                     self.assertTrue(incoming['alive'])
@@ -312,8 +332,21 @@ class InterruptedTransfer(unittest.TestCase):
                 # generic name or a PID scraped from display output.
                 run('python3', str(code / 'tests/fixtures/helm-orca.py'), 'crash')
                 self.assertNotEqual(forwarding.wait(timeout=15), 0)
+                if fault in ('wrong-generation', 'duplicate-mail'):
+                    refused = run('bash', entry, 'rollback', environment=operator, check=False)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn('send outcome unknown', refused.stderr)
+                    self.assertEqual((home / 'config/helm').read_text(), 'none\n')
+                    self.assertEqual((bot / 'firstmate-pin').read_text(), str(home) + '\n')
+                    self.assertEqual((home / 'state/.lock-receipt').read_text().strip(), incoming_receipt)
+                    run('python3', str(code / 'tests/fixtures/helm-orca.py'), 'restore-mail')
                 back = run('bash', entry, 'rollback', environment=operator, check=False)
                 self.assertEqual(back.returncode, 0, back.stderr)
+                if fault == 'error-message-id':
+                    journal = json.loads((home / 'state/.helm/transfer.json').read_text())
+                    self.assertTrue(journal['send_error']['message_id'])
+                    self.assertEqual(journal['send_resolved']['message_id'], journal['send_error']['message_id'])
+                    self.assertNotIn('not_sent', journal['send_resolved'])
                 restored = status()
                 self.assertEqual(restored['transport'], 'tmux')
                 self.assertEqual(restored['session'], 'portable-original-crash')

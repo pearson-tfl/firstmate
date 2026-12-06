@@ -22,6 +22,8 @@ from fm_helm import Refused, ROOT, put, read
 import fm_helm_process as processes
 
 OPERATOR_FENCE_WAIT_SECONDS = 5
+HANDOFF_SUBJECT = 'Firstmate helm transfer'
+HANDOFF_MAIL_LIMIT = 1000
 # The only seat variables journaled for reverse: command lookup and the Claude
 # account/transcript store that --resume needs. Never the inherited environment.
 RESUME_ENV = ('PATH', 'HOME', 'CLAUDE_CONFIG_DIR')
@@ -95,7 +97,7 @@ class Transfer:
         finally:
             os.close(fd)
 
-    def bind_chat(self, chat_id):
+    def bind_chat(self, chat_id, *, publish=True):
         # Retained on reverse: a late/manual retry of an old Chat must never
         # follow a subsequently restored pin into an unrelated Firstmate home.
         path = Path(self.tx['bot_folder']) / '.helm-chat-bindings.json'
@@ -106,14 +108,67 @@ class Transfer:
         binding = {'home': str(self.h.home), 'code_root': str(ROOT.parent),
                    'subject': self.tx['subject']}
         previous = bindings['chats'].get(chat_id)
-        if previous is not None and previous != binding:
-            raise Refused('Chat already belongs to a different home/generation')
+        if previous is not None:
+            retired = previous.get('retired_subjects', [])
+            if not isinstance(retired, list) or binding['subject'] in retired:
+                raise Refused('retired Chat generation cannot be rebound')
+            if any(previous.get(key) != binding[key] for key in binding):
+                # Only a completed reverse of this SAME home/code may recycle
+                # Home. A stale provider still carries its retired subject and
+                # fails the launch owner's generation check, not a mutable pin.
+                if (chat_id != self.tx.get('home_chat_id')
+                        or previous.get('home') != binding['home']
+                        or previous.get('code_root') != binding['code_root']
+                        or previous.get('subject') != self.tx.get('previous_subject')):
+                    raise Refused('Chat already belongs to a different home/generation')
+                retired = [*retired, previous['subject']]
+            if retired:
+                binding['retired_subjects'] = retired
         bindings['chats'][chat_id] = binding
-        put(path, bindings)
+        if publish:
+            put(path, bindings)
+
+    def handoff_messages(self):
+        """Observe durable mail, never consume the recipient's inbox or resend.
+
+        The complete request contains the journaled generation. A title/activity
+        match or the mere existence of Home is not a delivery receipt.
+        """
+        chat = self.tx['home_chat_id']
+        rows = self.orca('orchestration', 'inbox', '--terminal', 'orca_session_id:' + chat,
+                         '--limit', str(HANDOFF_MAIL_LIMIT), '--full')['messages']
+        request = read(self.h.private / 'request.md')
+        matches = [row for row in rows if row.get('to_handle') == 'orca_session_id:' + chat
+                   and row.get('type') == 'handoff' and row.get('subject') == HANDOFF_SUBJECT
+                   and row.get('body') == request and isinstance(row.get('id'), str)
+                   and row['id']]
+        return matches, len(rows) < HANDOFF_MAIL_LIMIT
 
     def resolve_send(self):
         if not self.tx.get('send_intent') or self.tx.get('send_receipt') or self.tx.get('send_resolved'):
             return
+        if self.tx.get('home_chat_id'):
+            matches, complete = self.handoff_messages()
+            error = self.tx.get('send_error') or {}
+            owner = self.h.owner() or self.h.pending()
+            if (not matches and complete and error.get('code') and not error.get('message_id')
+                    and not owner):
+                self.tx['send_resolved'] = {
+                    'not_sent': True, 'code': error['code'],
+                    'evidence': 'orca error code with no message id, generation mail or bootstrap',
+                }
+            else:
+                if (len(matches) != 1 or not owner
+                        or owner.get('orca_session') != self.tx['home_chat_id']
+                        or (error.get('message_id') and error['message_id'] != matches[0]['id'])):
+                    raise Refused('send outcome unknown; keep target fenced, never issue a fresh send')
+                self.tx['send_resolved'] = {
+                    'chat_id': self.tx['home_chat_id'], 'message_id': matches[0]['id'],
+                    'evidence': 'durable generation mail + exact Home bootstrap session',
+                }
+            self.save()
+            return
+        # Old journals still need their original nonce-Chat recovery protocol.
         chats = self.orca('bot', 'chats', '--all', '--bot', self.tx['bot'])['chats']
         matches = [row for row in chats if row['id'] not in self.tx['chat_ids_before']
                    and self.tx['subject'] in row['title'] and not row.get('home')]
@@ -275,7 +330,7 @@ class Transfer:
     def send_handoff(self):
         result, response, code = self.orca_call(
             'orchestration', 'send', '--type', 'handoff', '--to', 'bot:' + self.tx['bot'],
-            '--chat', 'new', '--subject', self.tx['subject'],
+            '--subject', HANDOFF_SUBJECT,
             '--body-file', str(self.h.private / 'request.md'))
         payload = response.get('result') if isinstance(response.get('result'), dict) else None
         message_id = None
@@ -517,6 +572,10 @@ class Transfer:
         prompt = read(Path(self.args.prompt_file))
         self.assert_handoff_sendable()
         before = self.orca('bot', 'chats', '--bot', self.args.bot)['chats']
+        homes = [row for row in before if row.get('home') and not row.get('closed')]
+        if len(homes) != 1:
+            raise Refused('exactly one existing open Home Chat required; no new Chat will be created')
+        home_chat = homes[0]['id']
         with self.h.fence(timeout=OPERATOR_FENCE_WAIT_SECONDS):
             old = self.h.transaction()
             if old and old['phase'] != 'rolled-back':
@@ -530,14 +589,21 @@ class Transfer:
                        'helm_before': read(self.h.home / 'config/helm', optional=True),
                        'pin_before': original_pin, 'bot_folder': str(folder),
                        'bot': self.args.bot, 'orca': self.orca_command(),
-                       'chat_ids_before': [row['id'] for row in before],
-                       'subject': 'Firstmate helm ' + secrets.token_hex(16)}
+                       'home_chat_id': home_chat,
+                       'previous_subject': old.get('home_subject', old.get('subject')) if old else None,
+                       'subject': 'firstmate-transfer-' + secrets.token_hex(16)}
+            # Publish the generation before sending: the AHR bridge resolves a
+            # retained Home binding ahead of the mutable pin. Refuse a foreign
+            # binding before stopping the original or changing its claim/pin.
+            self.tx['home_subject'] = self.tx['subject']
+            self.bind_chat(home_chat, publish=False)
             self.save()  # durable reverse facts BEFORE any outgoing mutation
             stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4)
             put(self.h.private / ('before-' + stamp + '.json'), {
                 'pin': original_pin, 'helm': self.tx['helm_before'],
                 'bindings': read(folder / '.helm-chat-bindings.json', optional=True),
                 'original': snapshot})
+            self.bind_chat(home_chat)
             if read(pin) != original_pin:
                 raise Refused('bot pin changed before publication')
             text(self.h.home / 'config/helm', 'none\n')
@@ -548,8 +614,10 @@ class Transfer:
             self.save()
             text(pin, str(self.h.home) + '\n')
             text(self.h.home / 'config/helm', 'claude\n')
-            request = ('Primary admission request for exactly ' + str(self.h.home)
-                       + '. If your FM_HOME differs, stop without any Firstmate command.\n' + prompt)
+            request = ('Helm transfer generation: ' + self.tx['subject'] + '\n'
+                       + 'Primary admission request for exactly ' + str(self.h.home)
+                       + '. If your FM_HOME or FM_HELM_REQUEST_SUBJECT differs from this request, '
+                       + 'stop without any Firstmate command.\n' + prompt)
             text(self.h.private / 'request.md', request)
             self.tx['send_intent'] = True
             self.save()
@@ -560,10 +628,13 @@ class Transfer:
             self.save()
         owner = self.wait_owner('bot')
         chats = self.orca('bot', 'chats', '--bot', self.tx['bot'])['chats']
-        matches = [row for row in chats if row['id'] not in self.tx['chat_ids_before']
-                   and self.tx['subject'] in row['title'] and not row.get('home') and not row.get('closed')]
-        if len(matches) != 1 or owner['orca_session'] != matches[0]['id']:
-            raise Refused('bootstrap is not the requested new Chat; use rollback')
+        matches = [row for row in chats if row['id'] == self.tx['home_chat_id']
+                   and row.get('home') and not row.get('closed')]
+        mail, _complete = self.handoff_messages()
+        message_id = accepted.get('messageId') or accepted.get('message_id')
+        if (len(matches) != 1 or owner['orca_session'] != self.tx['home_chat_id']
+                or len(mail) != 1 or not message_id or mail[0]['id'] != message_id):
+            raise Refused('bootstrap is not the requested Home Chat generation/message; use rollback')
         shown = self.orca('agent', 'show', matches[0]['id'])
         if shown.get('kind') != 'chat':
             raise Refused('native Chat required; terminal fallback refused')

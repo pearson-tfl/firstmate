@@ -9,7 +9,9 @@ An existing legacy claim is never displaced by a cold `run`.
 
 Run from a separate operator process, not inside the outgoing coordinator.
 Supply an explicit absolute home with `FM_HOME` or `--home`; there is no code-root fallback.
-Use a private scratch home/socket for rehearsal.
+Use a private scratch home/socket for rehearsal, with operator-coordinated access to the bot's existing Home Chat.
+Handoffs land in firstmate's Home Chat, not a newly created sidebar chat.
+Do not repin, stop, or send a scratch admission request to an existing live Home provider; coordinate its safe availability with the current holder first.
 
 ```sh
 FM_HOME=/absolute/scratch-home bin/fm-helm-transfer.sh forward \
@@ -51,7 +53,9 @@ Every handled bot-tree retirement failure retains the claim and resumes only sur
 This cleanup also covers journal, identity/read and signal refusals after quiescence, not just freeze or census failure.
 If cleanup itself cannot verify/resume an actor, the refusal names it alongside the original failure.
 The original pane is retained for reverse.
-The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the newly created native Chat and grants that bootstrap generation.
+The native bootstrap reserves its own new receipt but cannot exec Claude until the operator correlates its real SDK session with the existing Home Chat, the exact generation-bearing handoff body and returned message id, and grants that bootstrap generation.
+The handoff uses a stable subject; its private body and retained routing binding carry the transfer generation, not a random chat title.
+Exactly one existing open Home Chat is required before any outgoing mutation; the controller never creates one.
 A published owner record is discovery, not completion of the producer's fenced transaction.
 Operator transitions wait up to five seconds for that common fence, then revalidate controller, generation, live kernel identity and exact claim before granting; persistent contention refuses without bypassing the fence.
 Cold launch admission remains nonblocking.
@@ -76,9 +80,12 @@ The existing mutex API performs retirement; the transfer controller never delete
 A native SID-adoption intent is durable before sidecar publication, so reverse distinguishes an interrupted native publication from an unrelated claim.
 
 Use the same one-command reverse after an incoming bootstrap dies before exec, during native adoption, after a send reply is lost, or after Orca rejects the send outright.
-A definite rejection is an Orca error code with no message id and no new Chat for this subject; reverse treats that as not sent and restores the original seat.
+A definite rejection is an Orca error code with no message id, no exact generation handoff in the observed Home mailbox and no incoming owner or pending bootstrap; reverse treats that as not sent and restores the original seat.
 An ambiguous send is never retried as a fresh send.
-A uniquely new nonce-titled native Chat correlated with the exact bootstrap can resolve a lost response; this records observed Chat correlation, not an invented mail receipt.
+Exactly one durable Home handoff with the complete journaled generation-bearing body, correlated with the exact bootstrap session, can resolve a lost response using its observed message id.
+A returned message id must match that durable mail; unrelated or duplicate handoffs cannot resolve the outcome.
+A full bounded mailbox result cannot prove absence and therefore cannot establish a definite rejection.
+Existing new-Chat journals retain their original nonce-Chat recovery protocol.
 If correlation, process identity, sidecars or consumers remain ambiguous, the command refuses and retains the fence rather than guessing or starting another coordinator.
 
 A distinct new native Chat may retire a completely dead, fully adopted bot epoch and receive a fresh receipt.
@@ -92,6 +99,8 @@ The native launch caller is Agent-Harness-Reconfig's tracked `ops/firstmate-orca
 Deploy those committed sources together through the normal checkout deployment; never redirect a global Orca override to a disposable worktree.
 The bridge resolves owned routing metadata before legacy PID handling, preserves an explicitly pinned account or the SDK-selected account, and delegates to this fork entry.
 A retained `.helm-chat-bindings.json` in the bot folder wins over the mutable pin.
+After a completed reverse, Home may be reused for a fresh generation of the same home and code root; the binding retains retired generation subjects, and a provider carrying a retired subject cannot follow the new generation.
+Rebinding Home to a different home or code root refuses rather than silently redirecting an existing chat.
 Routing metadata is not permission: the fork still checks the exact kernel generation, ancestry, SDK descriptor, transaction phase, inode/device, receipt and trusted conversation.
 A retired binding, missing fork entry, malformed namespace or incompatible runtime refuses instead of using legacy admission.
 The bridge does not change how an unrelated unmanaged Claude seat starts.
@@ -116,7 +125,7 @@ Its declared CLI version and emitted hook JSON are fixture data, not vendor evid
 The real private-tmux checks exercise an actively forking child, an untouched other pane/server, a synthetic TERM-flushed session file, and a `setsid` escapee retained for strict-census refusal.
 Synthetic flush evidence is not proof of the installed Claude build's conversation-file behavior; that remains a post-deployment native check.
 Positive receipt state is created by the product's public commands, not by writing permission/owner fixtures.
-It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, forward/reverse, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies, definite send rejection reverse, pre-stop sender/handoff refusal, and kill windows around receipt/SID publication.
+It covers receipt preservation, foreign same-holder refusal, legacy refusal compatibility, the real SessionStart seam, Home Chat forward/reverse and reuse, retired Home generation refusal, dead-bot epoch retirement, idempotent reverse after context progression, lost accepted replies, exact message-id correlation, unrelated or duplicate mail refusal, definite send rejection reverse, pre-stop sender/handoff refusal, and kill windows around receipt/SID publication.
 These are portable protocol results only.
 Where the shared Linux host has protected same-effective-UID processes, portable positives may run in a fresh scratch PID namespace with its own procfs:
 

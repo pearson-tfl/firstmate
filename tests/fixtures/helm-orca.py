@@ -15,6 +15,9 @@ code = Path(os.environ['HELM_FIXTURE_CODE'])
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(code / 'bin'))
 import fm_helm_process as processes
+if args == ['restore-mail']:
+    (root / 'mail.json').write_text((root / 'original-mail.json').read_text())
+    raise SystemExit(0)
 if args in (['cleanup'], ['crash']):
     saved = root / 'bot-kernel.json'
     if saved.exists():
@@ -41,7 +44,10 @@ if args in (['cleanup'], ['crash']):
                     os.kill(actor['pid'], signal.SIGKILL)
     raise SystemExit(0)
 path = root / 'chats.json'
-chats = json.loads(path.read_text()) if path.exists() else []
+chats = json.loads(path.read_text()) if path.exists() else [
+    {'id': 'portable-home', 'title': 'Home', 'home': True, 'closed': False}]
+mail_path = root / 'mail.json'
+messages = json.loads(mail_path.read_text()) if mail_path.exists() else []
 if args[:2] == ['bot', 'chats']:
     print(json.dumps({'ok': True, 'result': {'chats': chats}}))
 elif args[:2] == ['terminal', 'show']:
@@ -62,15 +68,32 @@ elif args[:2] == ['orchestration', 'send']:
         print(json.dumps({'ok': False, 'error': {
             'code': code, 'message': 'fixture refused handoff send'}}))
         raise SystemExit(1)
-    assert '--chat' in args and args[args.index('--chat') + 1] == 'new'
-    sid = str(uuid.uuid4())
     title = args[args.index('--subject') + 1]
-    row = {'id': sid, 'title': title, 'home': False, 'closed': False}
-    chats.append(row)
+    if '--chat' in args:
+        assert args[args.index('--chat') + 1] == 'new'
+        sid = str(uuid.uuid4())
+        chats.append({'id': sid, 'title': title, 'home': False, 'closed': False})
+    else:
+        sid = next(row['id'] for row in chats if row.get('home'))
     path.write_text(json.dumps(chats))
+    body = Path(args[args.index('--body-file') + 1]).read_text() if '--body-file' in args else ''
+    message_id = 'portable-mail-' + str(uuid.uuid4())
+    messages.append({'id': message_id, 'to_handle': 'orca_session_id:' + sid,
+                     'subject': title, 'body': body, 'type': 'handoff'})
+    (root / 'original-mail.json').write_text(json.dumps(messages))
+    fault = os.environ.get('HELM_FIXTURE_MAIL_FAULT')
+    if fault == 'wrong-generation':
+        messages[-1]['body'] = 'Helm transfer generation: unrelated\n' + body
+    elif fault == 'duplicate-mail':
+        messages.append(dict(messages[-1], id='duplicate-message'))
+    mail_path.write_text(json.dumps(messages))
     env = dict(os.environ, FM_HOME=os.environ['HELM_FIXTURE_HOME'],
                FM_LOCK_HOLDER='claude', ORCA_STRUCTURED_SESSION='1',
                ORCA_AGENT_SESSION_ID=sid)
+    registry = Path.home() / '.orca/bots/firstmate/.helm-chat-bindings.json'
+    bindings = json.loads(registry.read_text())['chats']
+    if sid in bindings:
+        env['FM_HELM_REQUEST_SUBJECT'] = bindings[sid]['subject']
     for key in ('FM_LOCK_RECEIPT', 'FM_HELM_OPERATOR', 'FM_HELM_RUN_TOKEN',
                 'FM_TASK_ID', 'FM_TASK_INBOX', 'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID'):
         env.pop(key, None)
@@ -96,8 +119,18 @@ elif args[:2] == ['orchestration', 'send']:
             time.sleep(.1)
         else:
             raise SystemExit('fixture bootstrap did not publish its real admission')
+        if fault == 'error-message-id':
+            print(json.dumps({'ok': False, 'error': {'code': 'delivery_uncertain'},
+                              'result': {'messageId': message_id}}))
+            raise SystemExit(1)
         raise SystemExit('external RPC reply lost after server accepted the Chat')
-    print(json.dumps({'ok': True, 'result': {'messageId': 'portable-mail-' + sid}}))
+    if fault == 'wrong-receipt':
+        message_id = 'unrelated-message'
+    print(json.dumps({'ok': True, 'result': {'messageId': message_id}}))
+elif args[:2] == ['orchestration', 'inbox']:
+    target = args[args.index('--terminal') + 1]
+    rows = [row for row in messages if row['to_handle'] == target]
+    print(json.dumps({'ok': True, 'result': {'messages': rows, 'count': len(rows)}}))
 elif args[:2] == ['agent', 'show']:
     print(json.dumps({'ok': True, 'result': {'kind': 'chat'}}))
 else:
