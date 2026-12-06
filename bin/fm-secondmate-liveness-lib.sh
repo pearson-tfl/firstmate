@@ -193,6 +193,43 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     fi
     agent_state=$(printf '%s\n' "$out" | tail -1)
     FM_SM_LIVE_STATE=$agent_state
+    remote_backend=$(fm_meta_get "$meta" remote_backend)
+    if [ "$remote_backend" = orca ]; then
+      case "$agent_state" in
+        alive)
+          if [ "$mode" = full ]; then
+            if route_out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh route "$id" < /dev/null 2>/dev/null); then
+              remote_rc=0
+            else
+              remote_rc=$?
+            fi
+            if [ "$remote_rc" -eq 255 ]; then
+              FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
+              return 0
+            fi
+            if [ "$remote_rc" -ne 0 ]; then
+              FM_SM_LIVE_REASON="alive remote endpoint route is unreadable on $remote_host; inspect and migrate or retire it explicitly"
+              return 0
+            fi
+            remote_backend=$(printf '%s\n' "$route_out" | sed -n 's/^backend=//p' | tail -1)
+            if [ "$remote_backend" != orca ]; then
+              FM_SM_LIVE_REASON="alive remote endpoint is recorded on backend '${remote_backend:-missing}'; migrate or retire it explicitly"
+              return 0
+            fi
+          fi
+          FM_SM_LIVE_STATUS=alive
+          FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
+          ;;
+        ambiguous)
+          FM_SM_LIVE_STATUS=alive
+          FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
+          ;;
+        *)
+          FM_SM_LIVE_REASON="Orca remote endpoint is $agent_state on $remote_host; it is not relaunched onto Herdr"
+          ;;
+      esac
+      return 0
+    fi
     case "$agent_state" in
       alive)
         if [ "$mode" = full ]; then

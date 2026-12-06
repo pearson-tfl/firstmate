@@ -21,8 +21,14 @@ Firstmate does not support placing an individual worker remotely or failing a re
 
 ## Where the remote agent runs
 
-The remote second-mate agent itself always runs on the [Herdr backend](herdr-backend.md) in the shared `fm-remote` session.
-Every path that provisions or launches one refuses a host that is not ready for it.
+The remote second-mate agent defaults to the [Herdr backend](herdr-backend.md) in the shared `fm-remote` session.
+`--backend orca` is the paired-Orca exception: the parent starts the seat with `orca agent launch --environment` against the remote home, and `bind-orca` records that chat on the host.
+Steers still land in the remote home's durable inbox over SSH; the parent then rings the paired Orca doorbell with `orca agent send --environment` (chats) or `orca orchestration send --on` (terminals).
+Marked replies and status still return through the existing parent-replies listener.
+Liveness never replaces an Orca-recorded remote seat with a Herdr pane.
+[`orca-backend.md`](orca-backend.md#active-limits) still refuses pointing this home's own Orca adapter at another machine.
+
+Every Herdr path that provisions or launches one refuses a host that is not ready for it.
 
 - `fm-remote` is reserved for remote fleet work and must not be used for personal work.
 - The user's interactive Herdr session remains `default` and is not a remote-secondmate prerequisite.
@@ -429,13 +435,15 @@ The primary then takes these steps:
 1. It resolves the verified secondmate harness and optional model and effort.
 2. It runs the same readiness gate the seed runs.
 3. It transfers the inherited-material allowlist.
-4. It asks the remote host to launch on Herdr in `fm-remote`.
+4. For Herdr, it asks the remote host to launch in `fm-remote`.
+   For `--backend orca`, it starts the seat from this parent with `orca agent launch --environment` and records it with `bind-orca`.
 
-All remote secondmates on one host share `fm-remote` and retain separate `2ndmate-<id>` workspaces inside it.
+All Herdr remote secondmates on one host share `fm-remote` and retain separate `2ndmate-<id>` workspaces inside it.
 
 ### Refused and unsupported launches
 
-- An explicit request for any other backend is refused rather than honored, and the remote host refuses one too.
+- An explicit request for any backend other than `herdr` or `orca` is refused rather than honored, and a Herdr launch still refuses one too.
+- An Orca-recorded remote secondmate is never relaunched onto Herdr.
 - An existing remote endpoint recorded in another Herdr session, including `default`, is classified as unverified and left untouched.
   Launch, liveness recovery, control, and retirement refuse it until an operator explicitly migrates it, instead of attempting a live cutover.
 - A launch after a host has drifted out of readiness fails with the doctor's own gap text instead of leaving a half-created endpoint.
@@ -444,8 +452,9 @@ All remote secondmates on one host share `fm-remote` and retain separate `2ndmat
 
 ### Liveness recovery
 
-Startup liveness recovery relaunches a dead or missing remote second mate through this same command.
+Startup liveness recovery relaunches a dead or missing Herdr remote second mate through this same command.
 So recovery passes the same readiness gate rather than a weaker one.
+An Orca-recorded remote second mate is left untouched rather than relaunched onto Herdr.
 
 The watcher's liveness tick applies the identical rule during ordinary supervision through the shared `bin/fm-secondmate-liveness-lib.sh`:
 

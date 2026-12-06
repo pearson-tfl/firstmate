@@ -199,7 +199,8 @@ A refused relaunch closes the fresh terminal it opened and never the worktree (c
 - The backend is explicit-only.
 - The Orca runtime must share the Firstmate home's filesystem, because spawn and cleanup check the worktree on local disk (code).
   To run lanes on a paired Orca server, run the Firstmate home on that server's machine; it drives that runtime through its local CLI, which is the same runtime the paired client reaches (real Orca).
-  Pointing a home at another machine's runtime with `--environment` or `ORCA_ENVIRONMENT` is unsupported.
+  Pointing this home's own Orca adapter at another machine with `--environment` or `ORCA_ENVIRONMENT` is unsupported.
+  A remote secondmate recorded with `remote_backend=orca` is a different path: the remote home still lives on that host, and the parent rings its paired doorbell with `--environment` / `--on` ([remote second mates](remote-secondmates.md#where-the-remote-agent-runs)).
 - The Orca runtime must be running and report ready.
 - A real agent has run as a second mate on Orca only after a [backend move](verification/runtime-backends.md#orca-second-mate-backend-move), and away mode's `start` has no Orca launch (code).
 - A Claude worker account pin (an ordinary pin, a cswap lane pin, an account-rules cswap choice, or an explicit config root) is launched with the same wrap as tmux, and a pin record for the seat working directory is written so the login-shell snippet (`bin/fm-orca-claude-pin.sh`) restores it on Orca reopen, where Orca types plain `claude --resume` over its managed-profile `CLAUDE_CONFIG_DIR` (code).

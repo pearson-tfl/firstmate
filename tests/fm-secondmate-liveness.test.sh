@@ -863,6 +863,73 @@ test_remote_poll_probe_maps_states() {
   pass "poll probe: remote states map to the same contract as local, one call each"
 }
 
+test_remote_orca_poll_never_relaunches_onto_herdr() {
+  local w out
+  w=$(make_remote_probe_world probe-orca)
+  cat > "$w/home/state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=orca
+remote_orca_environment=lab-host
+remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001
+remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001
+home=/remote/rsm1-home
+EOF
+
+  out=$(probe_remote "$w" poll FM_FAKE_REMOTE_REPLY=dead)
+  case "$out" in
+    relaunchable\|*) fail "a dead Orca remote endpoint must not authorize a Herdr relaunch, got: $out" ;;
+  esac
+  printf '%s' "$out" | grep -F 'not relaunched onto Herdr' >/dev/null \
+    || fail "a dead Orca remote probe must name the Herdr skip, got: $out"
+
+  out=$(probe_remote "$w" poll FM_FAKE_REMOTE_REPLY=ambiguous)
+  case "$out" in
+    relaunchable\|*) fail "an ambiguous Orca remote endpoint must not relaunch onto Herdr, got: $out" ;;
+  esac
+  pass "poll probe: an Orca remote secondmate is never relaunched onto Herdr"
+}
+
+test_remote_orca_full_probe_accepts_orca_route() {
+  local w out
+  w=$(make_remote_probe_world probe-orca-full)
+  cat > "$w/home/state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=orca
+remote_orca_environment=lab-host
+remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001
+remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001
+home=/remote/rsm1-home
+EOF
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+case "$*" in
+  *fm-remote-doctor.sh*) printf 'ok: remote second-mate readiness confirmed on this host\n'; exit 0 ;;
+esac
+# fm-on encodes the host-local argv, so this stub cannot match `route` on
+# the wire. A route block plus a trailing state word serves both calls:
+# probe takes tail -1 as agent state, and the full-mode route parser reads
+# backend= from the same output.
+printf 'schema=fm-remote-secondmate-control.v1\nbackend=orca\ntarget=orca_session_id:deadbeef-0000-0000-0000-000000000001\norca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001\nharness=claude\nmodel=\neffort=\n'
+[ -z "${FM_FAKE_REMOTE_REPLY:-}" ] || printf '%s\n' "$FM_FAKE_REMOTE_REPLY"
+exit "${FM_FAKE_REMOTE_RC:-0}"
+SH
+  chmod +x "$w/fakebin/ssh"
+
+  out=$(probe_remote "$w" full FM_FAKE_REMOTE_REPLY=alive)
+  [ "$out" = 'alive|alive|0|||' ] \
+    || fail "full probe must accept an alive Orca remote route, got: $out"
+  printf '%s' "$out" | grep -F "migrate or retire" >/dev/null \
+    && fail "an Orca remote route must not be classified as a Herdr migration, got: $out"
+  pass "full probe: an Orca remote route is accepted, not migrated onto Herdr"
+}
+
 test_remote_poll_probe_unreachable_preserves_route() {
   local w out
   w=$(make_remote_probe_world probe-unreachable)
@@ -943,6 +1010,8 @@ test_sweep_skips_mate_whose_control_lock_is_held
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
 test_remote_poll_probe_maps_states
+test_remote_orca_poll_never_relaunches_onto_herdr
+test_remote_orca_full_probe_accepts_orca_route
 test_remote_poll_probe_unreachable_preserves_route
 test_orca_missing_seat_relaunches_only_when_proven_gone
 

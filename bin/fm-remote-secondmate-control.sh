@@ -2,12 +2,13 @@
 # Host-local lifecycle control for the remote secondmate home selected by fm-on.
 #
 # Usage:
-#   fm-remote-secondmate-control.sh launch <id> <harness> <model|-> <effort|-> herdr [traceparent]
+#   fm-remote-secondmate-control.sh launch <id> <harness> <model|-> <effort|-> herdr|orca [traceparent]
 #   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|->
 #   fm-remote-secondmate-control.sh state <id>
 #   fm-remote-secondmate-control.sh route <id>
 #   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget]
 #   fm-remote-secondmate-control.sh send-stdin <id> [fire-and-forget]  # message on stdin
+#   fm-remote-secondmate-control.sh bind-orca <id> <orca-agent-id> [harness]
 #   fm-remote-secondmate-control.sh key <id> <key>
 #   fm-remote-secondmate-control.sh capture <id> [lines]
 #   fm-remote-secondmate-control.sh observe <id>
@@ -15,10 +16,14 @@
 #   fm-remote-secondmate-control.sh update <id>
 #   fm-remote-secondmate-control.sh retire <id> [--force]
 #
-# Remote placement ends here, but the second-mate agent always runs on the
-# Herdr backend in the dedicated fm-remote session, so launch refuses any other
-# selection rather than reading this home's config/backend. The interactive
-# default session remains for the user's work.
+# Remote placement ends here. Launch still defaults to the Herdr backend in the
+# dedicated fm-remote session, so it refuses any other selection rather than
+# reading this home's config/backend. A parent that records backend=orca on
+# this parent-route endpoint is the exception: send-stdin writes the durable
+# inbox and leaves the doorbell to the parent's paired Orca CLI
+# (`orca agent send --environment` or `orca orchestration send --on`), documented
+# in docs/remote-secondmates.md. The interactive default session remains for the
+# user's work.
 # fm-spawn/fm-send/fm-teardown keep owning the local endpoint mechanics.
 # The home's own workers keep their ordinary backend selection.
 # bin/fm-remote-doctor.sh owns that host's readiness for Herdr.
@@ -99,9 +104,28 @@ validate_home() { # <id>
 meta_path() { printf '%s/%s.meta\n' "$CONTROL_STATE" "$1"; }
 
 remote_endpoint_load() {
-  local id=$1 herdr_session
+  local id=$1 herdr_session backend
   REMOTE_ENDPOINT_ERROR=
   REMOTE_ENDPOINT_META=$(meta_path "$id")
+  backend=
+  if [ -f "$REMOTE_ENDPOINT_META" ] && [ ! -L "$REMOTE_ENDPOINT_META" ]; then
+    backend=$(fm_meta_get "$REMOTE_ENDPOINT_META" backend)
+  fi
+  if [ "$backend" = orca ]; then
+    if fm_backend_validate_task_endpoint "$REMOTE_ENDPOINT_META" "$id" 2>/dev/null; then
+      REMOTE_ENDPOINT_BACKEND=$FM_BACKEND_VALIDATED_BACKEND
+      REMOTE_ENDPOINT_TARGET=$FM_BACKEND_VALIDATED_TARGET
+      return 0
+    fi
+    REMOTE_ENDPOINT_BACKEND=orca
+    REMOTE_ENDPOINT_TARGET=$(fm_meta_get "$REMOTE_ENDPOINT_META" orca_agent)
+    [ -n "$REMOTE_ENDPOINT_TARGET" ] || REMOTE_ENDPOINT_TARGET=$(fm_meta_get "$REMOTE_ENDPOINT_META" terminal)
+    if [ -z "$REMOTE_ENDPOINT_TARGET" ]; then
+      REMOTE_ENDPOINT_ERROR="remote secondmate $id Orca endpoint records no agent id; refusing access until it is explicitly migrated"
+      return 1
+    fi
+    return 0
+  fi
   if ! fm_backend_validate_task_endpoint "$REMOTE_ENDPOINT_META" "$id" 2>/dev/null; then
     REMOTE_ENDPOINT_ERROR="remote secondmate $id endpoint metadata is invalid; refusing access until it is explicitly migrated"
     return 1
@@ -139,6 +163,12 @@ state_value() { # <id>; prints recovery-grade state
     printf 'unverified\n'
     return 0
   fi
+  if [ "$REMOTE_ENDPOINT_BACKEND" = orca ]; then
+    # Paired chats have no host-local pane classifier. Leave the endpoint
+    # untouched rather than authorizing a Herdr replacement.
+    printf 'ambiguous\n'
+    return 0
+  fi
   fm_backend_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" 2>/dev/null || printf 'unreadable\n'
 }
 
@@ -152,7 +182,12 @@ print_route() { # <id>
   printf 'schema=fm-remote-secondmate-control.v1\n'
   printf 'backend=%s\n' "$REMOTE_ENDPOINT_BACKEND"
   printf 'target=%s\n' "$REMOTE_ENDPOINT_TARGET"
-  printf 'herdr_session=%s\n' "$REMOTE_HERDR_SESSION"
+  if [ "$REMOTE_ENDPOINT_BACKEND" = herdr ]; then
+    printf 'herdr_session=%s\n' "$REMOTE_HERDR_SESSION"
+  fi
+  if [ "$REMOTE_ENDPOINT_BACKEND" = orca ]; then
+    printf 'orca_agent=%s\n' "$REMOTE_ENDPOINT_TARGET"
+  fi
   printf 'harness=%s\n' "$harness"
   printf 'model=%s\n' "$model"
   printf 'effort=%s\n' "$effort"
@@ -258,6 +293,9 @@ cmd_relaunch() {
     "$SCRIPT_DIR/fm-harness.sh" validate-native-effort "$harness" "$model" "$effort" || return 1
   fi
   remote_endpoint_require "$id"
+  if [ "$REMOTE_ENDPOINT_BACKEND" = orca ]; then
+    die "an Orca remote secondmate is not relaunched through Herdr; bind a new paired chat with bind-orca"
+  fi
   [ "$model" != - ] || model=default
   [ "$effort" != - ] || effort=default
   control_args=("$id" relaunch --harness "$harness" --model "$model" --effort "$effort")
@@ -280,7 +318,7 @@ cmd_relaunch() {
 }
 
 cmd_send_body() {
-  local id=$1 message=$2 delivery_mode=${3:-} rec ring_rc=0 meta meta_lock
+  local id=$1 message=$2 delivery_mode=${3:-} rec ring_rc=0 meta meta_lock backend
   validate_id "$id"
   [ -z "$delivery_mode" ] || [ "$delivery_mode" = fire-and-forget ] || die "invalid send delivery mode"
   validate_home "$id"
@@ -288,9 +326,15 @@ cmd_send_body() {
   meta_lock=$(fm_meta_lock_path "$meta") || die "remote secondmate metadata lock path is invalid"
   fm_task_inbox_lock_acquire "$meta_lock" \
     || die "remote secondmate endpoint metadata could not be locked for final delivery validation"
-  if ! remote_endpoint_load "$id"; then
-    fm_lock_release "$meta_lock"
-    die "$REMOTE_ENDPOINT_ERROR"
+  backend=
+  if [ -f "$meta" ] && [ ! -L "$meta" ]; then
+    backend=$(fm_meta_get "$meta" backend)
+  fi
+  if [ "$backend" != orca ]; then
+    if ! remote_endpoint_load "$id"; then
+      fm_lock_release "$meta_lock"
+      die "$REMOTE_ENDPOINT_ERROR"
+    fi
   fi
   # A remote steer is delivered by durable record, never by submitting its payload
   # directly: write it into this secondmate's host-local steering inbox, then ring
@@ -301,6 +345,10 @@ cmd_send_body() {
   # the parent may safely repeat this leg. Exit 0 once the record durably
   # exists; no ring outcome changes it, because the parent transport owns any
   # retry or reply-tracking policy from here.
+  mkdir -p "$CONTROL_STATE" || {
+    fm_lock_release "$meta_lock"
+    die "steering-inbox record could not be written under $CONTROL_STATE/$id.inbox"
+  }
   if ! rec=$(fm_task_inbox_write_idempotent "$CONTROL_STATE" "$id" "$message" "$delivery_mode"); then
     fm_lock_release "$meta_lock"
     die "steering-inbox record could not be written under $CONTROL_STATE/$id.inbox"
@@ -314,12 +362,46 @@ cmd_send_body() {
       return 0
       ;;
   esac
+  if [ "$backend" = orca ]; then
+    # The parent rings the paired Orca doorbell after this leg returns.
+    return 0
+  fi
   fm_task_inbox_ring "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$rec" "fm-$id" || ring_rc=$?
   case "$ring_rc" in
     1) printf 'notice: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at %s\n' "$rec" >&2 ;;
     2) printf 'notice: doorbell did not reach %s; the steer is durably recorded at %s\n' "$REMOTE_ENDPOINT_TARGET" "$rec" >&2 ;;
     3) printf 'notice: doorbell not typed because the agent in %s has exited; the steer is durably recorded at %s for recovery\n' "$REMOTE_ENDPOINT_TARGET" "$rec" >&2 ;;
   esac
+}
+
+cmd_bind_orca() {
+  local id=$1 agent=$2 harness=${3:-claude} meta tmp
+  validate_id "$id"
+  validate_home "$id"
+  case "$agent" in
+    orca_session_id:*|term_*) ;;
+    *) die "invalid Orca agent id: $agent" ;;
+  esac
+  case "$harness" in
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|omp) ;;
+    *) die "unverified remote secondmate harness: $harness" ;;
+  esac
+  mkdir -p "$CONTROL_STATE" || die "cannot create parent-route state directory"
+  meta=$(meta_path "$id")
+  tmp="$meta.tmp.$$"
+  {
+    printf 'window=fm-%s\n' "$id"
+    printf 'worktree=%s\n' "$TARGET_HOME"
+    printf 'project=%s\n' "$TARGET_HOME"
+    printf 'backend=orca\n'
+    printf 'endpoint_task_id=%s\n' "$id"
+    printf 'harness=%s\n' "$harness"
+    printf 'kind=secondmate\n'
+    printf 'mode=secondmate\n'
+    printf 'orca_agent=%s\n' "$agent"
+  } >"$tmp" || die "cannot write Orca endpoint metadata"
+  mv -f -- "$tmp" "$meta" || die "cannot publish Orca endpoint metadata"
+  print_route "$id"
 }
 
 cmd_send() {
@@ -462,6 +544,7 @@ case "${1:-}" in
   route) shift; [ "$#" -eq 1 ] || usage; cmd_route "$1" ;;
   send) shift; [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage; cmd_send "$@" ;;
   send-stdin) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_send_stdin "$@" ;;
+  bind-orca) shift; [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage; cmd_bind_orca "$@" ;;
   key) shift; [ "$#" -eq 2 ] || usage; cmd_key "$@" ;;
   capture) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_capture "$@" ;;
   observe) shift; [ "$#" -eq 1 ] || usage; cmd_observe "$@" ;;

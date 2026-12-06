@@ -29,6 +29,14 @@
 #      delivered-unconfirmed contract and never closes a --resolve-key decision
 #      unconfirmed, while a LOCAL marked harness-native "/..." steer rides the
 #      inbox even past a pending composer and keeps its expectation armed.
+#   9. A remote secondmate recorded on backend orca still lands the durable
+#      remote inbox record, then the parent rings a paired Orca agent-send
+#      doorbell (--environment, --now) carrying only the constant inbox line;
+#      a failed doorbell never fails the send; a Herdr remote route never
+#      grows that paired Orca call.
+#  10. bind-orca records a parent-route Orca endpoint the host-local send
+#      path will accept, and a remote spawn --backend orca is not refused as
+#      Herdr-only.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -141,6 +149,19 @@ fi
 exit "$rc"
 SH
   chmod +x "$fb/fake-ssh"
+  cat > "$fb/orca-ide" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "${FM_ORCA_LOG:?}"
+if [ "${FM_FAKE_ORCA_RC:-0}" -ne 0 ]; then
+  [ -z "${FM_FAKE_ORCA_STDERR:-}" ] || printf '%s\n' "$FM_FAKE_ORCA_STDERR" >&2
+  exit "${FM_FAKE_ORCA_RC}"
+fi
+printf '{"ok":true,"result":{"status":"accepted","requestId":"req-fake"}}\n'
+exit 0
+SH
+  chmod +x "$fb/orca-ide"
+  ln -sf orca-ide "$fb/orca"
   printf '%s\n' "$fb"
 }
 
@@ -172,6 +193,23 @@ setup_remote_secondmate_home() {  # <name> -> echoes remote home dir
   printf '%s\n' "$rh"
 }
 
+# A remote secondmate home whose parent-route endpoint is Orca, not Herdr.
+setup_remote_orca_secondmate_home() {  # <name> -> echoes remote home dir
+  local rh="$TMP_ROOT/$1-rhome"
+  mkdir -p "$rh/state/parent-route" "$rh/bin"
+  printf 'rsm\n' > "$rh/.fm-secondmate-home"
+  printf '# remote secondmate home fixture\n' > "$rh/AGENTS.md"
+  fm_write_meta "$rh/state/parent-route/rsm.meta" \
+    "window=fm-rsm" \
+    "worktree=-" \
+    "project=-" \
+    "backend=orca" \
+    "endpoint_task_id=rsm" \
+    "harness=claude" \
+    "orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001"
+  printf '%s\n' "$rh"
+}
+
 # A parent home with a remote-secondmate task meta plus the registry row
 # fm-on.sh resolves the ssh route from, pointing at <remote-home>.
 setup_remote_parent_home() {  # <name> <remote-home> -> echoes home dir
@@ -192,6 +230,31 @@ setup_remote_parent_home() {  # <name> <remote-home> -> echoes home dir
     "remote_target=fm-remote:p1"
   cat > "$home/data/secondmates.md" <<EOF
 - rsm - remote test domain (host: remote-mac; root: /remote/root; home: $2; scope: remote testing; projects: alpha; added 2026-08-02)
+EOF
+  printf '%s\n' "$home"
+}
+
+# Parent home for an Orca-backed remote secondmate. The SSH alias matches the
+# paired Orca environment name, as the operator docs require.
+setup_remote_orca_parent_home() {  # <name> <remote-home> -> echoes home dir
+  local home
+  home=$(setup_home "$1")
+  mkdir -p "$home/data"
+  fm_write_meta "$home/state/rsm.meta" \
+    "window=remote:rsm" \
+    "endpoint_task_id=rsm" \
+    "harness=claude" \
+    "kind=secondmate" \
+    "mode=secondmate" \
+    "yolo=off" \
+    "remote_host=hetzner-ax102" \
+    "remote_root=/remote/root" \
+    "remote_backend=orca" \
+    "remote_orca_environment=hetzner-ax102" \
+    "remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001" \
+    "remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001"
+  cat > "$home/data/secondmates.md" <<EOF
+- rsm - remote orca test domain (host: hetzner-ax102; root: /remote/root; home: $2; scope: remote testing; projects: alpha; added 2026-12-06)
 EOF
   printf '%s\n' "$home"
 }
@@ -826,6 +889,110 @@ test_local_pending_does_not_close_resolve_key() {
   pass "fm-send local: an unconfirmed submit still never closes a --resolve-key decision"
 }
 
+test_remote_orca_steer_lands_and_rings_paired_doorbell() {
+  local dir fb ssh_log orca_log home rhome rc recs body
+  dir="$TMP_ROOT/remote-orca-inbox"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; orca_log="$dir/orca.log"
+  : > "$ssh_log"; : > "$orca_log"
+  rhome=$(setup_remote_orca_secondmate_home remote-orca-inbox)
+  home=$(setup_remote_orca_parent_home remote-orca-inbox "$rhome")
+
+  rc=0
+  send_env "$fb" "$home" "$ssh_log" FM_ORCA_LOG="$orca_log" \
+    "$SEND" rsm "please report one status line" >"$dir/out" 2>"$dir/err" || rc=$?
+  expect_code 0 "$rc" "an Orca remote steer must exit 0 once the inbox record exists: $(cat "$dir/err")"
+  recs=$(remote_inbox_records "$rhome")
+  [ -n "$recs" ] || fail "the Orca remote steer must land as a record in the remote steering inbox"
+  body=$(cat "$(printf '%s\n' "$recs" | head -1)")
+  case "$body" in
+    *"please report one status line"*) : ;;
+    *) fail "the remote Orca inbox record must carry the steer text: $body" ;;
+  esac
+  printf '%s' "$body" | grep -Eq 'corr=[a-f0-9]{16}' \
+    || fail "the remote Orca record must carry the marked request's corr token: $body"
+  [ -s "$orca_log" ] || fail "the parent must ring the paired Orca doorbell after the inbox write"
+  assert_grep 'agent send' "$orca_log" "the Orca doorbell must use agent send"
+  assert_grep '--environment hetzner-ax102' "$orca_log" \
+    "the Orca doorbell must target the paired environment"
+  assert_grep '--now' "$orca_log" "the Orca doorbell must steer a running turn"
+  assert_grep 'orca_session_id:deadbeef-0000-0000-0000-000000000001' "$orca_log" \
+    "the Orca doorbell must name the recorded chat"
+  assert_grep 'Firstmate instruction waiting' "$orca_log" \
+    "the Orca doorbell must carry the constant inbox line, not the steer payload"
+  if grep -F 'please report one status line' "$orca_log" >/dev/null; then
+    fail "the Orca doorbell must not carry the steer payload: $(cat "$orca_log")"
+  fi
+  pass "fm-send remote: an Orca secondmate gets a durable inbox record and a paired agent-send doorbell"
+}
+
+test_remote_orca_doorbell_failure_still_delivers() {
+  local dir fb ssh_log orca_log home rhome rc recs
+  dir="$TMP_ROOT/remote-orca-doorbell-fail"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; orca_log="$dir/orca.log"
+  : > "$ssh_log"; : > "$orca_log"
+  rhome=$(setup_remote_orca_secondmate_home remote-orca-doorbell-fail)
+  home=$(setup_remote_orca_parent_home remote-orca-doorbell-fail "$rhome")
+
+  rc=0
+  send_env "$fb" "$home" "$ssh_log" FM_ORCA_LOG="$orca_log" \
+    FM_FAKE_ORCA_RC=1 FM_FAKE_ORCA_STDERR='error: chat refused' \
+    "$SEND" rsm "still deliver this" >"$dir/out" 2>"$dir/err" || rc=$?
+  expect_code 0 "$rc" "a failed Orca doorbell must not fail a durably recorded steer: $(cat "$dir/err")"
+  recs=$(remote_inbox_records "$rhome")
+  [ -n "$recs" ] || fail "the steer must still land in the remote inbox when the Orca doorbell fails"
+  pass "fm-send remote: a failed paired Orca doorbell never fails the send"
+}
+
+test_bind_orca_records_route() {
+  local rhome out
+  rhome=$(setup_remote_orca_secondmate_home remote-orca-bind)
+  rm -f "$rhome/state/parent-route/rsm.meta"
+  out=$(FM_HOME="$rhome" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ROOT/bin/fm-remote-secondmate-control.sh" bind-orca rsm \
+    orca_session_id:deadbeef-0000-0000-0000-000000000001 claude) ||
+    fail "bind-orca must record an Orca parent-route endpoint: $out"
+  printf '%s\n' "$out" | grep -qx 'backend=orca' \
+    || fail "bind-orca must print backend=orca: $out"
+  printf '%s\n' "$out" | grep -qx 'orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001' \
+    || fail "bind-orca must print the recorded agent: $out"
+  printf '%s\n' "$out" | grep -q 'herdr_session=' \
+    && fail "an Orca parent-route must not print herdr_session: $out"
+  pass "fm-remote-secondmate-control bind-orca records an Orca parent-route endpoint"
+}
+
+test_remote_orca_spawn_accepts_backend_flag() {
+  local dir home rhome rc out
+  dir="$TMP_ROOT/remote-orca-spawn"; mkdir -p "$dir"
+  rhome=$(setup_remote_orca_secondmate_home remote-orca-spawn)
+  home=$(setup_remote_orca_parent_home remote-orca-spawn "$rhome")
+  mkdir -p "$home/config"
+  printf 'claude\n' > "$home/config/secondmate-harness"
+  printf 'holder:pocock\n' > "$home/state/.lock"
+  rc=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_SSH_BIN=/usr/bin/false \
+    "$ROOT/bin/fm-spawn.sh" rsm --secondmate --backend orca --harness claude \
+    2>&1) || rc=$?
+  printf '%s\n' "$out" | grep -F "a remote secondmate runs only on the herdr backend" >/dev/null \
+    && fail "a remote spawn --backend orca must not be refused as Herdr-only: $out"
+  pass "fm-spawn remote: --backend orca is not refused as Herdr-only"
+}
+
+test_remote_herdr_steer_does_not_ring_orca() {
+  local dir fb ssh_log orca_log home rhome rc
+  dir="$TMP_ROOT/remote-herdr-no-orca"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; orca_log="$dir/orca.log"
+  : > "$ssh_log"; : > "$orca_log"
+  rhome=$(setup_remote_secondmate_home remote-herdr-no-orca)
+  home=$(setup_remote_parent_home remote-herdr-no-orca "$rhome")
+
+  rc=0
+  send_env "$fb" "$home" "$ssh_log" FM_ORCA_LOG="$orca_log" \
+    "$SEND" rsm "herdr route stays on the host-local doorbell" >"$dir/out" 2>"$dir/err" || rc=$?
+  expect_code 0 "$rc" "a Herdr remote steer must still exit 0: $(cat "$dir/err")"
+  [ ! -s "$orca_log" ] || fail "a Herdr remote steer must not call the paired Orca CLI: $(cat "$orca_log")"
+  pass "fm-send remote: a Herdr secondmate does not grow an Orca doorbell"
+}
+
 test_remote_large_steer_uses_stdin
 test_remote_steer_lands_in_remote_inbox
 test_remote_rerun_is_idempotent
@@ -843,5 +1010,10 @@ test_remote_send_budget_bounds_busy_lane
 test_local_pending_reports_delivered_unconfirmed
 test_local_pending_does_not_close_resolve_key
 test_local_secondmate_pending_keeps_expectation_armed
+test_remote_orca_steer_lands_and_rings_paired_doorbell
+test_remote_orca_doorbell_failure_still_delivers
+test_bind_orca_records_route
+test_remote_orca_spawn_accepts_backend_flag
+test_remote_herdr_steer_does_not_ring_orca
 
 echo "all fm-send-remote-delivery tests passed"
