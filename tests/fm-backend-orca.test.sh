@@ -1083,11 +1083,11 @@ test_spawn_closes_companion_shell_in_the_new_worktree() {
 }
 
 test_spawn_orca_secondmate_opens_terminal_in_home() {
-  local home subhome data state config id out status log staged received
+  local home subhome data state config id out status log staged received runner
   local restore=${1:-new} offset=0
-  id="orcasmz1-$restore"
-  home="$TMP_ROOT/secondmate-home-$restore"
-  subhome="$TMP_ROOT/secondmate-subhome-$restore"
+  id=${2:-orcasmz1-$restore}
+  home="$TMP_ROOT/secondmate-home-$id"
+  subhome="$TMP_ROOT/secondmate-subhome-$id"
   data="$home/data"
   state="$home/state"
   config="$home/config"
@@ -1104,7 +1104,13 @@ test_spawn_orca_secondmate_opens_terminal_in_home() {
 #!/bin/sh
 printf '%s\n' "${ORCA_TERMINAL_HANDLE:-missing}" "${ORCA_WORKTREE_ID:-missing}" "${FM_TEST_PRIVATE_ENV:-unset}"
 SH
-  orca_case "secondmate-spawn-$restore"
+  orca_case "secondmate-spawn-$id"
+  runner="sh '$subhome/bin/seat-env'"
+  if [ "${3:-}" = claude ]; then
+    runner=claude
+    printf '#!/bin/sh\nprintf "ARG=%%s\\n" "$@"\n' > "$FB/claude"
+    chmod +x "$FB/claude"
+  fi
   log="$LOG"
   if [ "$restore" != new ]; then
     printf '%s\n' "window=fm-$id" "endpoint_task_id=$id" "backend=orca" "kind=secondmate" \
@@ -1133,7 +1139,7 @@ SH
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" "sh '$subhome/bin/seat-env'" --backend orca --secondmate 2>&1 )
+    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" "$runner" --backend orca --secondmate 2>&1 )
   status=$?
   set +e
   if [ "$restore" = foreign-shell ]; then
@@ -1177,12 +1183,27 @@ SH
   assert_grep "orca_worktree_id=repo-home::$subhome" "$state/$id.meta" "meta missing the home's Orca entry"
   staged=$(tr '\037' '\n' < "$log" | sed -n "s/^\. '\([^']*\)'$/\1/p" | tail -1)
   [ -n "$staged" ] && [ -f "$staged" ] || fail "seat launch command was not staged"
-  received=$(ORCA_TERMINAL_HANDLE=term-seat ORCA_WORKTREE_ID="repo-home::$subhome" \
+  received=$(PATH="$FB:$PATH" ORCA_TERMINAL_HANDLE=term-seat ORCA_WORKTREE_ID="repo-home::$subhome" \
     FM_TEST_PRIVATE_ENV=private bash "$staged")
   expect_code 0 $? "filtered seat launch should execute"
-  [ "$received" = "$(printf '%s\n' term-seat "repo-home::$subhome" unset)" ] \
-    || fail "filtered seat launch lost destination identity or leaked private environment: $received"
+  if [ "${3:-}" = claude ]; then
+    if [ "$id" = st-peters-pm ]; then
+      [ "$(printf '%s\n' "$received" | grep -cx 'ARG=--remote-control')" = 1 ] \
+        || fail "the St Peter's Orca seat must receive Remote Control exactly once: $received"
+    else
+      assert_not_contains "$received" 'ARG=--remote-control' "another Orca seat must not get Remote Control"
+    fi
+  else
+    [ "$received" = "$(printf '%s\n' term-seat "repo-home::$subhome" unset)" ] \
+      || fail "filtered seat launch lost destination identity or leaked private environment: $received"
+  fi
   pass "fm-spawn.sh --backend orca --secondmate ($restore): opens one terminal in the home's Orca folder project"
+}
+
+test_spawn_orca_remote_control_is_seat_only() {
+  test_spawn_orca_secondmate_opens_terminal_in_home new st-peters-pm claude
+  test_spawn_orca_secondmate_opens_terminal_in_home new another-pm claude
+  pass "Orca's emitted Claude argv enables Remote Control only for the St Peter's seat"
 }
 
 # Orca may name the seat home under a second name - a symlink, or a bind
@@ -2500,6 +2521,7 @@ test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity
 test_spawn_closes_companion_shell_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
+test_spawn_orca_remote_control_is_seat_only
 test_spawn_orca_secondmate_opens_terminal_in_home ambiguous
 test_spawn_orca_secondmate_opens_terminal_in_home no-terminals
 test_orca_home_entry_matches_the_home_by_identity

@@ -5,6 +5,8 @@
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--resume-session <prompt-file>]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--required-skill <name>]... [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--loadout <role>] [--workflows <on|off>] [--herdr-resume-lock-wait] [--mac-reason <words>] [--needs-tool <lane-tool>]...
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
+#   Generated Claude launches of secondmate st-peters-pm explicitly pass
+#   --remote-control; other seats and workers are unchanged.
 #   --required-skill <name> (repeatable, ship and scout spawns, also on the ship
 #   usage line) must name exactly the skills the brief's "Required skills:" line
 #   records, or the spawn refuses; it writes required_skills= to the task's
@@ -8103,7 +8105,14 @@ esac
 LAUNCH=${LAUNCH//__CLAUDESEATPLUGINS__/"${CLAUDE_SEAT_PLUGIN_ARGS:-}"}
 LAUNCH=${LAUNCH//__CLAUDELOADOUT__/${CLAUDE_LOADOUT_ARGS:-}}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
-LAUNCH=${LAUNCH//__CLAUDENAME__/$(shell_quote "$ID")}
+CLAUDE_REMOTE_CONTROL=
+if [ "$HARNESS" = claude ] && [ "$KIND" = secondmate ] && [ "$ID" = st-peters-pm ]; then
+  # Account 4 disables auto-connect outside St Peter's repositories; a seat
+  # starts in its Firstmate home. Bind the exception before any backend sends
+  # the generated command, including an exact-session resume or respawn.
+  CLAUDE_REMOTE_CONTROL=' --remote-control'
+fi
+LAUNCH=${LAUNCH//__CLAUDENAME__/$(shell_quote "$ID")$CLAUDE_REMOTE_CONTROL}
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
 if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/}

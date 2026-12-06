@@ -36,6 +36,7 @@ fi
   printf 'ANTHROPIC_API_KEY=%s\n' "\${ANTHROPIC_API_KEY-unset}"
   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "\${CLAUDE_CODE_OAUTH_TOKEN-unset}"
   printf 'CLAUDE_CODE_USE_BEDROCK=%s\n' "\${CLAUDE_CODE_USE_BEDROCK-unset}"
+  printf 'ARG=%s\n' "\$@"
 } > '$dir/claude-worker'
 SH
   cat > "$fakebin/pi" <<SH
@@ -485,6 +486,63 @@ test_remote_secondmate_account_override_refuses_locally() {
   pass "a remote route refuses a primary-side account override instead of silently ignoring it"
 }
 
+test_st_peters_secondmate_starts_with_remote_control() {
+  local out rc
+  new_case st-peters-remote-control claude
+  out=$(spawn_account_secondmate st-peters-pm); rc=$?
+  expect_code 0 "$rc" "the St Peter's secondmate should launch: $out"
+  run_pane
+  [ "$(grep -cx 'ARG=--remote-control' "$CASE/claude-worker")" = 1 ] \
+    || fail "the St Peter's secondmate must explicitly start Remote Control exactly once"
+  # Exact-session recovery must rebuild the flag rather than trusting a
+  # previous launch's account-wide startup setting.
+  printf 'continue\n' > "$CASE/resume-prompt"
+  # The shared spawn fake does not classify an endpoint. Model the shell
+  # left after our probe exits, without replacing the production probe.
+  mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-spawn"
+  cat > "$FAKEBIN/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = display-message ] && [[ "$*" == *'#{pane_current_command}'* ]]; then
+  printf 'bash\n'
+  exit 0
+fi
+exec "$(dirname "$0")/tmux-spawn" "$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+  : > "$CASE/launch.log"
+  out=$(FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$CASE/st-peters-pm-home" "$FAKEBIN" st-peters-pm \
+      --relaunch --resume-session "$CASE/resume-prompt"); rc=$?
+  expect_code 0 "$rc" "the St Peter's secondmate should resume: $out"
+  run_pane
+  [ "$(grep -cx 'ARG=--remote-control' "$CASE/claude-worker")" = 1 ] \
+    || fail "an exact-session resume must keep Remote Control exactly once"
+  assert_grep 'ARG=--resume' "$CASE/claude-worker" "the recovery must actually resume"
+  pass "the St Peter's Claude secondmate explicitly starts Remote Control, fresh and resumed"
+}
+
+test_remote_control_is_seat_only() {
+  local out rc
+  new_case another-seat claude
+  out=$(spawn_account_secondmate another-pm); rc=$?
+  expect_code 0 "$rc" "another Claude seat should launch: $out"
+  run_pane
+  assert_no_grep 'ARG=--remote-control' "$CASE/claude-worker" "another seat must not get the flag"
+  new_case same-named-worker claude
+  out=$(spawn_ship st-peters-pm); rc=$?
+  expect_code 0 "$rc" "a same-named worker should launch: $out"
+  run_pane
+  assert_no_grep 'ARG=--remote-control' "$CASE/claude-worker" "a worker is not the seat"
+  new_case non-claude-seat pi
+  out=$(spawn_account_secondmate st-peters-pm); rc=$?
+  expect_code 0 "$rc" "a Pi seat should launch: $out"
+  run_pane
+  assert_no_grep '--remote-control' "$CASE/pi-worker" "Pi must not get a Claude flag"
+  pass "Remote Control is not added to another seat, a worker, or Pi"
+}
+
+test_st_peters_secondmate_starts_with_remote_control
+test_remote_control_is_seat_only
 test_secondmate_account_override
 test_secondmate_account_refusals
 test_remote_secondmate_account_override_refuses_locally
