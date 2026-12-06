@@ -1595,10 +1595,10 @@ account_verify() {
     sleep "$POLL"
     elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{print e+p}')
   done
-  expected=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json | jq -cer --argjson n "$ACCOUNT_NUMBER" '.accounts[] | select(.number == $n) | [.email, .organizationUuid]') || return 1
+  expected=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json | jq -cer --argjson n "$ACCOUNT_NUMBER" '.accounts[] | select(.number == $n) | [.email, (.organizationUuid | if . == null then "" else . end)]') || return 1
   local -a clean=(env -i "HOME=$HOME" "PATH=$PATH" "USER=${USER:-$(id -un)}" "LOGNAME=${LOGNAME:-$(id -un)}")
   [ -z "$TARGET_ACCOUNT_ROOT" ] || clean+=("CLAUDE_CONFIG_DIR=$TARGET_ACCOUNT_ROOT")
-  actual=$(fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" claude auth status --json | jq -cer 'select(.loggedIn == true and .authMethod == "claude.ai") | [.email, .orgId]') || return 1
+  actual=$(fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" claude auth status --json | jq -cer 'select(.loggedIn == true and .authMethod == "claude.ai") | [.email, (.orgId | if . == null then "" else . end)]') || return 1
   [ "$actual" = "$expected" ] || die "resumed session's authenticated identity does not match cswap account $ACCOUNT_NUMBER; draft retained at $ACCOUNT_BACKUP"
   if [ -s "$ACCOUNT_BACKUP" ]; then
     account_draft restore || die "could not restore the composer; saved text retained at $ACCOUNT_BACKUP"

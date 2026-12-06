@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # bin/backends/orca.sh - the Orca terminal session-provider adapter.
 #
-# Orca owns both the task worktree and the terminal endpoint. Escape and Ctrl+U
-# go as raw control bytes (fm_backend_orca_send_key). Agent state and busy come
+# Orca owns both the task worktree and the terminal endpoint. Escape, Ctrl+U,
+# and Ctrl+G go as raw control bytes (fm_backend_orca_send_key). Agent state and busy come
 # from Orca's own agent listing (fm_backend_orca_agent_probe).
 #
 # Target string shape: the Orca terminal id accepted by `orca terminal ...`.
@@ -884,7 +884,7 @@ fm_backend_orca_endpoint_absence_recheck() {  # <terminal-id> <worktree-id>
   printf 'gone'
 }
 
-fm_backend_orca_json_text() {  # <json> [logical]
+fm_backend_orca_json_text() {  # <json> [logical|draft-state]
   printf '%s' "$1" | node -e '
 const fs = require("fs");
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -898,6 +898,14 @@ const t = r.terminal || r;
 if (t.source !== "screen" || !Array.isArray(t.tail)) {
   console.error("error: orca terminal read returned source " + (t.source || "(none)") + ", not the drawn screen");
   process.exit(3);
+}
+if (process.argv[1] === "draft-state") {
+  // Native Claude drafts can be held outside the drawn-screen rows. This
+  // field is presence evidence only; the external editor owns exact bytes.
+  const draft = t.draft;
+  process.stdout.write(draft == null ? "empty" :
+    typeof draft === "string" ? (draft.length ? "pending" : "empty") : "unknown");
+  process.exit(0);
 }
 let rows = t.tail;
 const wraps = t.tailRows;
@@ -936,10 +944,19 @@ fm_backend_orca_composer_caps() {
 # row this adapter never learned, which left every claude/codex/pi/muse steer
 # unconfirmed) lives in bin/fm-composer-lib.sh.
 fm_backend_orca_composer_state() {  # <terminal-id> [expected-label] -> empty|pending|pending-unproven|unknown
-  local cap verdict
-  cap=$(fm_backend_orca_composer_capture "$1") || { printf 'unknown'; return 0; }
+  local out cap verdict draft
+  out=$(fm_backend_orca_cli terminal read --terminal "$1" --screen --limit "$FM_COMPOSER_CAPTURE_LINES" --json) \
+    || { printf 'unknown'; return 0; }
+  cap=$(fm_backend_orca_json_text "$out") || { printf 'unknown'; return 0; }
+  draft=$(fm_backend_orca_json_text "$out" draft-state) || { printf 'unknown'; return 0; }
   verdict=$(fm_composer_classify_screen "$(fm_backend_orca_composer_caps)" "$cap")
   [ "$verdict" != need-identity ] || verdict=unknown
+  # A native draft can disprove an empty screen, never prove an unknown one
+  # safe. In particular malformed draft metadata must not permit an exit.
+  case "$draft:$verdict" in
+    unknown:*) verdict=unknown ;;
+    pending:empty) verdict=pending ;;
+  esac
   printf '%s' "$verdict"
 }
 
@@ -960,6 +977,9 @@ fm_backend_orca_send_key() {  # <terminal-id> <key>
       ;;
     C-u|ctrl+u|Ctrl-u|Ctrl-U)
       fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --text $'\x15' --json
+      ;;
+    C-g|ctrl+g|Ctrl-g|Ctrl-G)
+      fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --text $'\x07' --json
       ;;
     *)
       echo "error: unsupported Orca key '$key'" >&2

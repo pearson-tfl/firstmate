@@ -3880,7 +3880,15 @@ test_resume_uses_the_config_dir_that_holds_the_session() {
   ' "$dir/home/state/$id.meta" > "$dir/home/state/$id.meta.restored"
   mv "$dir/home/state/$id.meta.restored" "$dir/home/state/$id.meta"
 
-  printf '{}\n' > "$recorded/projects/proj/$sid.jsonl"
+  # Ordinary resume must still use the recorded root when only it owns the
+  # transcript, despite the account-move exception for explicit destinations.
+  mv "$ordinary/projects/proj/$sid.jsonl" "$recorded/projects/proj/$sid.jsonl"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 0 "$rc" "ordinary resume must retain its recorded transcript root: $out"
+  assert_equals "$recorded" "$(meta_field "$dir" "$id" account_root)" "ordinary resume keeps the recorded root"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$recorded'" "ordinary resume launches under the recorded root"
+  printf '{}\n' > "$ordinary/projects/proj/$sid.jsonl"
   cp "$dir/home/state/$id.meta" "$dir/meta-two"
   : > "$dir/fake/literal"
   out=$(run_control "$dir" "$id" resume); rc=$?
@@ -3909,12 +3917,16 @@ test_account_move_resumes_restores_and_persists() {
   add_ship_task "$dir" "$id" claude
   fm_test_cswap_fakes "$dir/fakebin" "$dir"
   fm_test_cswap_accounts "$dir" 1 1:10:10 4:0:0
-  root="$dir/user-home/.claude"
-  mkdir -p "$root/sessions" "$root/projects/test" "$dir/sessions/4/sessions" "$dir/bridge"
+  # Distinct login roots share the exact transcript, not the authentication
+  # pin: an explicit account destination must outrank ordinary resume's root.
+  root="$dir/sessions/1"
+  mkdir -p "$root/sessions" "$dir/user-home/.claude/projects/test" "$dir/sessions/4/sessions" "$dir/bridge"
+  ln -s "$dir/user-home/.claude/projects" "$root/projects"
+  printf '{}\n' > "$root/.credentials.json"
   printf '{}\n' > "$root/projects/test/$sid.jsonl"
   printf 'retained draft  ' > "$dir/fake/composer"
   cp "$dir/fake/composer" "$dir/expected-draft"
-  printf '%s\n' "agent_session_id=$sid" 'account=ordinary' "account_root=$root" "claude_draft_dir=$dir/bridge" >> "$dir/home/state/$id.meta"
+  printf '%s\n' "agent_session_id=$sid" "account=$root" "account_root=$root" "claude_draft_dir=$dir/bridge" >> "$dir/home/state/$id.meta"
   # Real live parent PID; only ps's platform-dependent labels are synthetic.
   python3 - "$root" "$dir/sessions/4" "$$" "$sid" "$dir/wt" <<'PY'
 import json,pathlib,sys
@@ -3935,6 +3947,10 @@ SH
 #!/usr/bin/env bash
 [ -n "${USER:-}" ] && [ -n "${LOGNAME:-}" ] || exit 1
 [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" ] || exit 1
+if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/auth.json" ]; then
+  cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/auth.json"
+  exit
+fi
 email=a4@example.test
 [ ! -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/wrong-account" ] || email=wrong@example.test
 printf '{"loggedIn":true,"authMethod":"claude.ai","email":"%s","orgId":null}\n' "$email"
@@ -3946,12 +3962,53 @@ SH
   assert_contains "$out" 'account-moved' "success follows verification"
   assert_grep "agent_session_id=$sid" "$dir/home/state/$id.meta" "account move keeps the session"
   assert_grep 'account_override=cswap:4' "$dir/home/state/$id.meta" "future launches keep the chosen account"
+  assert_equals "$dir/sessions/4" "$(meta_field "$dir" "$id" account_root)" "the explicit destination outranks the distinct recorded root"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/sessions/4'" "replacement launches under the destination login root"
   assert_grep "--resume '$sid'" "$dir/fake/literal" "the actual replacement resumes the original ID"
   assert_not_contains "$(cat "$dir/fake/literal")" 'Firstmate operational input waiting:' "account moves submit no startup prompt"
   cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail "restored draft differs"
   local backup
   backup=$(find "$dir/home/state" -name "$id.composer.*.txt" -print -quit)
   cmp -s "$dir/expected-draft" "$backup" || fail "retained backup differs"
+  # The shared verifier applies to every backend: only absent organization
+  # representations are equivalent. Email and populated organizations stay exact.
+  local identity_case expected_org actual_org auth_email expected_rc
+  cp "$dir/cswap-list.json" "$dir/cswap-list-original.json"
+  for identity_case in empty-null null-empty missing-empty empty-missing missing-null matching-org org-absent absent-org different-org different-email; do
+    expected_org=null; actual_org=null; auth_email=a4@example.test; expected_rc=0
+    case "$identity_case" in
+      empty-null) expected_org='""' ;;
+      null-empty) actual_org='""' ;;
+      missing-empty) expected_org=missing; actual_org='""' ;;
+      empty-missing) expected_org='""'; actual_org=missing ;;
+      missing-null) expected_org=missing ;;
+      matching-org) expected_org='"org-a"'; actual_org='"org-a"' ;;
+      org-absent) expected_org='"org-a"'; expected_rc=1 ;;
+      absent-org) actual_org='"org-a"'; expected_rc=1 ;;
+      different-org) expected_org='"org-a"'; actual_org='"org-b"'; expected_rc=1 ;;
+      different-email) expected_org='""'; auth_email=A4@example.test; expected_rc=1 ;;
+    esac
+    jq --arg org "$expected_org" '.accounts |= map(if .number == 4 then
+      if $org == "missing" then del(.organizationUuid) else .organizationUuid = ($org | fromjson) end
+      else . end)' "$dir/cswap-list-original.json" > "$dir/cswap-list.json" || fail 'identity fixture list'
+    jq -n --arg org "$actual_org" --arg email "$auth_email" '
+      {loggedIn:true,authMethod:"claude.ai",email:$email} |
+      if $org == "missing" then . else .orgId = ($org | fromjson) end' > "$dir/sessions/4/auth.json" || fail 'identity fixture auth'
+    cp "$dir/expected-draft" "$dir/fake/composer"
+    out=$(run_control "$dir" "$id" account 4); rc=$?
+    expect_code "$expected_rc" "$rc" "account identity $identity_case: $out"
+    if [ "$expected_rc" = 0 ]; then
+      assert_contains "$out" account-moved "equivalent identity must complete ($identity_case)"
+      cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail "identity $identity_case lost draft"
+    else
+      assert_contains "$out" 'authenticated identity does not match' "strict identity refusal ($identity_case)"
+      assert_contains "$out" 'draft retained' "identity refusal retains draft ($identity_case)"
+      [ ! -s "$dir/fake/composer" ] || fail 'unverified identity must not receive the draft'
+    fi
+  done
+  rm "$dir/sessions/4/auth.json" || fail 'remove auth override'
+  cp "$dir/cswap-list-original.json" "$dir/cswap-list.json"
+  cp "$dir/expected-draft" "$dir/fake/composer"
   cp "$dir/home/state/$id.meta" "$dir/meta-with-bridge"
   awk -F= '$1 != "claude_draft_dir"' "$dir/meta-with-bridge" > "$dir/home/state/$id.meta"
   out=$(run_control "$dir" "$id" account 4); rc=$?

@@ -85,12 +85,13 @@ FM_HOME=/path/to/home bin/fm-control.sh <task-id> account <cswap-number>
 ```
 
 `account` moves a local Claude worker or secondmate to that subscription without starting a new conversation or submitting a prompt.
-It requires an idle native Claude session, a recorded session ID, a shared transcript, and a backend with verified clean-exit and editor-key delivery (tmux, Herdr, or Rex).
+It requires an idle native Claude session, a recorded session ID, a shared transcript, and a backend with verified clean-exit and editor-key delivery (tmux, Herdr, Rex, or Orca).
 The account number is a positive cswap slot number, not a login command.
 It preserves the recorded harness, model, and effort rather than re-resolving a secondmate's runtime pin.
 
 Before stopping anything, it validates the target account and rules, verifies the live session ID and process generation, and saves pending composer text byte-for-byte through Claude's external editor.
-It then performs the ordinary verified clean exit, resumes the identical ID through `cswap run <num> --share-history --`, and checks the native session ID plus the authenticated email and organization against cswap's account list.
+It then performs the ordinary verified clean exit, resumes the identical ID under the destination login through `cswap run <num> --share-history --`, and checks the native session ID plus the authenticated email and organization against cswap's account list.
+Missing, `null`, and empty organization fields all mean no organization; email and any populated organization must match exactly.
 The saved text is restored through the editor and read back exactly, without Enter or any automatically submitted startup prompt.
 An empty saved draft remains empty.
 Claude ignores Ctrl-G on an empty composer, so restoration briefly inserts an unsubmitted nonce; the editor replaces only that exact nonce and refuses if any other text appeared.

@@ -3927,9 +3927,11 @@ WORKER_ACCOUNT_DECLARED=${WORKER_ACCOUNT%%$'\t'*}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT#*$'\t'}
 WORKER_ACCOUNT_PROVIDER=${WORKER_ACCOUNT_ROOT#*$'\t'}
 WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT_ROOT%%$'\t'*}
-# Resume (fm-control.sh) already proved the unique transcript store. Launch
-# under that root even when the pin or lane still names another.
+# Ordinary resume proved the unique transcript store; retain that root even
+# when the lane pin changed. An explicit account move instead proved shared
+# history and must launch under its destination login, on every backend.
 if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] \
+   && [ -z "${FM_CONTROL_ACCOUNT:-}" ] \
    && [ -n "${FM_CONTROL_RESUME_CONFIG_DIR:-}" ]; then
   if [ "$FM_CONTROL_RESUME_CONFIG_DIR" = default ]; then
     WORKER_ACCOUNT_DECLARED=ordinary

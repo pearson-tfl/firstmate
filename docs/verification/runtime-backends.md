@@ -3048,6 +3048,33 @@ tailRows [{"wrapped":false},{"wrapped":true},{"wrapped":false}]
 
 The spawn fresh-shell check joins each wrapped row onto the row above before counting rows; `tests/fm-backend-orca-live-safety.test.sh` carries this screen and the same lines drawn wide.
 
+### Orca Claude account moves
+
+Verified on 2026-12-06 on Linux x86_64 with Orca 1.4.290, Claude Code 2.1.337, and cswap 0.27.0b1+estate.1.
+An idle disposable worker with a shared transcript and Firstmate's editor bridge moved between two permitted cswap profiles through `FM_HOME="$lab" bash bin/fm-control.sh proof account 4` (exit 0).
+The target's native session and authenticated identity matched the selected login; its conversation ID was unchanged, and the 55-byte UTF-8 draft, including trailing spaces, matched an independent external-editor read byte-for-byte.
+The transcript's user-prompt records were identical before and after the move (one record each); no target model turn was requested.
+The native draft was present even when absent from the drawn rows, so composer classification returned `pending` rather than `empty`.
+This proves the idle-worker route, not a secondmate-specific move or recovery while cswap defers a busy profile's history migration.
+
+Refresh the native draft and Ctrl-G check on a caller-owned disposable idle Claude worker holding a known nonempty draft and carrying Firstmate's editor bridge:
+
+```sh
+FM_ORCA_CLAUDE_DRAFT_LIVE_E2E=1 \
+FM_ORCA_CLAUDE_DRAFT_META="$lab/state/proof.meta" \
+FM_ORCA_CLAUDE_DRAFT_EXPECTED="$expected_draft" \
+  bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+ok - Orca 1.4.290 / 2.1.337 (Claude Code): native held draft is pending; raw Ctrl-G reads every byte unchanged, without Enter
+```
+
+The guard verifies the exact native terminal/session before reading; it submits no prompt and leaves the draft unchanged.
+Portable regressions in `tests/fm-backend-orca.test.sh` cover native draft presence, malformed metadata, unavailable screens, and raw Ctrl-G delivery; `tests/fm-control-relaunch.test.sh` covers account destination-root precedence, ordinary-resume root selection, byte-exact drafts, identity mismatches, and transaction refusals.
+
 ### Orca 1.4.271 readiness and CLI
 
 Re-read on 2026-11-23 against the running macOS desktop app, with read-only commands only.

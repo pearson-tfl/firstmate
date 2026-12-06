@@ -3,9 +3,52 @@
 # uses an Orca endpoint: each installed restore harness waits in its own
 # disposable onboarding TTY/profile. This checks kernel identity, not recovery
 # of a production conversation (the task owner proves that through resume).
+#
+# Optional Claude editor guard on a caller-owned disposable idle worker:
+# FM_ORCA_CLAUDE_DRAFT_LIVE_E2E=1 FM_ORCA_CLAUDE_DRAFT_META=<meta-file> \
+#   FM_ORCA_CLAUDE_DRAFT_EXPECTED=<exact-draft-file> bash <this-script>
+# The worker must already hold that draft and have Firstmate's editor bridge.
+# This branch verifies its exact native handle/session, reads the draft through
+# Ctrl-G without Enter, and leaves it unchanged. It starts/stops no agents and
+# never changes a login; other harnesses have no Claude editor bridge to check.
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if [ -n "${FM_ORCA_CLAUDE_DRAFT_LIVE_E2E:-}${FM_ORCA_CLAUDE_DRAFT_META:-}" ]; then
+  # shellcheck source=bin/fm-backend.sh
+  . "$ROOT/bin/fm-backend.sh"
+  fm_backend_source orca || fail 'cannot load Orca adapter'
+  orca_bin=$(fm_backend_orca_bin) || fail 'Orca CLI absent'
+  fm_live_gate opt-in FM_ORCA_CLAUDE_DRAFT_LIVE_E2E "$orca_bin" claude python3 node
+  version=$("$orca_bin" --version) || fail 'cannot read Orca version'
+  claude_version=$(claude --version) || fail 'cannot read Claude version'
+  meta=${FM_ORCA_CLAUDE_DRAFT_META:-}
+  expected=${FM_ORCA_CLAUDE_DRAFT_EXPECTED:-}
+  [ -f "$meta" ] && [ -s "$expected" ] || fail 'supply a disposable worker metadata file and nonempty exact draft file'
+  [ "$(fm_meta_get "$meta" backend)" = orca ] && [ "$(fm_meta_get "$meta" harness)" = claude ] \
+    || fail 'draft fixture must be a Claude worker on Orca'
+  terminal=$(fm_meta_get "$meta" terminal)
+  session=$(fm_meta_get "$meta" agent_session_id)
+  account_root=$(fm_meta_get "$meta" account_root)
+  worktree=$(fm_meta_get "$meta" worktree)
+  bridge=$(fm_meta_get "$meta" claude_draft_dir)
+  [ -n "$terminal" ] && [ -n "$session" ] && [ -n "$account_root" ] && [ -d "$bridge" ] \
+    || fail 'draft fixture lacks native identity or editor bridge'
+  identity=$(python3 "$ROOT/bin/fm-orca-agent-check.py" "$terminal" claude "$session") \
+    || fail "Orca $version / $claude_version: exact-handle identity failed"
+  [ "$identity" = alive ] || fail "Orca $version / $claude_version: exact-handle identity is $identity"
+  python3 "$ROOT/bin/fm-claude-session.py" "$account_root" "$session" "$worktree" idle >/dev/null \
+    || fail "Orca $version / $claude_version: native session not idle"
+  verdict=$(FM_COMPOSER_HARNESS=claude fm_backend_orca_composer_state "$terminal")
+  [ "$verdict" = pending ] || fail "Orca $version / $claude_version: held draft classified $verdict"
+  nonce=$(python3 "$ROOT/bin/fm-claude-draft.py" prepare "$bridge" read "$expected") \
+    || fail 'cannot prepare byte-exact editor read'
+  fm_backend_orca_send_key "$terminal" C-g || fail "Orca $version / $claude_version: Ctrl-G delivery failed"
+  python3 "$ROOT/bin/fm-claude-draft.py" wait "$bridge" "$nonce" \
+    || fail "Orca $version / $claude_version: byte-exact editor read failed"
+  pass "Orca $version / $claude_version: native held draft is pending; raw Ctrl-G reads every byte unchanged, without Enter"
+  exit 0
+fi
 # At least one restore harness is a prerequisite, not a successful empty run.
 # fm_live_gate capability-skips by default and fails when explicitly requested.
 restore_harness=claude

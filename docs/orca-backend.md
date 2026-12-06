@@ -49,8 +49,8 @@ Open the Orca app to watch a task's terminal.
 Routine supervision uses the recorded endpoint through `bin/fm-peek.sh <id>` and `FM_HOME=<home> bin/fm-send.sh <id> '<text>'`.
 The adapter sends text and Enter in one send and sends Ctrl-C (real Orca).
 Its separate Enter key, which the submit retries use, sends empty text with Enter (code).
-Orca itself writes raw control bytes such as Escape and Ctrl-U when text is sent without Enter (real Orca).
-The adapter sends Escape and Ctrl-U as keys through that path, as raw control bytes (code).
+Orca itself writes raw control bytes such as Escape, Ctrl-U, and Ctrl-G when text is sent without Enter (real Orca).
+The adapter sends those keys through that path; Ctrl-G reaches Claude's external editor without submitting the composer (real Orca for Ctrl-G; code for Escape and Ctrl-U).
 The adapter's typed steer writes its text without Enter, so control bytes inside a steer's text pass through (code).
 
 An Orca terminal opens your normal login shell in your real home folder with your personal shell startup files, and a variable set in the environment Orca starts from reaches every new terminal (real Orca).
@@ -116,6 +116,7 @@ Without a row limit that read is the viewport, so Orca serves the viewport-only 
 An ordinary metadata-routed `fm-send.sh` text steer becomes a durable steering-inbox record, and only its best-effort constant doorbell passes through Orca's submit machinery (fake Orca).
 On the typed plane, `fm-send.sh` verifies composer clearance through the fleet-wide classifier in `bin/fm-composer-lib.sh`, retrying Enter without retyping when a slash popup first fills an argument placeholder (fake Orca).
 The composer read is the bottom rows of the drawn screen, so a stale startup banner cannot compete with the bottom-anchored composer (fake Orca).
+Orca's native draft field can veto an empty drawn composer when held text is absent from those rows (real Orca); malformed draft metadata reads `unknown` and cannot permit an exit (fake Orca).
 The [whole-task proof](verification/runtime-backends.md#orca-whole-task-proof) records real steering-inbox delivery, without a separate composer-classification observation.
 A bare shell row is `unknown`, not an empty agent composer, and plain-text captures degrade a glyph row carrying trailing text to `unknown` rather than a false `pending` (fake Orca).
 Grok alone retains its isolated rendered-tail fallback (code).
@@ -202,6 +203,8 @@ The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose ar
 When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
 `exit` still refuses a stale handle unless absence is proven (code).
 A refused relaunch closes the fresh terminal it opened and never the worktree (code).
+
+Claude [subscription account moves](agent-control.md#claude-subscription-account-moves) preserve the exact session and draft on Orca without submitting a prompt; the [live account-move evidence](verification/runtime-backends.md#orca-claude-account-moves) covers an idle worker, not a secondmate-specific run (real Orca).
 
 ## Active limits
 

@@ -466,22 +466,42 @@ test_send_key_refuses_unknown_key() {
   pass "fm_backend_orca_send_key: refuses unsupported keys loudly"
 }
 
+# Real Orca 1.4.290 keeps Claude's held draft outside the drawn-screen rows.
+# The editor bridge, not this field, remains the byte-preserving transfer path.
+test_composer_honors_native_draft_without_trusting_unrendered_reads() {
+  local source draft expected out
+  for source in screen stream; do
+    for draft in '"held draft"' '"  "' 'null' '42'; do
+      orca_case "native-draft-$source-$draft"
+      printf '{"ok":true,"result":{"terminal":{"source":"%s","tail":["────","❯","────"],"draft":%s}}}\n' "$source" "$draft" > "$RESP/1.out"
+      out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+        bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_composer_state term-123' "$ROOT")
+      expected=unknown
+      if [ "$source" = screen ]; then
+        case "$draft" in '"held draft"'|'"  "') expected=pending ;; null) expected=empty ;; esac
+      fi
+      assert_equals "$expected" "$out" "native draft $draft on $source must not be a false empty composer"
+    done
+  done
+  pass "Orca native held drafts count as pending; malformed drafts and unrendered reads fail closed"
+}
+
 test_send_key_escape_and_composer_keys_are_raw_bytes() {
   local out status
   orca_case send-key-raw
   mv "$FB/orca" "$FB/orca-ide"
   out=$( PATH="$FB:$(fm_test_base_path_sans "$PATH" orca orca-ide)" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Escape && fm_backend_orca_send_key term-123 C-u && ! fm_backend_orca_send_key term-123 C-g' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Escape && fm_backend_orca_send_key term-123 C-u && fm_backend_orca_send_key term-123 C-g' "$ROOT" 2>&1 )
   status=$?
-  expect_code 0 "$status" "send_key Escape and C-u should succeed and C-g should be refused"
-  assert_contains "$out" "unsupported Orca key 'C-g'" "send_key did not refuse C-g"
+  expect_code 0 "$status" "send_key Escape, C-u and C-g should succeed: $out"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x1b\x1f''--json' \
     "send_key Escape did not send the raw Escape byte without --enter"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x15\x1f''--json' \
     "send_key C-u did not send the raw Ctrl+U byte without --enter"
-  case "$(cat "$LOG")" in *$'\x07'*) fail "a refused C-g must not reach orca" ;; esac
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x07\x1f''--json' \
+    "send_key C-g did not send the raw Ctrl+G byte without --enter"
   case "$(cat "$LOG")" in *--enter*|*--interrupt*) fail "a raw key must not carry --enter or --interrupt" ;; esac
-  pass "fm_backend_orca_send_key: Escape and C-u go as raw control bytes through orca-ide alone; C-g is refused"
+  pass "fm_backend_orca_send_key: Escape, C-u and C-g go as raw control bytes through orca-ide alone"
 }
 
 # A re-close of an already-closed terminal is what a cleanup re-run sends, so
@@ -2610,6 +2630,7 @@ test_send_text_submit_reports_send_failed
 test_send_helpers_reject_orca_error_json
 test_send_key_enter_and_interrupt
 test_send_key_refuses_unknown_key
+test_composer_honors_native_draft_without_trusting_unrendered_reads
 test_send_key_escape_and_composer_keys_are_raw_bytes
 test_kill_succeeds_when_the_reread_reports_exited
 test_kill_refuses_when_the_close_did_not_take
