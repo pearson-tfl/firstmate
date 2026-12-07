@@ -463,6 +463,7 @@ fm_afk_launch_record_validate_if_present() {
 # Scope the CLI override to a subshell so adapter helpers keep their checked
 # read/close behaviour but every nested call carries the explicit local route.
 fm_afk_launch_orca_local() (
+  # shellcheck disable=SC2329 # Invoked indirectly by the adapter helpers "$@" runs.
   fm_backend_orca_cli() {
     local bin
     bin=$(fm_backend_orca_bin) || return 127
