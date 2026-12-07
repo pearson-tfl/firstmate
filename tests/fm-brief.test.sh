@@ -222,7 +222,7 @@ test_ship_modes_generate_clean_briefs() {
 }
 
 # direct-main lands the worker's own push straight on origin's default branch
-# after local tests and gitleaks: no PR, no pipeline, and no review round, and
+# after its review, local tests and gitleaks: no PR and no pipeline, and
 # no PR-based instruction may leak in from the other modes.
 test_direct_main_dod_lands_straight_on_default() {
   local home id brief out rc
@@ -246,6 +246,10 @@ test_direct_main_dod_lands_straight_on_default() {
   assert_grep 'done [at=<epoch>]: landed on <default> {full commit hash}' "$brief" \
     "direct-main brief does not report the landed commit"
   assert_grep "1. Never open a PR and never force-push." "$brief" "direct-main rule 1 is missing"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  assert_grep '2. Run the review your brief or its workflow skill names (`/implement` names `/code-review`) on the rebased branch' "$brief" \
+    "direct-main brief drops the review the workflow skill names"
+  assert_no_grep "add no review round" "$brief" "direct-main brief waives the review"
   assert_no_grep "Never push to the default branch" "$brief" "direct-main brief forbids its own landing push"
   assert_no_grep "pr create" "$brief" "direct-main brief opens a PR"
   assert_no_grep "explicitly invoke the pr skill" "$brief" "direct-main brief asks for PR text it never writes"
@@ -263,7 +267,7 @@ test_direct_main_dod_lands_straight_on_default() {
   for id in brief-direct-main-c2 brief-direct-main-c3; do
     [ ! -e "$home/data/$id/brief.md" ] || fail "a refused direct-main scaffold wrote $id"
   done
-  pass "fm-brief.sh: direct-main lands by its own push after tests and gitleaks, with no PR, pipeline, forge, or base"
+  pass "fm-brief.sh: direct-main lands by its own push after its review, tests and gitleaks, with no PR, pipeline, forge, or base"
 }
 
 # --forge forgejo is the Forgejo value of the project's registered forge binding

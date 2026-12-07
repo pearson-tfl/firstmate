@@ -2393,8 +2393,8 @@ A project whose reviews are created by a review tool that uploads its own snapsh
 
 ## Direct-main delivery (data/projects.md direct-main mode)
 
-A project whose captain ruling is that changes land straight on its default branch, with no PR and no review round, is registered `[direct-main +yolo]`.
-Its ship worker rebases onto origin's default branch, runs the local tests covering its change and gitleaks, then pushes onto that branch; `bin/fm-dod-lib.sh` owns that Definition of done.
+A project whose captain ruling is that changes land straight on its default branch, with no PR and no pipeline, is registered `[direct-main +yolo]`.
+Its ship worker rebases onto origin's default branch, runs the review its brief or workflow skill names, then the local tests covering its change and gitleaks, then pushes onto that branch; `bin/fm-dod-lib.sh` owns that Definition of done.
 The push is the landing, so a direct-main task needs `--yolo on`, and `bin/fm-spawn.sh` and `bin/fm-promote.sh` refuse it with yolo off.
 It takes no `forge=`, `pr=`, or base branch, and the registry refuses a forge beside it.
 It still publishes, so a task on firstmate's own repository needs this home's [publication authority](#firstmate-role-configfirstmate-role), and teardown treats a commit reachable from origin's default branch as landed.

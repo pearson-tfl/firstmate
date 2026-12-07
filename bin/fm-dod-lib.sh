@@ -712,16 +712,17 @@ EOF
 # Definition of done
 Delivery contract: mode=direct-main$contract_consent
 Ship branch: $branch
-This task ships **direct-main**: you land the change yourself straight on origin's default branch, with no PR, no pipeline, and no review or test round beyond step 2 below.
+This task ships **direct-main**: you land the change yourself straight on origin's default branch, with no PR and no pipeline.
 Call origin's default branch \`<default>\` below: it is the branch \`git ls-remote --symref origin HEAD\` names.
 The task is complete only when committed on your branch \`$branch\` and landed:
 1. \`git fetch origin\` and rebase onto \`origin/<default>\`, resolving ordinary conflicts by keeping both sides' changes.
-2. Run the project's local tests that cover the files you changed, plus any lint or doc check the project runs on them, then \`gitleaks git --log-opts=origin/<default>..HEAD .\` (on an older gitleaks, \`gitleaks detect --source . --log-opts=origin/<default>..HEAD\`). Both must pass; fix what fails and rerun them. If gitleaks is missing or a failure is not yours to fix, append \`blocked\` and stop without pushing.
-3. \`git push origin HEAD:<default>\`. Never force-push. If the push is rejected because \`<default>\` moved, fetch, rebase, rerun step 2 for anything the rebase touched, and push again.
-4. Fast-forward \`$branch\` to the landed commit so it names it, and leave the worktree clean.
+2. Run the review your brief or its workflow skill names (\`/implement\` names \`/code-review\`) on the rebased branch, and fix what it finds.
+3. Run the project's local tests that cover the files you changed, plus any lint or doc check the project runs on them, then \`gitleaks git --log-opts=origin/<default>..HEAD .\` (on an older gitleaks, \`gitleaks detect --source . --log-opts=origin/<default>..HEAD\`). Both must pass; fix what fails and rerun them. If gitleaks is missing or a failure is not yours to fix, append \`blocked\` and stop without pushing.
+4. \`git push origin HEAD:<default>\`. Never force-push. If the push is rejected because \`<default>\` moved, fetch, rebase, rerun step 3 for anything the rebase touched, rerun step 2 as well when resolving a conflict changed your diff, and push again.
+5. Fast-forward \`$branch\` to the landed commit so it names it, and leave the worktree clean.
 Then append \`done [at=<epoch>]: landed on <default> {full commit hash}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is on origin, so commit nothing after the push; the check tests that commit, not merely that a branch moved.
-Do NOT run /no-mistakes, do NOT open a PR, and add no review round: the captain registered this project to land without one.
+Do NOT run /no-mistakes and do NOT open a PR: the captain registered this project to land without them.
 EOF
       ;;
     no-mistakes:*)
