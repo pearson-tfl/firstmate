@@ -1837,30 +1837,36 @@ test_ship_and_scout_share_self_set_rules_checkpoint
 # Exercise the scaffold and public launch renderer, including the provenance
 # parser, rather than inspecting implementation bytes.
 test_workflow_skill_openers() {
-  local home="$TMP_ROOT/workflow-skills" brief rendered first harness expected rc
+  local home="$TMP_ROOT/workflow-skills" brief rendered first body expected_body harness expected rc
   mkdir -p "$home/data"
   FM_HOME="$home" bash "$ROOT/bin/fm-brief.sh" workflow repo --mode direct-PR >/dev/null || fail "workflow scaffold failed"
   brief="$home/data/workflow/brief.md"
   IFS= read -r first < "$brief"
   [ "$first" = /implement ] || fail "ship scaffold must open with /implement"
   assert_contains "$(cat "$brief")" 'explicitly invoke the pr skill' "PR delivery must require pr"
-  for harness in claude codex pi pi-signed polytoken; do
+  for harness in claude codex pi pi-signed omp polytoken; do
     case "$harness" in
       claude) expected=/implement ;;
       codex) expected="\$implement" ;;
-      pi|pi-signed) expected=/skill:implement ;;
+      pi|pi-signed|omp) expected=/skill:implement ;;
       polytoken) expected=@skill:implement ;;
     esac
     rendered=$(FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-skill-opener.sh" "$harness" encode "$brief") || fail "$harness opener failed"
     first=${rendered%%$'\n'*}
     [ "$first" = "$expected" ] || fail "$harness opener starts with $first"
     [ "$(printf '%s' "$rendered" | bash "$ROOT/bin/fm-operational-input.sh" kind)" = launch-brief ] || fail "$harness opener lost operational provenance"
-    [ "$(printf '%s' "$rendered" | bash "$ROOT/bin/fm-operational-input.sh" body)" = "$(cat "$brief")" ] || fail "$harness opener changed brief body"
+    body=$(printf '%s' "$rendered" | bash "$ROOT/bin/fm-operational-input.sh" body)
+    expected_body=$(cat "$brief")
+    # omp never expands a launch-line skill command, so its brief body carries
+    # the load instruction straight after the invocation it repeats.
+    [ "$harness" != omp ] || expected_body=$(sed '1a\
+Load the implement skill through the harness skill tool or read its complete SKILL.md before doing this step. If unavailable, report blocked and stop.' "$brief")
+    [ "$body" = "$expected_body" ] || fail "$harness opener body is not the brief (plus omp's load line)"
   done
   rendered=$(FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-skill-opener.sh" claude record "$brief") || fail "record opener failed"
   [ "${rendered%%$'\n'*}" = /implement ] || fail "Claude doorbell shadowed the skill"
   [ "$(printf '%s' "$rendered" | bash "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] || fail "prefixed record lost provenance"
-  for harness in unknown rovo opencode omp agy kiro; do
+  for harness in unknown rovo opencode agy kiro; do
     rendered=$(bash "$ROOT/bin/fm-skill-opener.sh" "$harness" encode "$brief" 2>&1); rc=$?
     [ "$rc" -ne 0 ] || fail "unverified $harness skill form passed"
     assert_contains "$rendered" 'no verified skill invocation' "refusal must explain the missing form"

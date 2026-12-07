@@ -6,6 +6,8 @@
 # map owns conversion to the selected harness. Unknown forms fail closed.
 # The remaining launch envelope/record is owned by fm-operational-input.sh.
 # A brief without an opener keeps its old carrier.
+# An omp brief also carries the load instruction after its first line, because
+# omp never expands a launch-line skill command.
 # Source-safe helpers also let spawn validate ships before allocating work.
 
 _FM_SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,12 +56,16 @@ fm_skill_invocation() { # <harness> <name>
   printf '%s%s' "$prefix" "$2"
 }
 
+fm_skill_load_line() { # <name>
+  printf 'Load the %s skill through the harness skill tool or read its complete SKILL.md before doing this step. If unavailable, report blocked and stop.\n' "$1"
+}
+
 # A stored invocation is data, not input to the harness parser. This load
 # instruction travels in the record itself, including remote handoffs.
 fm_skill_steer() { # <harness> <name> <body>
   local invocation
   invocation=$(fm_skill_invocation "$1" "$2") || return 1
-  printf '%s\nLoad the %s skill through the harness skill tool or read its complete SKILL.md before doing this step. If unavailable, report blocked and stop.\n%s' "$invocation" "$2" "$3"
+  printf '%s\n%s\n%s' "$invocation" "$(fm_skill_load_line "$2")" "$3"
 }
 
 fm_skill_opener_main() {
@@ -79,7 +85,11 @@ fm_skill_opener_main() {
   fi
   case "$carrier" in
     encode|record)
-      body=$("$_FM_SKILL_DIR/fm-operational-input.sh" "$carrier" launch-brief < "$brief") || return 1
+      # omp never expands a launch-line skill command (references/harness/omp.md),
+      # so its brief carries the load instruction right after its invocation.
+      body=$(if [ -n "$invocation" ] && [ "$harness" = omp ]; then
+        sed -n 1p "$brief"; fm_skill_load_line "$name"; sed 1d "$brief"
+      else cat "$brief"; fi | "$_FM_SKILL_DIR/fm-operational-input.sh" "$carrier" launch-brief) || return 1
       ;;
     *) return 2 ;;
   esac

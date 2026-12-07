@@ -116,6 +116,6 @@ For a stored steer, the harness parser never sees its body: load the named skill
   "grok": "/", "kimi": null, "cursor": "/", "gemini": "/",
   "muse": "/", "devin": "/", "commandcode": "/", "cortex": "/",
   "polytoken": "@skill:", "rovo": null, "opencode": null,
-  "omp": null, "agy": null, "kiro": null
+  "omp": "/skill:", "agy": null, "kiro": null
 }
 ```

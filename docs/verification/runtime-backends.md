@@ -152,6 +152,11 @@ ok - codex codex-cli 0.164.0: opener and stored steer loaded skill-only sentinel
 workflow skills: 3 real harnesses verified
 ```
 
+Verified on 2026-12-07 on Linux with omp 19.2.1 and `anthropic/claude-haiku-5-5`, through a normal `fm-spawn --harness omp` ship launch in a scratch home on a private tmux socket.
+omp passes launch-line messages to the session without skill expansion, so the launch-line `/skill:implement` alone reached the model as plain text and loaded nothing; the same text typed into the composer recorded a `skill-prompt` entry.
+With the load instruction as the brief's next line, the worker's first turn read `skill://implement`, which resolved to the implement `SKILL.md`, before it created its branch or edited a file.
+The steering-inbox live guard above does not cover omp; repeat that scratch launch after an omp upgrade and check the session transcript under `~/.omp/agent/sessions/` for the read.
+
 The harness-adapters invocation map refuses scout and secondmate workflow dispatches for adapters whose skill form remains unverified or whose loader is known incompatible; a ship on such an adapter launches with its plain brief, and a relaunch never adds an opener its brief lacks.
 Raw launch commands have no harness-owned parser and remain the caller's integration responsibility.
 Other installed Firstmate homes receive shared contracts only when updated; this repository cannot rewrite external harness configuration, estate-global rules, or independently installed skills.
