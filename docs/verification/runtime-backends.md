@@ -2813,6 +2813,21 @@ Successful launch passed the mandatory create-result `surface=background` check;
 The daemon's process and startup log independently confirmed it was running with `backend=orca` and the scratch captain as target.
 Refresh kept the exact recorded terminal; stop removed `.afk`, `.afk-daemon-terminal`, and the live `.afk-contract`, archiving the contract.
 Only the created captain and daemon terminals were closed.
+
+Rechecked on 2026-12-07 on hetzner-ax102 with Orca 1.4.290 (headless-serve; the Dell's Orca 1.4.287 reports the same `unsupported-headless-serve` install mode), adding a wake in away mode.
+With the same scratch-home setup, a scratch task status line `needs-decision [at=<epoch>]: throwaway proof wake` was appended after `start`, then `stop` was run:
+
+```text
+fm-afk-launch: daemon launched in hidden Orca terminal <daemon>, supervising <captain>
+daemon_terminal_status=running
+wake: signal: <scratch-home>/state/proofwake.status
+escalate: needs-decision: <scratch-home>/state/proofwake.status -> proofwake.status: needs-decision [at=<epoch>]: throwaway proof wake
+fm-afk-launch: away mode stopped; daemon terminal torn down, .afk cleared, and the posture record archived
+daemon_terminal_after_stop=exited
+daemon_pid_alive_after_stop=no
+```
+
+This proves the hidden daemon receives and classifies a wake; delivery of the batched escalation into a real primary's composer is not covered here, because the scratch captain was a plain shell.
 Desktop Orca was not exercised; its pre-create refusal remains in place.
 The portable launcher regression covers desktop refusal, visible/foreign-shell rejection before daemon input, failed send rollback, and exact-id retention after unconfirmed closure:
 
