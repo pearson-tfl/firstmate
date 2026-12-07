@@ -239,6 +239,25 @@ test_wrapper_single_home() {
   pass "fm-tasks-axi.sh keeps the single-home layout addressing its own code-root backlog"
 }
 
+# fm-undispatched.sh captures `list` with 2>&1. tasks-axi (node) marks its
+# stderr non-blocking; when that is the same pipe as the decode filter's
+# stdout, a lagging reader made the filter drop output and mangle rows.
+test_wrapper_list_survives_merged_slow_reader() {
+  local dir i out n=600
+  dir=$(make_split wrapper-slow-reader)
+  { printf '## In flight\n\n## Queued\n'
+    for i in $(seq 1 "$n"); do
+      printf -- '- [ ] row-%03d - queued title for row %03d padded with enough words that tasks-axi truncates and quotes it in every listed row (priority: 2)\n' "$i" "$i"
+    done
+    printf '\n## Done\n'; } > "$dir/home/data/backlog.md"
+  [ "$(wc -c < "$dir/home/data/backlog.md")" -gt 65536 ] || fail "the fixture is too small to overrun a pipe buffer"
+  out=$(wrapper_from_code "$dir" list --state queued --fields priority 2>&1 | { sleep 2; cat; })
+  assert_contains "$out" "tasks[$n]{id,state,kind,repo,title,priority}:" "the listing header is missing"
+  assert_equals "$n" "$(printf '%s\n' "$out" | grep -cE '^  row-[0-9]{3},queued,task,"-","[^"]*",2$')" \
+    "a slow reader of the merged stdout and stderr lost or mangled listing rows"
+  pass "fm-tasks-axi.sh list delivers every row whole to a slow reader of merged stdout and stderr"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -249,6 +268,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_refusals
   test_wrapper_refuses_add_start
   test_wrapper_single_home
+  test_wrapper_list_survives_merged_slow_reader
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

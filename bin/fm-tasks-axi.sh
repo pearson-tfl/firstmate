@@ -147,7 +147,10 @@ cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI
 case "${1:-}" in
   show|view|list)
     set -o pipefail
-    tasks-axi ${ARGS[@]+"${ARGS[@]}"} | fm_hold_reason_decode_stream
+    # Node marks its stderr non-blocking. Relay it through a private pipe so
+    # that flag never reaches a caller's 2>&1 shared with the filter's stdout,
+    # where a lagging reader turned the filter's writes into EAGAIN drops.
+    { tasks-axi ${ARGS[@]+"${ARGS[@]}"} 2>&1 >&3 3>&- | cat >&2 3>&-; } 3>&1 | fm_hold_reason_decode_stream
     exit $?
     ;;
 esac
