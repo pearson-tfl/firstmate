@@ -22,8 +22,9 @@ Firstmate does not support placing an individual worker remotely or failing a re
 ## Where the remote agent runs
 
 The remote second-mate agent defaults to the [Herdr backend](herdr-backend.md) in the shared `fm-remote` session.
-`--backend orca` is the paired-Orca exception: the parent starts the seat with `orca agent launch --environment` against the remote home, and `bind-orca` records that chat on the host.
-Steers still land in the remote home's durable inbox over SSH; the parent then rings the paired Orca doorbell with `orca agent send --environment` (chats) or `orca orchestration send --on` (terminals).
+`--backend orca` is the paired-Orca exception: the host's own Orca runs the seat as a terminal, launched by the ordinary host-local Orca secondmate spawn, so the remote home's [worker account pin](configuration.md#worker-account-pin-configclaude-account-configpi-account) and the Firstmate environment (including the session-lock holder) apply.
+An Orca chat cannot carry either, because `orca agent launch` sets no environment and `orca account select` changes the whole host's login.
+Steers still land in the remote home's durable inbox over SSH, and the host rings that terminal with the ordinary doorbell, as it rings a Herdr pane.
 Marked replies and status still return through the existing parent-replies listener.
 Liveness never replaces an Orca-recorded remote seat with a Herdr pane.
 [`orca-backend.md`](orca-backend.md#active-limits) still refuses pointing this home's own Orca adapter at another machine.
@@ -436,7 +437,7 @@ The primary then takes these steps:
 2. It runs the same readiness gate the seed runs.
 3. It transfers the inherited-material allowlist.
 4. For Herdr, it asks the remote host to launch in `fm-remote`.
-   For `--backend orca`, it starts the seat from this parent with `orca agent launch --environment` and records it with `bind-orca`.
+   For `--backend orca`, it asks the remote host to launch the seat as a terminal in that host's own Orca.
 
 All Herdr remote secondmates on one host share `fm-remote` and retain separate `2ndmate-<id>` workspaces inside it.
 

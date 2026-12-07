@@ -143,11 +143,6 @@
 # seconds (default 30, and any override must be a positive integer): a bound
 # hit is completion-unknown and exits through this same unconfirmed contract
 # instead of waiting out a busy remote queue.
-# When the parent records remote_backend=orca, the host-local leg still writes
-# the inbox and skips its pane ring; fm-send then rings the paired Orca host
-# from this machine with `orca agent send --environment` or
-# `orca orchestration send --on` (bin/backends/orca.sh
-# fm_backend_orca_paired_send). That ring is best-effort, like any doorbell.
 # The remote host runs no re-ring ladder of its own: a swallowed ordinary
 # doorbell surfaces through the parent's pending-reply recovery and escalation,
 # whose recovery request re-rings the remote doorbell when it is enqueued;
@@ -354,25 +349,6 @@ fm_send_meta_for_key_value() { # <state-dir> <key> <value>
     return 0
   done
   return 1
-}
-
-# After a remote Orca inbox write, ring the paired host from this parent with
-# `orca agent send --environment` (chats) or `orca orchestration send --on`
-# (terminals). The durable record is already delivery; a failed ring never
-# fails the send. Returns 0 when this route is not Orca or the ring landed.
-fm_send_ring_remote_orca_doorbell() {
-  local backend env agent rec_path line
-  backend=$(fm_meta_get "$TARGET_META" remote_backend)
-  [ "$backend" = orca ] || return 0
-  env=$(fm_meta_get "$TARGET_META" remote_orca_environment)
-  agent=$(fm_meta_get "$TARGET_META" remote_orca_agent)
-  [ -n "$env" ] || env=$TARGET_REMOTE_HOST
-  [ -n "$agent" ] || agent=$(fm_meta_get "$TARGET_META" remote_target)
-  [ -n "$env" ] && [ -n "$agent" ] || return 2
-  rec_path="/fm-orca-paired/${TARGET_REMOTE_ID}.inbox/0.msg"
-  line=$(fm_task_inbox_doorbell_line "$rec_path") || return 2
-  fm_backend_source orca || return 2
-  fm_backend_orca_paired_send "$env" "$agent" "$line"
 }
 
 fm_send_count_colons() { # <string>
@@ -1108,11 +1084,6 @@ else
     if [ -n "$RESOLVE_KEYS" ]; then
       fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
-    fi
-    ring_rc=0
-    fm_send_ring_remote_orca_doorbell || ring_rc=$?
-    if [ "$ring_rc" -ne 0 ]; then
-      echo "fm-send: paired Orca doorbell did not reach ${TARGET_REMOTE_HOST:-the remote host}; the steer is durably recorded in the remote inbox and recovery will re-ring" >&2
     fi
     exit 0
   fi

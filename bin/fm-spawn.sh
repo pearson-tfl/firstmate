@@ -1555,7 +1555,7 @@ fi
 spawn_remote_secondmate() {
   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
   local remote_backend remote_target remote_harness remote_herdr_session registry_lock remote_lock remote_generation
-  local existing_remote_backend remote_orca_agent
+  local existing_remote_backend
   local remote_traceparent remote_recorded_traceparent sm_primary_head sync_out sync_rc account_config
   local -a launch_args
   id=${POS[0]:-}
@@ -1635,8 +1635,8 @@ spawn_remote_secondmate() {
   fi
   # A remote second mate defaults to Herdr in fm-remote, whose server belongs
   # to the host's GUI login session. --backend orca is the paired-Orca
-  # exception: the parent starts the seat with `orca agent launch --environment`
-  # and records it with bind-orca; liveness never replaces that seat with Herdr.
+  # exception: the host's own Orca runs the seat as a terminal; liveness never
+  # replaces that seat with Herdr.
   # docs/remote-secondmates.md owns why. The remote home's config/backend never
   # overrides the explicit or recorded choice.
   meta="$STATE/$id.meta"
@@ -1779,39 +1779,13 @@ spawn_remote_secondmate() {
   if [ "$(fm_trace_context_session_effective "$STATE/.trace-context-effective")" = on ]; then
     remote_traceparent=$(FM_TRACE_CONTEXT=on fm_trace_context_resolve "$CONFIG" "$meta" || true)
   fi
-  if [ "$backend" = orca ]; then
-    remote_orca_agent=$(fm_meta_get "$meta" remote_orca_agent)
-    if [ -z "$remote_orca_agent" ]; then
-      if ! fm_backend_source orca; then
-        fm_lock_release "$remote_lock" || true
-        fm_lock_release "$registry_lock" || true
-        fm_lock_release "$SPAWN_TASK_LOCK" || true
-        echo "error: remote secondmate $id Orca adapter could not be loaded; preserving the remote route for reconciliation" >&2
-        return 1
-      fi
-      if ! remote_orca_agent=$(fm_backend_orca_paired_launch "$host" "$harness" "$home" "$model" "$effort"); then
-        fm_lock_release "$remote_lock" || true
-        fm_lock_release "$registry_lock" || true
-        fm_lock_release "$SPAWN_TASK_LOCK" || true
-        echo "error: remote secondmate $id paired Orca launch on $host failed; preserving the remote route for reconciliation" >&2
-        return 1
-      fi
-    fi
-    if out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh bind-orca \
-      "$id" "$remote_orca_agent" "$harness" </dev/null 2>&1); then
-      rc=0
-    else
-      rc=$?
-    fi
+  launch_args=("$id" "$harness" "$model" "$effort" "$backend")
+  [ -z "$remote_traceparent" ] || launch_args+=("$remote_traceparent")
+  if out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh launch \
+    "${launch_args[@]}" </dev/null 2>&1); then
+    rc=0
   else
-    launch_args=("$id" "$harness" "$model" "$effort" "$backend")
-    [ -z "$remote_traceparent" ] || launch_args+=("$remote_traceparent")
-    if out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh launch \
-      "${launch_args[@]}" </dev/null 2>&1); then
-      rc=0
-    else
-      rc=$?
-    fi
+    rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     fm_lock_release "$remote_lock" || true
@@ -1884,12 +1858,7 @@ spawn_remote_secondmate() {
     echo "remote_host=$host"
     echo "remote_root=$root"
     echo "remote_backend=$remote_backend"
-    if [ "$remote_backend" = orca ]; then
-      echo "remote_orca_environment=$host"
-      echo "remote_orca_agent=$remote_target"
-    else
-      echo "remote_herdr_session=$remote_herdr_session"
-    fi
+    [ "$remote_backend" = orca ] || echo "remote_herdr_session=$remote_herdr_session"
     echo "remote_target=$remote_target"
     [ -z "$remote_recorded_traceparent" ] || echo "traceparent=$remote_recorded_traceparent"
   } >"$tmp"
