@@ -279,6 +279,50 @@ test_over_95_percent_is_skipped_even_when_it_is_the_least_used() {
   pass "a login over 95% is skipped even when it is the least used"
 }
 
+test_a_pool_prefers_login_8_even_when_login_2_is_less_used() {
+  local out rc id=rules-pool
+  new_case pool
+  fm_test_cswap_accounts "$CASE" 1 2:1:5 8:40:40
+  write_rules 'forbid 3' 'pool 8 2'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a pool-ordered spawn should succeed: $out"
+  assert_contains "$out" 'account=cswap:8' 'pool order must beat lowest usage'
+  pass "a pool prefers login 8 even when login 2 is less used"
+}
+
+test_login_2_below_its_20_percent_cap_is_eligible_in_pool_order() {
+  local out rc id=rules-cap-under
+  new_case cap-under
+  fm_test_cswap_accounts "$CASE" 1 2:4:10 8:50:50
+  write_rules 'limit 2 20' 'pool 2 8' 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "login 2 under its cap should launch: $out"
+  assert_contains "$out" 'account=cswap:2' 'login 2 below 20% is first in this pool'
+  pass "login 2 below its 20% cap is eligible in pool order"
+}
+
+test_login_2_at_its_20_percent_cap_is_skipped() {
+  local out rc id=rules-cap-over
+  new_case cap-over
+  fm_test_cswap_accounts "$CASE" 1 2:10:25 8:40:40
+  write_rules 'limit 2 20' 'pool 2 8' 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "login 2 at the cap should fall through: $out"
+  assert_contains "$out" 'account=cswap:8' 'login 2 at or over 20% must not win even first in pool'
+  pass "login 2 at its 20% cap is skipped"
+}
+
+test_comment_limit_and_pool_directives_steer_the_pick() {
+  local out rc id=rules-comment
+  new_case comment-dir
+  fm_test_cswap_accounts "$CASE" 1 2:1:5 8:40:40
+  write_rules '# limit 2 20' '# pool 8 2' 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "comment directives should spawn: $out"
+  assert_contains "$out" 'account=cswap:8' 'comment pool and limit must steer launch-time pick'
+  pass "comment limit and pool directives steer the pick"
+}
+
 test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower() {
   local out rc id=rules-spend
   new_case spend
@@ -520,6 +564,10 @@ test_malformed_rules_refuse
 test_no_headroom_refuses_and_unmeasured_ranks_last
 test_a_429_usage_read_does_not_pick_a_last_good_full_login
 test_over_95_percent_is_skipped_even_when_it_is_the_least_used
+test_a_pool_prefers_login_8_even_when_login_2_is_less_used
+test_login_2_below_its_20_percent_cap_is_eligible_in_pool_order
+test_login_2_at_its_20_percent_cap_is_skipped
+test_comment_limit_and_pool_directives_steer_the_pick
 test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower
 test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn

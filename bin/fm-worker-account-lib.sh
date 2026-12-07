@@ -445,7 +445,8 @@ FM_ACCOUNT_RULES_CSWAP_SECONDS=${FM_ACCOUNT_RULES_CSWAP_SECONDS:-60}
 
 # fm_account_rules_parse <file>
 # Validates the rules file and prints its directives, one per line, with
-# comments and blank lines dropped. On a malformed line prints one error
+# comments and blank lines dropped. A `# limit` or `# pool` comment is still
+# a directive (same as best-login.py). On a malformed line prints one error
 # naming the line and returns 1.
 fm_account_rules_parse() {
   perl -e '
@@ -455,8 +456,16 @@ fm_account_rules_parse() {
     while (my $line = <$fh>) {
       $n++;
       chomp $line;
-      next if $line =~ /\A\s*(#.*)?\z/;
-      if ($line =~ /\A\s*forbid((?:\s+[1-9][0-9]*)+)\s*\z/) {
+      next if $line =~ /\A\s*\z/;
+      my $body = $line;
+      $body =~ s/\A\s*#\s*//;
+      if ($body =~ /\Alimit\s+([1-9][0-9]*)\s+(\d+(?:\.\d+)?)\s*\z/) {
+        print "limit $1 $2\n";
+      } elsif ($body =~ /\Apool((?:\s+[1-9][0-9]*)+)\s*\z/) {
+        print "pool", join(" ", "", split(" ", $1)), "\n";
+      } elsif ($line =~ /\A\s*#/) {
+        next;
+      } elsif ($line =~ /\A\s*forbid((?:\s+[1-9][0-9]*)+)\s*\z/) {
         print "forbid", join(" ", "", split(" ", $1)), "\n";
       } elsif ($line =~ /\A\s*project\s+([A-Za-z0-9][A-Za-z0-9._-]*)((?:\s+[1-9][0-9]*)+)\s*\z/) {
         if ($project{lc $1}++) {
@@ -465,7 +474,7 @@ fm_account_rules_parse() {
         }
         print "project $1", join(" ", "", split(" ", $2)), "\n";
       } else {
-        print STDERR "error: config/account-rules line $n is not \"forbid <num>...\" or \"project <name> <num>...\": $line\n";
+        print STDERR "error: config/account-rules line $n is not \"forbid <num>...\", \"project <name> <num>...\", \"limit <num> <pct>\" or \"pool <num>...\": $line\n";
         exit 1;
       }
     }
@@ -476,12 +485,21 @@ fm_account_rules_parse() {
 # Prints the cswap account number the valid rules choose for the project.
 # On refusal prints one error and returns 1.
 fm_account_rules_pick() {
-  local config=$1 project=$2 rules forbidden=${3:-} allowed='' list picked line name want
+  local config=$1 project=$2 rules forbidden=${3:-} allowed='' pool='' list picked line name want pct
+  local limits='{}'
   rules=$(fm_account_rules_parse "$config/account-rules") || return 1
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
     case "$line" in
     "forbid "*) forbidden="$forbidden ${line#forbid }" ;;
+    "pool "*) pool=${line#pool } ;;
+    "limit "*)
+      name=${line#limit }
+      pct=${name#* }
+      name=${name%% *}
+      limits=$(jq -cn --argjson cur "$limits" --arg n "$name" --argjson p "$pct" \
+        '$cur + {($n): $p}') || return 1
+      ;;
     "project "*)
       name=${line#project }
       name=${name%% *}
@@ -490,12 +508,13 @@ fm_account_rules_pick() {
       ;;
     esac
   done <<<"$rules"
+  [ -n "$allowed" ] || allowed=$pool
   list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
   picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" '
+    --arg forbidden "$forbidden" --arg allowed "$allowed" --argjson limits "$limits" '
     if .schemaVersion != 1 then error("schema") else . end
     | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
     | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
@@ -507,18 +526,21 @@ fm_account_rules_pick() {
         | ([ $src.fiveHour.pct?, $src.sevenDay.pct? ] | map(select(type == "number"))) as $windows
         | ($windows | max) as $wmax
         | (if ($src.spend.pct? | type) == "number" then $src.spend.pct else null end) as $spend
+        | ($limits[($a.number|tostring)] // 95) as $mark
         | {
             n: $a.number,
             live: ($a.usageStatus == "ok"),
             u: $wmax,
             skip: (
-              ($wmax != null and $wmax > 95)
+              ($wmax != null and $wmax >= $mark)
               or ($spend != null and $spend >= 100)
             )
           }
         | select(.skip | not)
-        | .tier = (if .live then 0 elif .u != null then 1 else 2 end) ]
-    | sort_by([.tier, (.u // 1000), .n]) | .[0].n // empty' 2>/dev/null) || {
+        | .tier = (if .live then 0 elif .u != null then 1 else 2 end)
+        | .ord = (if ($only | length) == 0 then 1000
+                  else (($only | index($a.number)) // 2000) end) ]
+    | sort_by([.ord, .tier, (.u // 1000), .n]) | .[0].n // empty' 2>/dev/null) || {
     echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
     return 1
   }

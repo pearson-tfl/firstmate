@@ -1634,13 +1634,17 @@ The global login is never switched, so other sessions and background jobs that u
 `config/claude-account`, or a per-secondmate Claude pin, beside the rules file refuses the launch rather than being used.
 Other runners keep their own pins.
 
-Each line is blank, a `#` comment, `forbid <num>...`, or `project <name> <num>...`, where the numbers are cswap account numbers and `<name>` is the project directory's own name (for a secondmate, its home directory's name), compared without regard to case.
+Each line is blank, a `#` comment, `forbid <num>...`, `project <name> <num>...`, `limit <num> <pct>`, or `pool <num>...`, where the numbers are cswap account numbers and `<name>` is the project directory's own name (for a secondmate, its home directory's name), compared without regard to case.
+A `# limit` or `# pool` comment is still that directive, so an older file that only commented them still steers launches.
 For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and keep that project's workers on accounts 5 and 4.
-A project with no line chooses from every account, and a forbid always wins.
-Among the allowed accounts the one with the lowest current usage wins.
-A login over 95% on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
-When live usage is unreadable, last-good usage from that same list skips those excluded logins and ranks the rest after any live reading.
-An account with neither live nor last-good usage still ranks last.
+`limit 2 20` moves Andrew's login off at 20% instead of 95%.
+`pool 8 9 10 5 6 7 4 1 2` is the default order when a project has no line; a project line is that project's order.
+A forbid always wins.
+Among the allowed accounts the first in that order that still has room wins.
+With neither a pool nor a matching project line, the lowest current usage wins, as before.
+A login at or over its mark (95%, or its `limit`) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
+When live usage is unreadable, last-good usage from that same list skips those excluded logins; a listed login with no reading still counts, after any live reading of the same rank.
+An account with neither live nor last-good usage still ranks last among equals.
 
 Valid rules edits apply at the next launch without terminal approval.
 Malformed or unreadable rules still refuse the launch, even when the lane has an account-move override.
