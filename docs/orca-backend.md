@@ -212,7 +212,7 @@ Claude [subscription account moves](agent-control.md#claude-subscription-account
 - The Orca runtime must share the Firstmate home's filesystem, because spawn and cleanup check the worktree on local disk (code).
   To run lanes on a paired Orca server, run the Firstmate home on that server's machine; it drives that runtime through its local CLI, which is the same runtime the paired client reaches (real Orca).
   Pointing this home's own Orca adapter at another machine with `--environment` or `ORCA_ENVIRONMENT` is unsupported.
-  A remote secondmate recorded with `remote_backend=orca` is a different path: the remote home still lives on that host, and the parent rings its paired doorbell with `--environment` / `--on` ([remote second mates](remote-secondmates.md#where-the-remote-agent-runs)).
+  A remote secondmate recorded with `remote_backend=orca` is a different path: the remote home and its Orca terminal live on that host, whose own Firstmate launches and rings it ([remote second mates](remote-secondmates.md#where-the-remote-agent-runs)).
 - The Orca runtime must be running and report ready.
 - A real agent has run as a second mate on Orca only after a [backend move](verification/runtime-backends.md#orca-second-mate-backend-move).
   The [away/quiet launch proof](verification/runtime-backends.md#orca-hidden-awayquiet-terminal) covers local headless Orca only; desktop Orca retains its launch refusal.

@@ -1907,6 +1907,22 @@ The CLI matrix was checked directly:
 All destructive verification used `bin/fm-herdr-lab.sh` with a non-default `fm-lab-` name and a byte-identical default-session tripwire.
 No ambient `herdr server stop` command is a supported test operation.
 
+### Paired-Orca remote secondmate on a Linux host
+
+Measured 2026-12-07 from a macOS parent (Orca 1.4.290) against hetzner-ax102 (Linux, Orca 1.4.290, Claude Code 2.1.337), the guarantee behind `fm-spawn.sh <id> --backend orca --secondmate` on a remote route: the host's own Orca secondmate spawn runs the seat as a terminal carrying the remote home's account pin and Firstmate environment, which an `orca agent launch` chat cannot (it takes no environment, and `orca account select` is host-wide).
+Read from `/proc/<pid>/environ` of the launched `claude` on the host:
+
+```text
+CLAUDE_CONFIG_DIR=<config/claude-account root>
+FM_HOME=<remote home>
+FM_TASK_INBOX=<remote home>/state/parent-route/<id>.inbox
+FM_LOCK_HOLDER=<id>
+```
+
+An `fm-send.sh <id>` steer was recorded in that inbox, the host typed the ordinary doorbell into the terminal, the seat ran `bin/fm-secondmate-report.sh` in its own turn, and the parent's remote-reply listener appended the matching `done [corr=<id>]` line within about 15 seconds.
+A parent-side `orca orchestration send --on` doorbell instead arrives as an Orca mail notice telling the seat to run `orca orchestration check`, and that host exposes only `orca-ide`.
+`tests/fm-send-remote-delivery.test.sh` pins the host-local ring and inbox record; refresh this entry with a live round trip after an Orca or harness upgrade.
+
 ### fm-remote server birth and login-keychain access
 
 Measured 2026-09-09 on macOS 26 (Darwin 25.6.0) aarch64 with Claude Code 2.1.266 and Herdr 0.9.0, the guarantee behind `bin/fm-remote-herdr-guard.sh` and the doctor's `herdr-server` check: login-keychain access follows the audit session a process was born into, never the launch shape or the shell.

@@ -946,10 +946,9 @@ test_remote_orca_host_launch_accepts_backend() {
   rm -f "$rhome/state/parent-route/rsm.meta"
   out=$(FM_HOME="$rhome" FM_ROOT_OVERRIDE="$ROOT" FM_SPAWN_NO_GUARD=1 \
     "$ROOT/bin/fm-remote-secondmate-control.sh" launch rsm claude - - orca 2>&1) || rc=$?
-  printf '%s\n' "$out" | grep -F "runs only on the herdr backend" >/dev/null \
-    && fail "a host-local launch on orca must not be refused as Herdr-only: $out"
-  printf '%s\n' "$out" | grep -F "runs only on the herdr or orca backend" >/dev/null \
-    && fail "a host-local launch on orca must pass the backend gate: $out"
+  printf '%s\n' "$out" > "$rhome/launch.out"
+  assert_no_grep "runs only on the herdr" "$rhome/launch.out" \
+    "a host-local launch on orca must pass the backend gate: $out"
   pass "fm-remote-secondmate-control launch accepts the orca backend"
 }
 

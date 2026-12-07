@@ -142,12 +142,6 @@ state_value() { # <id>; prints recovery-grade state
     printf 'unverified\n'
     return 0
   fi
-  if [ "$REMOTE_ENDPOINT_BACKEND" = orca ]; then
-    # Paired chats have no host-local pane classifier. Leave the endpoint
-    # untouched rather than authorizing a Herdr replacement.
-    printf 'ambiguous\n'
-    return 0
-  fi
   fm_backend_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" 2>/dev/null || printf 'unreadable\n'
 }
 
