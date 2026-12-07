@@ -1041,6 +1041,45 @@ test_cursor_threads_model_workspace_and_omits_effort_axis() {
   pass "cursor receives its model-qualified reasoning class and exact task workspace"
 }
 
+test_cursor_launch_prefixes_ahr_pool_apply() {
+  local rec id out status launch apply
+  id=profile-cursor-pool-z6c2
+  rec=$(make_spawn_case profile-cursor-pool cursor "$id")
+  read_case_record "$rec"
+  apply="$CASE_DIR/apply.sh"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$apply"
+  chmod +x "$apply"
+
+  out=$(AHR_CURSOR_POOL_APPLY="$apply" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --model cursor-grok-4.5-high)
+  status=$?
+  expect_code 0 "$status" "cursor spawn with the AHR pool apply prefix should succeed: $out"
+  launch=$(cat "$LAUNCH_LOG")
+  assert_contains "$launch" "'$apply' --lane '$id' --ticket standing -- env " \
+    "cursor launch must run through AHR ops/cursor-pool/apply.sh when that script exists"
+  assert_contains "$launch" "cursor-agent" "cursor launch did not keep the resolved executable after the pool wrap"
+  pass "cursor launch prefixes the AHR login-pool apply script"
+}
+
+test_cursor_refuses_when_pool_has_no_key() {
+  local rec id out status apply
+  id=profile-cursor-pool-nokey-z6c4
+  rec=$(make_spawn_case profile-cursor-pool-nokey cursor "$id")
+  read_case_record "$rec"
+  apply="$CASE_DIR/apply.sh"
+  printf '%s\n' '#!/bin/sh' "echo 'cursor-pool: no Cursor API key is available for any pooled login' >&2" 'exit 2' > "$apply"
+  chmod +x "$apply"
+
+  out=$(AHR_CURSOR_POOL_APPLY="$apply" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --model cursor-grok-4.5-high 2>&1)
+  status=$?
+  expect_code 1 "$status" "cursor spawn must refuse when the pool finds no key"
+  assert_contains "$out" "no Cursor API key" "cursor refusal did not carry the pool's reason"
+  assert_contains "$out" "would stop at a browser sign-in" "cursor refusal did not say why it refuses"
+  [ ! -s "$LAUNCH_LOG" ] || fail "cursor pool refusal must happen before launch"
+  pass "cursor spawn refuses when the AHR pool finds no key, instead of a bare sign-in launch"
+}
+
 test_cursor_refuses_model_absent_from_live_catalog() {
   local rec id out status
   id=profile-cursor-unsupported-z6d
@@ -3008,6 +3047,8 @@ test_grok_omits_invalid_max_reasoning_effort
 test_grok_omits_invalid_xhigh_reasoning_effort
 test_grok_launch_prefixes_ahr_pool_apply
 test_cursor_threads_model_workspace_and_omits_effort_axis
+test_cursor_launch_prefixes_ahr_pool_apply
+test_cursor_refuses_when_pool_has_no_key
 test_cursor_refuses_model_absent_from_live_catalog
 test_cursor_failed_catalog_probe_does_not_block_spawn
 test_opencode_threads_model_and_effort_variant

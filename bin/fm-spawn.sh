@@ -3727,6 +3727,16 @@ cursor)
   # missing install a loud spawn refusal instead of a pane that dies with a
   # command-not-found the supervisor would read as a wedged worker.
   CURSOR_BIN=$(fm_cursor_resolve_binary) || exit 1
+  # AHR's cursor login pool exports CURSOR_API_KEY for a login with room, the
+  # same role claude-account / pi-account play for those runners; its README
+  # owns the key lookup. A pool that finds no key refuses the spawn here: the
+  # bare CLI on a host with no login stops at a browser sign-in nobody answers.
+  # Absent apply.sh keeps the ambient Cursor CLI login.
+  CURSOR_POOL_APPLY="${AHR_CURSOR_POOL_APPLY:-${HOME:-}/Code/Agent-Harness-Reconfig/ops/cursor-pool/apply.sh}"
+  if [ -x "$CURSOR_POOL_APPLY" ] && ! "$CURSOR_POOL_APPLY" --lane "$ID" --ticket standing -- true >&2; then
+    echo "error: $CURSOR_POOL_APPLY found no Cursor API key for $ID; a Cursor launch without one would stop at a browser sign-in, so the worker was not launched" >&2
+    exit 1
+  fi
   if [ -n "$MODEL" ] && [ "$MODEL" != default ]; then
     if CURSOR_MODELS=$(fm_cursor_list_models "$CURSOR_BIN"); then
       if ! printf '%s\n' "$CURSOR_MODELS" | fm_cursor_catalog_has_model "$MODEL"; then
@@ -8179,7 +8189,14 @@ LAUNCH=${LAUNCH//__OMPWORKERCFG__/$sq_ompcfg}
 LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 case "$HARNESS" in
 pi | pi-signed) LAUNCH=${LAUNCH//__PIBIN__/"$(shell_quote "$PI_BIN")"} ;;
-cursor) LAUNCH=${LAUNCH//__CURSORBIN__/"$(shell_quote "$CURSOR_BIN")"} ;;
+cursor)
+  LAUNCH=${LAUNCH//__CURSORBIN__/"$(shell_quote "$CURSOR_BIN")"}
+  # The op-vault read behind the pool takes a ticket number or 'standing';
+  # the task id travels as the lane.
+  if [ -x "$CURSOR_POOL_APPLY" ]; then
+    LAUNCH="$(shell_quote "$CURSOR_POOL_APPLY") --lane $(shell_quote "$ID") --ticket standing -- $LAUNCH"
+  fi
+  ;;
 grok)
   # AHR's grok login pool exports GROK_HOME for the chosen slot, the
   # same role claude-account / omp-profile play for those runners. Absent

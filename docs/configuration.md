@@ -1556,10 +1556,16 @@ Both files are local and gitignored.
 | `claude` | `config/claude-account` | `CLAUDE_CONFIG_DIR` | the variable unset, so Claude uses its default login |
 | `pi`, `pi-signed` | `config/pi-account` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` |
 | `grok` | AHR `ops/grok-pool` (not a home pin file) | `GROK_HOME` | no wrap when that apply script is absent |
+| `cursor` | AHR `ops/cursor-pool` (not a home pin file) | `CURSOR_API_KEY` | no wrap when that apply script is absent |
 
 Grok launches optionally prefix Agent-Harness-Reconfig `ops/grok-pool/apply.sh`, which exports `GROK_HOME` for a signed-in slot under 95 percent.
 That README owns the slot list and usage probe.
 Without the script, the launch keeps the ambient `GROK_HOME`, or `~/.grok`.
+
+Cursor launches prefix Agent-Harness-Reconfig `ops/cursor-pool/apply.sh` whenever it exists, which exports `CURSOR_API_KEY` for a pooled login with room; `AHR_CURSOR_POOL_APPLY` names another path.
+That README owns the key lookup.
+When the script exists but finds no key, the spawn refuses before launch rather than start a Cursor CLI that would stop at a browser sign-in.
+Without the script, the launch keeps the ambient Cursor CLI login.
 
 ### File format and provider selection
 
