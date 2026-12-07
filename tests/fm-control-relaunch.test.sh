@@ -3801,6 +3801,51 @@ JS
   pass "secondmate seat plugins survive relaunch and exact-session resume; unmapped seats stay unchanged"
 }
 
+# A stale relaunch journal from an earlier Fable launch (state/<id>.control-relaunch
+# and its .meta-prior, still named by control_relaunch_tx) must never choose the
+# model: every relaunch and resume path launches the configured pin.
+test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model() {
+  local dir sm out rc verb lit id=sm-stalepin sid=0f9e8d7c-1111-4222-8333-444455559999
+  for verb in relaunch resume watch-respawn spawn-relaunch; do
+    dir=$(new_case "stalepin-$verb" "$id")
+    sm="$dir/smhome"
+    mkdir -p "$sm/bin" "$sm/data" "$sm/state" "$dir/home/config" "$dir/home/data/$id"
+    git -C "$sm" init -q -b main || fail "could not initialize scratch secondmate"
+    printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+    printf '# Firstmate\n' > "$sm/AGENTS.md"
+    printf '# charter\n' > "$sm/data/charter.md"
+    printf '# charter\n' > "$dir/home/data/$id/brief.md"
+    printf 'claude claude-opus-5-5\nmate %s: claude claude-opus-5-5\n' "$id" > "$dir/home/config/secondmate-harness"
+    printf '%s' "$sm" > "$dir/fake/cwd"
+    {
+      printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+      printf 'home=%s\nworktree=%s\nproject=%s\n' "$sm" "$sm" "$sm"
+      printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=claude-opus-5-5\neffort=default\nagent_session_id=%s\n' "$sid"
+      printf 'control_relaunch_tx=15770.20261205T232653Z.7447\n'
+    } > "$dir/home/state/$id.meta"
+    sed 's/^model=.*/model=claude-fable-5-2/' "$dir/home/state/$id.meta" > "$dir/home/state/$id.control-relaunch.meta-prior"
+    printf 'v1\ntask=%s\nphase=complete\nts=2026-12-05T23:28:04Z\nbackend=tmux\nendpoint=fmses:fm-%s\nworktree=%s\nkind=secondmate\nfrom_harness=claude\nfrom_model=claude-fable-5-2\nfrom_effort=default\nto_harness=claude\nto_model=claude-fable-5-2\nto_effort=default\nexit_result=stopped\n' \
+      "$id" "$id" "$sm" > "$dir/home/state/$id.control-relaunch"
+    if [ "$verb" = spawn-relaunch ]; then
+      printf zsh > "$dir/fake/command"
+      out=$(run_spawn "$dir" "$id" --relaunch); rc=$?
+    elif [ "$verb" = watch-respawn ]; then
+      # fm_secondmate_liveness_relaunch's own launch after the endpoint is gone.
+      : > "$dir/fake/windows"
+      out=$(run_spawn "$dir" "$id" --secondmate); rc=$?
+    else
+      out=$(run_control "$dir" "$id" "$verb"); rc=$?
+    fi
+    expect_code 0 "$rc" "secondmate $verb over a stale Fable journal should succeed: $out"
+    lit=$(cat "$dir/fake/literal")
+    assert_contains "$lit" "--model 'claude-opus-5-5'" "$verb must launch the configured pin"
+    assert_not_contains "$lit" "claude-fable" "$verb must not take the stale journal's model"
+    [ "$(meta_field "$dir" "$id" model)" = claude-opus-5-5 ] \
+      || fail "$verb must record the configured pin, got '$(meta_field "$dir" "$id" model)'"
+  done
+  pass "secondmate relaunch, resume, and fm-spawn --relaunch launch the configured pin over a stale Fable journal"
+}
+
 test_resume_of_a_stopped_agent_relaunches_its_session() {
   local dir out rc id=rs-stopped sid=0f9e8d7c-1111-4222-8333-444455557777
   dir=$(new_case resume-stopped "$id")
@@ -4604,6 +4649,7 @@ test_relaunch_fixes_a_fresh_session_id_in_launch_and_record
 test_pi_relaunch_fixes_a_fresh_session_id
 test_resume_returns_the_recorded_session
 test_secondmate_plugins_survive_relaunch_and_resume
+test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model
 test_resume_of_a_stopped_agent_relaunches_its_session
 test_resume_refuses_before_stop_without_a_session_or_resume_form
 test_resume_uses_the_config_dir_that_holds_the_session

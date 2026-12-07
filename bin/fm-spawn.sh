@@ -96,7 +96,8 @@
 #   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
 #   positional, and batch pairs are all refused alongside it; only harness,
 #   model, and effort may change, which is what makes a harness switch one
-#   ordinary relaunch. It refuses unless the recorded endpoint is positively
+#   ordinary relaunch. Without --harness it also keeps the recorded model and
+#   effort unless --model/--effort name new ones. It refuses unless the recorded endpoint is positively
 #   agent-free on a backend with both a recovery-grade agent-state classifier
 #   and replacement-agent support (tmux or herdr), and clears the previous
 #   harness's per-task wiring before arming the new incarnation. T3 Code has
@@ -2905,6 +2906,17 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: task $ID has no recorded harness; pass --harness to relaunch it" >&2
     exit 1
   }
+  # Dropping the recorded model let the agent start on its own default model.
+  if [ -z "$HARNESS_ARG" ]; then
+    if [ "$MODEL_SET" -eq 0 ]; then
+      MODEL=$(fm_meta_get "$RELAUNCH_META" model)
+      [ "$MODEL" != default ] || MODEL=
+    fi
+    if [ "$EFFORT_SET" -eq 0 ]; then
+      EFFORT=$(fm_meta_get "$RELAUNCH_META" effort)
+      [ "$EFFORT" != default ] || EFFORT=
+    fi
+  fi
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
   '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro)
