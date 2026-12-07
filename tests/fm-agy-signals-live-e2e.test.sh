@@ -178,7 +178,7 @@ done
 pass "a single Escape cancels the real agy turn"
 
 # fm-control's stop step reads agy's composer by structure
-# (fm_composer_agy_stop_scope): the settled idle box must read empty, a typed
+# (fm_composer_stop_scope): the settled idle box must read empty, a typed
 # doorbell pending with its text intact, and one Ctrl+U must clear it, under
 # the cursorless Orca capabilities the Mac seat uses.
 stop_read() {

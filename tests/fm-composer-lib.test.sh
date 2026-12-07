@@ -1545,6 +1545,52 @@ test_agy_box_reads_by_structure_only_in_the_stop_step() {
   pass "fm-composer: an agy box reads by structure only in fm-control's stop step"
 }
 
+# Pi on Orca as captured on ahrdell (2026-12-06): Orca's read carries no Pi
+# identity and elides the blank composer row, so the idle pair is two adjacent
+# rules over either footer shape. Only fm-control's stop step on a recorded pi
+# or pi-signed task reads it by structure; steering keeps `unknown`.
+test_pi_pair_reads_by_structure_only_in_the_stop_step() {
+  local caps rule footer harness out
+  caps=$'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20'
+  rule=──────────────────────────────────────────────────
+  _pi_screen() {  # <footer> [composer rows...]
+    local f=$1; shift
+    printf ' Observational memory: reflector running (~40,518 tokens)\n%s\n' "$rule"
+    [ "$#" = 0 ] || printf '%s\n' "$@"
+    printf '%s\n%s\n' "$rule" "$f"
+  }
+  for footer in \
+    $'GPT-6.1 Sol · thinking: high · context: 79.1k/500k · ~/orca/workspaces/fm-ahragydell\nweb ✓  memory ✓  hypa ✓  browser —  fork —  goals —' \
+    $'$0.000 (sub) 5.4%/272k (auto)'; do
+    for harness in pi pi-signed; do
+      out=$(FM_COMPOSER_HARNESS=$harness FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_pi_screen "$footer")")
+      [ "$out" = empty ] || fail "an empty $harness pair in the stop step should read empty over '${footer%%$'\n'*}', got '$out'"
+      out=$(FM_COMPOSER_HARNESS=$harness FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_pi_screen "$footer" 'fix the docs')")
+      [ "$out" = pending ] || fail "$harness pair text in the stop step should read pending, got '$out'"
+      out=$(FM_COMPOSER_HARNESS=$harness FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_pi_screen "$footer" '||')")
+      [ "$out" = pending ] || fail "a typed '||' row in the borderless $harness pair is text, not a border, got '$out'"
+      out=$(FM_COMPOSER_HARNESS=$harness FM_COMPOSER_STOP_STEP=1 fm_composer_extract_selected_content "$caps" "$(_pi_screen "$footer" 'fix the' 'docs')")
+      [ "$out" = 'fix the docs' ] || fail "the stop step should read $harness's pair text, got '$out'"
+      out=$(FM_COMPOSER_HARNESS=$harness fm_composer_classify_screen "$caps" "$(_pi_screen "$footer")")
+      [ "$out" = unknown ] || fail "a steering read of a $harness pair must stay unknown, got '$out'"
+    done
+    out=$(FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_pi_screen "$footer")")
+    [ "$out" = unknown ] || fail "the stop step on an unrecorded harness must not borrow pi's reading, got '$out'"
+    out=$(FM_COMPOSER_HARNESS=claude FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen "$caps" "$(_pi_screen "$footer")")
+    [ "$out" = unknown ] || fail "the stop step on claude must not borrow pi's reading, got '$out'"
+    # Where the backend does supply Pi's identity (Herdr, tmux), it still
+    # rules: a blocked Pi's blank region is a menu's (issue #2797).
+    out=$(FM_COMPOSER_HARNESS=pi FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen \
+      "$CAPS_STYLED" "$(_pi_screen "$footer")" '' "$(printf 'pi\tblocked')")
+    [ "$out" = unknown ] || fail "a blocked pi identity must keep the stop step's read unknown, got '$out'"
+    out=$(FM_COMPOSER_HARNESS=pi FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen \
+      "$CAPS_STYLED" "$(_pi_screen "$footer")" '' "$(printf 'pi\tidle')")
+    [ "$out" = empty ] || fail "an idle pi identity in the stop step should read empty, got '$out'"
+  done
+  unset -f _pi_screen
+  pass "fm-composer: a pi or pi-signed pair reads by structure only in fm-control's stop step"
+}
+
 # KIRO-ONLY near-gray ghost text: kiro draws its idle placeholder in a
 # NEAR-ACHROMATIC truecolor above the 128 ghost ceiling, so it survived the strip
 # and read as real typed content - a composer that never reports empty, which
@@ -1965,3 +2011,4 @@ test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
 test_agy_box_reads_by_structure_only_in_the_stop_step
+test_pi_pair_reads_by_structure_only_in_the_stop_step

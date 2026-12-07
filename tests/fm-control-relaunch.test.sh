@@ -4088,6 +4088,12 @@ case "$1 $2" in
       # Antigravity on Orca as captured on the Mac: a rule, the bare `>` row
       # holding the composer text, a rule, `? for shortcuts`, the status row.
       ok "{\"terminal\":{\"status\":\"running\",\"source\":\"screen\",\"tail\":[\"  ⎿  Interrupted · What should Antigravity CLI do instead?\",\"──────────────────────────────────────────────────\",$(jq -Rn --rawfile c "$D/composer" '"> " + $c'),\"──────────────────────────────────────────────────\",\"? for shortcuts\",\"~/vcse                          Gemini 3.8 Flash · high\"]}}"
+    elif [ -f "$D/orca-agent.pid" ] && kill -0 "$(cat "$D/orca-agent.pid")" 2>/dev/null \
+      && [ "${FM_FAKE_ORCA_SCREEN:-}" = pi ]; then
+      # Pi on Orca as captured on ahrdell: a rule, the composer text with no
+      # glyph (Orca elides the row while it is blank), a rule, the model row,
+      # the extension row.
+      ok "{\"terminal\":{\"status\":\"running\",\"source\":\"screen\",\"tail\":[\" Observational memory: reflector running (~40,518 tokens)\",\"──────────────────────────────────────────────────\",$(jq -Rrn --rawfile c "$D/composer" 'if $c == "" then empty else ($c | @json) + "," end')\"──────────────────────────────────────────────────\",\"GPT-6.1 Sol · thinking: high · context: 79.1k/500k · ~/orca/workspaces/fm-seat\",\"web ✓  memory ✓  hypa ✓  browser —  fork —  goals —\"]}}"
     elif [ -f "$D/orca-agent.pid" ] && kill -0 "$(cat "$D/orca-agent.pid")" 2>/dev/null; then
       ok '{"terminal":{"status":"running","source":"screen","tail":["────────────────","❯ ","────────────────","  ? for shortcuts"]}}'
     else ok '{"terminal":{"status":"running","source":"screen","tail":["seat$"]}}'; fi ;;
@@ -4245,18 +4251,19 @@ test_resume_moves_an_orca_seat_back_to_tmux() {
   pass "fm-control resume --backend tmux: the same path moves an Orca seat back to tmux on its session"
 }
 
-# new_orca_agy_seat <case-name> <id> -> a live agy secondmate on Orca, the
-# shape whose stop refused on the Mac on 2026-12-05.
+# new_orca_pair_seat <case-name> <id> [harness] -> a live agy (or the named
+# separator-pair harness) secondmate on Orca, the shape whose stop refused on
+# the Mac on 2026-12-05 (agy) and on ahrdell on 2026-12-06 (pi).
 # shellcheck disable=SC2031
-new_orca_agy_seat() {
-  local dir sm id=$2
+new_orca_pair_seat() {
+  local dir sm id=$2 harness=${3:-agy}
   dir=$(new_move_seat "$1" "$id" 0f9e8d7c-1111-4222-8333-4444555566ee)
   sm=$(meta_field "$dir" "$id" home)
-  sed -i.bak -e "s|^window=.*|window=fm-$id|" -e 's|^harness=.*|harness=agy|' -e '/^agent_session_id=/d' \
+  sed -i.bak -e "s|^window=.*|window=fm-$id|" -e "s|^harness=.*|harness=$harness|" -e '/^agent_session_id=/d' \
     "$dir/home/state/$id.meta"
   printf 'backend=orca\nterminal=term-seat\norca_worktree_id=repo-home::%s\n' "$sm" >> "$dir/home/state/$id.meta"
-  cp "$dir/fake/claude" "$dir/fake/agy"
-  ORCA_TERMINAL_HANDLE=term-seat "$dir/fake/agy" >/dev/null 2>&1 &
+  cp "$dir/fake/claude" "$dir/fake/$harness"
+  ORCA_TERMINAL_HANDLE=term-seat "$dir/fake/$harness" >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$dir/fake/orca-agent.pid"
   : > "$dir/fake/windows"
   : > "$dir/fake/composer"
@@ -4267,7 +4274,7 @@ new_orca_agy_seat() {
 # must stop, not refuse as an unproven composer.
 test_orca_agy_exit_stops_an_empty_composer() {
   local dir out rc
-  dir=$(new_orca_agy_seat orca-agy-empty ag1)
+  dir=$(new_orca_pair_seat orca-agy-empty ag1)
   out=$(FM_FAKE_ORCA_SCREEN=agy run_control "$dir" ag1 exit); rc=$?
   stop_move_fixture_agents "$dir"
   expect_code 0 "$rc" "an empty agy composer on Orca must not block the stop"$'\n'"$out"
@@ -4279,7 +4286,7 @@ test_orca_agy_exit_stops_an_empty_composer() {
 # An agy box holding only firstmate's own doorbell is cleared, then stopped.
 test_orca_agy_exit_clears_an_unsent_doorbell() {
   local dir out rc
-  dir=$(new_orca_agy_seat orca-agy-doorbell ag2)
+  dir=$(new_orca_pair_seat orca-agy-doorbell ag2)
   doorbell_line "$dir/home/state/ag2.inbox/001.msg" | tr -d '\n' > "$dir/fake/composer" \
     || fail "the doorbell line could not be rendered"
   out=$(FM_FAKE_ORCA_SCREEN=agy run_control "$dir" ag2 exit); rc=$?
@@ -4293,7 +4300,7 @@ test_orca_agy_exit_clears_an_unsent_doorbell() {
 # Anything else in an agy box may be someone's draft: refuse and touch nothing.
 test_orca_agy_exit_keeps_a_draft() {
   local dir out rc
-  dir=$(new_orca_agy_seat orca-agy-draft ag3)
+  dir=$(new_orca_pair_seat orca-agy-draft ag3)
   printf 'fix the docs' > "$dir/fake/composer"
   out=$(FM_FAKE_ORCA_SCREEN=agy run_control "$dir" ag3 exit); rc=$?
   stop_move_fixture_agents "$dir"
@@ -4303,6 +4310,36 @@ test_orca_agy_exit_keeps_a_draft() {
   [ "$(cat "$dir/fake/composer")" = 'fix the docs' ] || fail "the draft must be left exactly as it was"
   assert_no_grep '/quit' "$dir/fake/literal" "the exit command must not be typed onto a draft"
   pass "fm-control exit: a draft in an agy box on Orca is left alone and refuses"
+}
+
+# ahrdell's reproduction: an idle Pi on Orca, whose read carries no Pi
+# identity, with a blank composer between the rules must stop, not refuse.
+test_orca_pi_exit_stops_an_empty_composer() {
+  local dir out rc harness
+  for harness in pi pi-signed; do
+    dir=$(new_orca_pair_seat "orca-$harness-empty" pe1 "$harness")
+    out=$(FM_FAKE_ORCA_SCREEN=pi run_control "$dir" pe1 exit); rc=$?
+    stop_move_fixture_agents "$dir"
+    expect_code 0 "$rc" "an empty $harness composer on Orca must not block the stop"$'\n'"$out"
+    assert_grep '/quit' "$dir/fake/literal" "$harness's exit command must be typed into its empty composer"
+    assert_no_grep 'C-u' "$dir/fake/keys" "an empty $harness composer needs no clear"
+  done
+  pass "fm-control exit: an idle pi or pi-signed seat on Orca with an empty composer stops"
+}
+
+# Text between a Pi seat's rules may be someone's draft: refuse and touch nothing.
+test_orca_pi_exit_keeps_a_draft() {
+  local dir out rc
+  dir=$(new_orca_pair_seat orca-pi-draft pd1 pi)
+  printf 'fix the docs' > "$dir/fake/composer"
+  out=$(FM_FAKE_ORCA_SCREEN=pi run_control "$dir" pd1 exit); rc=$?
+  stop_move_fixture_agents "$dir"
+  expect_code 1 "$rc" "a Pi composer holding a draft must still refuse"$'\n'"$out"
+  assert_contains "$out" "composer visibly holds pending text" "the refusal must name the pending text"
+  assert_no_grep 'C-u' "$dir/fake/keys" "a draft must never be cleared"
+  [ "$(cat "$dir/fake/composer")" = 'fix the docs' ] || fail "the draft must be left exactly as it was"
+  assert_no_grep '/quit' "$dir/fake/literal" "the exit command must not be typed onto a draft"
+  pass "fm-control exit: a draft in a Pi composer on Orca is left alone and refuses"
 }
 
 # A move whose replacement fails launch readback must stop that replacement on
@@ -4541,6 +4578,8 @@ test_resume_move_refuses_while_the_session_runs_elsewhere
 test_orca_agy_exit_stops_an_empty_composer
 test_orca_agy_exit_clears_an_unsent_doorbell
 test_orca_agy_exit_keeps_a_draft
+test_orca_pi_exit_stops_an_empty_composer
+test_orca_pi_exit_keeps_a_draft
 test_resume_move_refuses_a_copy_left_live_after_the_stop
 test_resume_moves_an_orca_seat_back_to_tmux
 test_resume_move_refuses_what_it_cannot_carry

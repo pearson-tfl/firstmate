@@ -4652,6 +4652,29 @@ ok - Pi 1.4.0 installed RPC read guard: veto, abort, durable latch, operational 
 No macOS or Windows ancestry, native-adapter interception, separate native-tool execution, terminal screenshot/display, worker or fleet-wide protection is claimed.
 The runtime fixture does not reproduce spontaneous model-loop onset or establish a model/serving root cause.
 
+## Pi stop-step composer read on Orca
+
+Verified on 2026-12-07 UTC on Linux x86_64 with Pi 1.6.1 and Orca 1.4.290.
+Orca's terminal read supplies no Pi identity and elides the blank composer row, so an idle Pi composer arrives as two adjacent full-width `─` rules over Pi's model row (`<model> · thinking: <level> · context: <n>/<max> · <path>`) and extension row.
+Steering keeps reading that pair `unknown`; `bin/fm-control.sh`'s stop step reads it by structure (`fm_composer_stop_scope` in `bin/fm-composer-lib.sh`) wherever the backend supplies no Pi identity.
+A scratch idle Pi seat in an Orca terminal (`pi --no-session --offline`, no prompt), recorded as `harness=pi backend=orca`, refused `fm-control exit` while its composer held typed text and stopped once it was cleared:
+
+```sh
+FM_HOME=<scratch> bin/fm-control.sh pilive exit   # composer holding typed `fix the docs`
+error: task pilive's composer visibly holds pending text; refusing to type the /quit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'exit'
+FM_HOME=<scratch> bin/fm-control.sh pilive exit   # after Ctrl+U
+stopped pilive harness=pi backend=orca endpoint=<terminal> worktree=<scratch>
+```
+
+The token-free live guard refreshes the read against the installed Pi through the same identity-less, blank-elided capture:
+
+```sh
+FM_COMPOSER_MATRIX_LIVE=1 bash tests/fm-composer-matrix-live-e2e.test.sh
+ok - pi (1.6.1): the stop step reads its composer without identity as empty, pending when typed, empty after Ctrl+U
+```
+
+`test_pi_pair_reads_by_structure_only_in_the_stop_step` in `tests/fm-composer-lib.test.sh` pins both footer shapes for pi and pi-signed, and the `test_orca_pi_exit_*` cases in `tests/fm-control-relaunch.test.sh` pin the exit path.
+
 ## OpenCode 1 compatibility of the dual-export plugins
 
 Verified on 2026-10-15 on Linux x86_64 against OpenCode 1.15.7, 1.18.20, and 1.18.31, each installed into a scratch npm prefix and run against a scratch `FM_HOME`.

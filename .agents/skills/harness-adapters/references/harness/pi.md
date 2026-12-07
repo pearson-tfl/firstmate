@@ -9,6 +9,7 @@ Verified on 2026-07-27 with Pi and Pi-signed 0.82.0 unless a fact gives another 
 |---|---|
 | Busy state | The Firstmate-owned extension's `agent_start` marks busy and `agent_settled`, confirmed by `ctx.isIdle()`, marks idle; this covers retries, compaction, tool loops, and queued continuations. |
 | Exit command | `/quit`. |
+| Composer | Bare text inside a full-width `─` separator pair; a read with no Pi identity (Orca) leaves it `unknown` except in the stop step, `fm_composer_stop_scope` in `bin/fm-composer-lib.sh`. |
 | Resume | `--session <path-or-id>` resumes that exact session, and creates it at that path when the file is gone. `../../../bin/fm-spawn.sh` passes it on a relaunch so a Herdr pane's already-bound status authority keeps applying (`../../../bin/fm-control-lib.sh`'s `fm_control_relaunch_resume_flag`; `../../../docs/herdr-backend.md` "Agent status authority and relaunch"). Every other Pi launch passes `--session-id <id>` with an id it minted and records it as `agent_session_id=`, while that Herdr relaunch records none; the `resume` control verb reopens that recorded id (`../../../docs/agent-control.md`). |
 | Interrupt | Single Escape. |
 | Skill invocation | `/skill:<name>`; the router invocation map is consumed by the launch renderer. |

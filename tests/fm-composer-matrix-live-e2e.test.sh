@@ -19,7 +19,10 @@
 #     non-tmux backend performs and the one a vendor's own footer rows can
 #     break: a harness that renders a statusLine or mode hint below its
 #     composer must never make an idle composer read `pending`, because that
-#     verdict is what skips a steer's doorbell fleet-wide.
+#     verdict is what skips a steer's doorbell fleet-wide;
+#   - Pi's fm-control stop-step read of that same pane without identity and
+#     with blank rows elided (Orca's read): empty idle, pending typed, empty
+#     after Ctrl+U.
 #
 # Run explicitly with FM_COMPOSER_MATRIX_LIVE=1. No prompt is ever submitted
 # to any harness, so no model tokens are spent. An absent harness is reported
@@ -116,6 +119,7 @@ check_harness_idle_empty() {  # <name> <launch-cmd...>
     CHECKED=$((CHECKED + 1))
     pass "$name ($version): real idle composer classifies empty"
     check_harness_idle_cursorless "$name" "$version" "$SESSION:$win"
+    [ "$name" != pi ] || check_pi_stop_step_without_identity "$name" "$version" "$SESSION:$win"
   fi
   tmux -L "$SOCKET" kill-window -t "$SESSION:$win" 2>/dev/null || true
 }
@@ -165,6 +169,34 @@ check_harness_idle_cursorless() {  # <name> <version> <target>
     CHECKED=$((CHECKED + 1))
     pass "$name ($version): the same idle pane read cursorless is not pending (verdict: $verdict)"
   fi
+}
+
+# Pi's stop-step read where the backend supplies no Pi identity (Orca, cmux,
+# zellij): the same proven-idle pane, plain and with blank rows elided as
+# Orca's read delivers it, must read empty for a recorded pi in fm-control's
+# stop step (fm_composer_stop_scope), pending once text is typed, and empty
+# again after Ctrl+U. Nothing is submitted.
+check_pi_stop_step_without_identity() {  # <name> <version> <target>
+  local name=$1 version=$2 target=$3 step want verdict
+  for step in idle typed cleared; do
+    case "$step" in
+      idle) want=empty ;;
+      typed) want=pending; tmux -L "$SOCKET" send-keys -t "$target" -l 'fm stop-step probe never submitted' ;;
+      cleared) want=empty; tmux -L "$SOCKET" send-keys -t "$target" C-u ;;
+    esac
+    [ "$step" = idle ] || sleep 1
+    verdict=$(FM_COMPOSER_HARNESS=$name FM_COMPOSER_STOP_STEP=1 fm_composer_classify_screen \
+      $'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=0' \
+      "$(tmux -L "$SOCKET" capture-pane -p -t "$target" 2>/dev/null | grep '[^[:space:]]')")
+    if [ "$verdict" != "$want" ]; then
+      FAILED=1
+      printf 'not ok - %s (%s): the stop step read the %s composer without identity as %s, expected %s\n' \
+        "$name" "$version" "$step" "${verdict:-unreadable}" "$want" >&2
+      return 0
+    fi
+  done
+  CHECKED=$((CHECKED + 1))
+  pass "$name ($version): the stop step reads its composer without identity as empty, pending when typed, empty after Ctrl+U"
 }
 
 # --- 1. Every installed verified harness must reach a proven-empty composer --

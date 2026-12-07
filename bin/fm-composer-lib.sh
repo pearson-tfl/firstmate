@@ -263,25 +263,29 @@ fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
 
-# fm_composer_agy_stop_scope: 0 only for bin/fm-control.sh's stop step on a
-# task whose recorded harness is agy (FM_COMPOSER_HARNESS=agy plus
-# FM_COMPOSER_STOP_STEP=1). Antigravity draws its composer as a bare `>` row
-# inside a full-width `─` separator pair (docs/verification/agy.md); with no
-# pi or polytoken identity that shape reads `unknown` by design, which steering
-# tolerates but which left every agy exit refusing even on an empty box
-# (reproduced on Orca, 2026-12-05). In this scope the recorded harness stands
-# in for the missing identity, so the pair reads by structure alone: `>` with
-# nothing after it is `empty`, anything else `pending`. Every other read,
-# steering's included, is unchanged.
-fm_composer_agy_stop_scope() {
-  [ "${FM_COMPOSER_HARNESS:-}" = agy ] && [ "${FM_COMPOSER_STOP_STEP:-}" = 1 ]
+# fm_composer_stop_scope: 0 only for bin/fm-control.sh's stop step on a task
+# whose recorded harness draws its composer inside a full-width `─` separator
+# pair: agy (a bare `>` row, docs/verification/agy.md) or pi/pi-signed (bare
+# text). A backend that supplies no pi or polytoken identity (Orca, among
+# others) leaves that pair `unknown` by design, which steering tolerates but
+# which left every exit refusing even on an empty box (agy reproduced on Orca
+# 2026-12-05, Pi on 2026-12-06). In this scope the recorded harness stands in
+# for the missing identity, so the pair reads by structure alone: nothing
+# typed is `empty`, anything else `pending`. A backend that does supply Pi's
+# identity keeps the identity verdict, so a blocked Pi still defers. Every
+# other read, steering's included, is unchanged.
+fm_composer_stop_scope() {
+  [ "${FM_COMPOSER_STOP_STEP:-}" = 1 ] || return 1
+  case "${FM_COMPOSER_HARNESS:-}" in agy|pi|pi-signed) return 0 ;; esac
+  return 1
 }
 
-# _fm_composer_agy_text: in the agy stop scope, the separator pair's content
-# with agy's leading `>` removed; fails when the first non-blank row does not
-# lead with `>`, because that is not agy's composer.
-_fm_composer_agy_text() {  # <screen> <styled>
+# _fm_composer_stop_text: in the stop scope, the separator pair's content. For
+# agy it drops agy's leading `>` and fails when the first non-blank row does
+# not lead with it, because that is not agy's composer.
+_fm_composer_stop_text() {  # <screen> <styled>
   local screen=$1 styled=$2 row raw content joined='' seen=0
+  [ "$FM_COMPOSER_HARNESS" = agy ] || seen=1
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
@@ -2226,8 +2230,8 @@ EOF
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$caps" || return 1
-  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ] && fm_composer_agy_stop_scope; then
-    _fm_composer_agy_text "$screen" "$styled"
+  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ] && fm_composer_stop_scope; then
+    _fm_composer_stop_text "$screen" "$styled"
     return
   fi
   row=$FM_COMPOSER_SELECTED_FIRST
@@ -2627,8 +2631,10 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # cannot disprove that, so a blocked pi defers rather than claiming empty.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
-  if fm_composer_agy_stop_scope && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ]; then
-    if ! state=$(_fm_composer_agy_text "$screen" "$styled"); then
+  # A backend that does supply Pi's identity keeps the identity verdict below.
+  if fm_composer_stop_scope && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] \
+    && { [ "$FM_COMPOSER_HARNESS" = agy ] || [ "$has_identity" != 1 ]; }; then
+    if ! state=$(_fm_composer_stop_text "$screen" "$styled"); then
       printf 'unknown'
     elif [ -n "$state" ]; then
       printf 'pending'
