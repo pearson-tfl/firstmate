@@ -4056,6 +4056,42 @@ SH
 
 test_account_move_resumes_restores_and_persists
 
+# An Orca-backed Claude worker must reach the account move's own session
+# checks rather than the backend refusal Orca raised before it delivered Ctrl-G.
+test_orca_account_move_passes_the_backend_gate() {
+  local dir id=account-orca out rc sid=8c7ad320-1111-4222-8333-444455559999 root
+  dir=$(new_case account-orca "$id")
+  add_ship_task "$dir" "$id" claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 1:10:10 4:0:0
+  root="$dir/sessions/1"
+  mkdir -p "$root/sessions" "$dir/user-home/.claude/projects/test" "$dir/sessions/4/sessions" "$dir/bridge"
+  ln -s "$dir/user-home/.claude/projects" "$root/projects"
+  printf '{}\n' > "$root/.credentials.json"
+  printf '{}\n' > "$root/projects/test/$sid.jsonl"
+  sed "s|^window=.*|window=fm-$id|" "$dir/home/state/$id.meta" > "$dir/meta"
+  printf '%s\n' backend=orca terminal=term-1 orca_worktree_id=wt-1::/orca/wt-1 "agent_session_id=$sid" \
+    "account=$root" "account_root=$root" "claude_draft_dir=$dir/bridge" >> "$dir/meta"
+  mv "$dir/meta" "$dir/home/state/$id.meta"
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FM_FAKE_DIR/orca-calls"
+printf '{"ok":true,"result":{"terminal":{"handle":"term-1","status":"running","source":"screen","tail":["ready"],"worktreeId":"wt-1::/orca/wt-1","tabId":"tab-1","leafId":"leaf-1"},"agents":[{"kind":"terminal","agent":"claude","state":"idle","paneKey":"tab-1:leaf-1"}]}}\n'
+SH
+  chmod +x "$dir/fakebin/orca"
+  ln -sf orca "$dir/fakebin/orca-ide"
+  : > "$dir/fake/orca-calls"
+  # No native session record exists, so the move must stop at its idle check.
+  out=$(run_control "$dir" "$id" account 4); rc=$?
+  expect_code 1 "$rc" "a session with no native record must refuse: $out"
+  assert_not_contains "$out" "account moves require a backend" "orca must pass the account move's backend gate"
+  assert_contains "$out" "expected one live Claude record for session $sid" "the refusal must come from the move's session check"
+  assert_not_contains "$(cat "$dir/fake/orca-calls")" "terminal send" "a refused move must type nothing"
+  pass "fm-control account: an Orca Claude worker passes the backend gate and refuses only on its session checks"
+}
+
+test_orca_account_move_passes_the_backend_gate
+
 # A fake Orca for a secondmate home entry that already holds a FOREIGN terminal
 # (term-audit) beside the seat's own. A launch sent into term-seat starts a
 # real fixture agent process carrying the resumed session on that handle, so

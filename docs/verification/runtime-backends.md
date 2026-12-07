@@ -3110,6 +3110,9 @@ The transcript's user-prompt records were identical before and after the move (o
 The native draft was present even when absent from the drawn rows, so composer classification returned `pending` rather than `empty`.
 This proves the idle-worker route, not a secondmate-specific move or recovery while cswap defers a busy profile's history migration.
 
+Refreshed on 2026-12-07 with the same versions through the production lifecycle in a lab home: `fm-spawn.sh <id> <project> --mode local-only --yolo on --backend orca --harness claude --model opus`, then `fm-control.sh <id> account 10` (exit 0), then `fm-teardown.sh <id>`.
+The worker spawned on a login at its 5-hour limit, whose first turn was refused; after the move the same native session ID ran under the destination profile, `claude auth status` there named the destination login, a 56-byte UTF-8 draft with trailing spaces matched an external-editor read byte-for-byte while a one-byte-short expectation was refused, and a new prompt in that session was answered.
+
 Refresh the native draft and Ctrl-G check on a caller-owned disposable idle Claude worker holding a known nonempty draft and carrying Firstmate's editor bridge:
 
 ```sh
@@ -3126,7 +3129,7 @@ ok - Orca 1.4.290 / 2.1.337 (Claude Code): native held draft is pending; raw Ctr
 ```
 
 The guard verifies the exact native terminal/session before reading; it submits no prompt and leaves the draft unchanged.
-Portable regressions in `tests/fm-backend-orca.test.sh` cover native draft presence, malformed metadata, unavailable screens, and raw Ctrl-G delivery; `tests/fm-control-relaunch.test.sh` covers account destination-root precedence, ordinary-resume root selection, byte-exact drafts, identity mismatches, and transaction refusals.
+Portable regressions in `tests/fm-backend-orca.test.sh` cover native draft presence, malformed metadata, unavailable screens, and raw Ctrl-G delivery; `tests/fm-control-relaunch.test.sh` covers an Orca task passing the account move's backend gate, account destination-root precedence, ordinary-resume root selection, byte-exact drafts, identity mismatches, and transaction refusals.
 
 ### Orca 1.4.271 readiness and CLI
 
