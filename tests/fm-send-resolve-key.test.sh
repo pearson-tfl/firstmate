@@ -465,7 +465,8 @@ test_omp_required_skill_request() {
   expect_code 0 "$rc" "OMP required-skill request should succeed"
   got=$(bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$home/state/domain.inbox/001.msg")
   assert_contains "$got" "Required skills: poteto-mode" "request lost its requirement"
-  assert_contains "$got" "read and follow the complete SKILL.md for /poteto-mode" "request lost portable loading instruction"
+  assert_contains "$got" "/skill:poteto-mode" "request lost omp's skill invocation"
+  assert_contains "$got" "through the skill tool or read its complete SKILL.md" "request lost portable loading instruction"
   assert_contains "$got" "corr=" "request lost correlation"
   pass "OMP accepts marked required-skill requests with portable loading instructions"
 }
