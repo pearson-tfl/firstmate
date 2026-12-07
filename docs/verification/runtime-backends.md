@@ -156,6 +156,23 @@ Verified on 2026-12-07 on Linux with omp 19.2.1 and `anthropic/claude-haiku-5-5`
 omp passes launch-line messages to the session without skill expansion, so the launch-line `/skill:implement` alone reached the model as plain text and loaded nothing; the same text typed into the composer recorded a `skill-prompt` entry.
 With the load instruction as the brief's next line, the worker's first turn read `skill://implement`, which resolved to the implement `SKILL.md`, before it created its branch or edited a file.
 The steering-inbox live guard above does not cover omp; repeat that scratch launch after an omp upgrade and check the session transcript under `~/.omp/agent/sessions/` for the read.
+`$LAB` is a scratch home whose `config/backend` is `tmux`, with `tmux` on `PATH` shimmed to a private socket and a one-commit repository at `$LAB/projects/scratchrepo`:
+
+```sh
+FM_HOME=$LAB bin/fm-brief.sh omp-skill-proof-c scratchrepo --mode local-only
+# fill {TASK} and {FIRSTMATE_SPEC} with a one-line README.md commit
+FM_HOME=$LAB bin/fm-spawn.sh omp-skill-proof-c $LAB/projects/scratchrepo --mode local-only --yolo on \
+  --harness omp --model anthropic/claude-haiku-5-5 --effort low --backend tmux
+```
+
+Observed session transcript entries, in order:
+
+```text
+user: /skill:implement\n\u2063FIRSTMATE_OP: v1 launch-brief: /skill:implement\nLoad the implement skill through the harness skill tool or read its complete SKILL.md before doing this step. If unavailable, report blocked and stop.\n\n# Current worker role contract ...
+assistant thinking: I need to load the implement skill before going further, so I'm reading skill://implement.
+tool_execution_start read {"path": "skill://implement"}
+toolResult read resolvedPath: <user skill folder>/implement/SKILL.md
+```
 
 The harness-adapters invocation map refuses scout and secondmate workflow dispatches for adapters whose skill form remains unverified or whose loader is known incompatible; a ship on such an adapter launches with its plain brief, and a relaunch never adds an opener its brief lacks.
 Raw launch commands have no harness-owned parser and remain the caller's integration responsibility.

@@ -180,7 +180,9 @@ test_section_uses_the_harness_invocation() {
   out=$(fm_required_skills_section tdd task) || fail "portable section failed"
   assert_contains "$out" '`/tdd`' "harness-free section did not use the portable form"
   out=$(fm_required_skills_section tdd request omp) || fail "OMP section failed"
-  assert_contains "$out" "read and follow the complete SKILL.md for /tdd" "OMP section omitted the portable load instruction"
+  assert_contains "$out" '`/skill:tdd`' "OMP section did not use the omp invocation form"
+  out=$(fm_required_skills_section tdd request kimi) || fail "Kimi section failed"
+  assert_contains "$out" "read and follow the complete SKILL.md for /tdd" "a harness without a verified form omitted the portable load instruction"
   pass "required-skill instructions use the harness's verified invocation form"
 }
 
