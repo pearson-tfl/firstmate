@@ -8712,6 +8712,13 @@ else
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
   if [ "$BACKEND" = orca ]; then
     if [ "$(uname -s)" = Linux ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+      # Record the worker's output, which Orca's reads cannot render as
+      # history (bin/fm-orca-scrollback.py); the shell still outlives it.
+      scrollback_dir=$(fm_backend_orca_scrollback_dir "$T") || {
+        echo "error: Orca terminal handle $T cannot name a scrollback recording" >&2
+        exit 1
+      }
+      LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-orca-scrollback.py") record $(shell_quote "$scrollback_dir") /bin/sh -c $(shell_quote "$LAUNCH")"
       # Source this prefix in the fresh terminal's own login shell, outside
       # the worker's /bin/sh wrapper. Never overwrite an adopted shell's birth.
       if [ "$RELAUNCH" -eq 0 ] || [ "$RELAUNCH_REBIND" -eq 1 ]; then
@@ -8724,6 +8731,8 @@ else
       # Raw launch commands and hosts without the Linux kernel proof retain
       # the terminal-ending route; a missing record never authorizes reuse.
       LAUNCH="$LAUNCH"$'\n''exit'
+      # An unrecorded agent must not inherit an earlier agent's history here.
+      ! scrollback_dir=$(fm_backend_orca_scrollback_dir "$T") || rm -rf -- "$scrollback_dir"
     fi
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then

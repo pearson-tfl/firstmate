@@ -441,7 +441,7 @@ family_for_basename() {
     fm-backend-zellij.test.sh|fm-backend-zellij-smoke.test.sh)
       printf '%s\n' zellij
       ;;
-    fm-backend-orca.test.sh|fm-backend-orca-live-safety.test.sh|fm-orca-agent-check.test.sh)
+    fm-backend-orca.test.sh|fm-backend-orca-live-safety.test.sh|fm-orca-agent-check.test.sh|fm-orca-scrollback.test.sh)
       printf '%s\n' orca
       ;;
     fm-backend-tern.test.sh|fm-backend-tern-smoke.test.sh)

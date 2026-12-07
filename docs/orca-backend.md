@@ -110,7 +110,13 @@ Every capture reads the drawn screen with `orca terminal read --screen`, never t
 That stream is a bounded tail of everything printed, not the drawn screen: it returned lines a `clear` had already removed and dropped spaces a shell prompt drew by moving the cursor (real Orca).
 Orca's own help calls that stream read unsuitable for verifying rendered output (Orca help).
 A read Orca reports as anything other than the drawn screen, including `screen-unavailable`, is refused rather than used, while the terminal-exists probe uses a plain read so an unrenderable screen does not mark a live terminal gone (fake Orca).
-The drawn screen has no scrollback, and Orca omits its blank rows, so a capture longer than the screen returns only the screen (real Orca).
+The drawn screen has no scrollback, and Orca omits its blank rows (real Orca).
+On Linux a standard adapter launch runs the agent under a recorder that keeps its raw output beside the terminal, and a capture longer than the recorded screen replays that output through a private tmux server and puts the rendered rows that scrolled off above the drawn screen, as tmux's capture returns history (real Orca).
+`bin/fm-orca-scrollback.py` owns the recording, its size bound, and the replay; [rendered history](verification/runtime-backends.md#orca-rendered-history) records the proof.
+A program on the alternate screen, such as Claude Code's fullscreen interface, keeps no history there or in tmux, so its capture is the screen alone (real Orca).
+Raw launch commands and other hosts have no recording, so their captures return only the screen, and a raw launch drops an earlier agent's recording from its terminal (code).
+Rows the shell printed between recorded agents are not recorded, so after a relaunch they are missing between the history and the screen; history is rendered at the terminal's current width (code).
+A proven close drops the terminal's recording; a terminal lost any other way, such as an Orca restart, leaves its bounded recording behind (code).
 The composer read declares those omitted blank rows to the shared classifier (`blanks=elided` in `bin/fm-composer-lib.sh`), so a known agent footer such as `? for shortcuts` that sat one blank row below an empty composer does not make it read stale, while a shell prompt or transcript below a stale composer still does; the steering inbox reads a held composer's text with the same declaration (fake Orca).
 Without a row limit that read is the viewport, so Orca serves the viewport-only read the Kimi trust gate requires (fake Orca); the interrupt screen checks do not rely on it, because it has never been verified with a real Devin or Command Code on it (code).
 An ordinary metadata-routed `fm-send.sh` text steer becomes a durable steering-inbox record, and only its best-effort constant doorbell passes through Orca's submit machinery (fake Orca).
@@ -174,7 +180,8 @@ With no Firstmate turn record, Orca's busy is trusted as busy and its idle is no
 Orca drops an agent from that listing when it ends, but `orca terminal show` keeps naming Pi and Oh My Pi after they exit, so only the listing counts as presence (real Orca).
 An unlisted agent is not proof of an idle shell; the [exit and relaunch policy](#exit-and-relaunch) governs when that endpoint can read `dead` rather than `unverified` (code).
 
-Firstmate preserves a Linux terminal's shell after a standard adapter launch returns; raw launch commands and other hosts retain the terminal-ending route (code).
+Firstmate preserves a Linux terminal's shell after a standard adapter launch returns (real Orca); raw launch commands and other hosts retain the terminal-ending route (code).
+The scrollback recorder that launch places between the shell and the agent leaves Orca's listing intact: a recorded Claude worker listed on its pane and read idle and alive (real Orca).
 An ended terminal reads `exited`, and a handle Orca no longer knows answers `terminal_handle_stale`; the agent-state classifier maps both to a gone endpoint (real Orca).
 That classification does not prove a safe close for cleanup; the cleanup rules above govern release.
 `orca terminal wait --for exit` reports the same end but not a trustworthy exit code (real Orca), so nothing here reads that code.
@@ -188,7 +195,7 @@ A running local Linux terminal reads `dead` only when Orca lists no agent and th
 That proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
 It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
 A missing or changed shell record stays unproven, as do remote terminals and terminals with live jobs (real PTY shell, synthetic Orca for missing records, changed birth, and live jobs; code for remote terminals).
-A proven idle shell is preserved, an already-stopped `exit` sends nothing, and `relaunch` reuses that terminal after rechecking the proof before input (real Orca for Pi exit followed by already-stopped exit and relaunch; real PTY shell, synthetic Orca for no input).
+A proven idle shell is preserved, an already-stopped `exit` sends nothing, and `relaunch` reuses that terminal after rechecking the proof before input (real Orca for Pi exit followed by already-stopped exit and relaunch, and for a Claude worker's typed exit and relaunch; real PTY shell, synthetic Orca for no input).
 An absent agent listing alone never licenses closing the terminal or launching a replacement (code).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).

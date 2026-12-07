@@ -571,10 +571,32 @@ fm_backend_orca_screen_read() {  # <terminal-id> [--logical] [orca read args...]
   fm_backend_orca_json_text "$out" "$fold"
 }
 
+# fm_backend_orca_scrollback_dir: where a standard launch in <terminal-id>
+# records its output (bin/fm-orca-scrollback.py owns the recording). Keyed by
+# the handle so a capture needs nothing but the terminal; refuses a handle that
+# is not a plain path atom.
+fm_backend_orca_scrollback_dir() {  # <terminal-id>
+  case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  printf '%s/.local/state/firstmate/orca-scrollback/%s' "$HOME" "$1"
+}
+
 # fm_backend_orca_capture: the bottom <lines> rows of the drawn screen; with
-# --screen, Orca's --limit keeps the last rows.
+# --screen, Orca's --limit keeps the last rows. When <lines> exceeds the
+# recorded screen height, the rendered rows that scrolled above it are rebuilt
+# from the launch recording and placed above the drawn screen, as tmux's
+# capture returns history; without a recording the screen is all there is.
 fm_backend_orca_capture() {  # <terminal-id> <lines>
-  fm_backend_orca_screen_read "$1" --limit "${2:-40}"
+  local lines=${2:-40} dir rows history screen
+  # The height test stays in shell so frequent screen-sized polls start no python.
+  if dir=$(fm_backend_orca_scrollback_dir "$1") && read -r _ rows 2>/dev/null < "$dir/size" \
+    && [ "$lines" -gt "${rows:-0}" ] 2>/dev/null \
+    && history=$(python3 "${BASH_SOURCE[0]%/*}/../fm-orca-scrollback.py" history "$dir" "$lines" 2>/dev/null) \
+    && [ -n "$history" ]; then
+    screen=$(fm_backend_orca_screen_read "$1" --limit "$lines") || return 1
+    printf '%s\n%s\n' "$history" "$screen" | tail -n "$lines"
+    return 0
+  fi
+  fm_backend_orca_screen_read "$1" --limit "$lines"
 }
 
 # fm_backend_orca_visible_capture: the whole drawn screen (no --limit), which
@@ -987,11 +1009,15 @@ if (r.terminals.some(t => t.handle === process.argv[1])) refuse("still lists the
 # repeated briefly before giving up; real Orca reported `exited` on the first
 # read (docs/verification/runtime-backends.md "Endpoint close").
 fm_backend_orca_kill() {  # <terminal-id>
-  local terminal=$1 reason='' i
+  local terminal=$1 reason='' i dir
   fm_backend_orca_tool_check || return 1
   fm_backend_orca_cli terminal close --terminal "$terminal" --json >/dev/null 2>&1 || true
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    reason=$(fm_backend_orca_terminal_closed "$terminal") && return 0
+    if reason=$(fm_backend_orca_terminal_closed "$terminal"); then
+      # The closed terminal's recorded output has no reader left.
+      dir=$(fm_backend_orca_scrollback_dir "$terminal") && rm -rf -- "$dir"
+      return 0
+    fi
     [ "$i" = 10 ] || sleep 0.2
   done
   echo "error: Orca terminal $terminal did not close: $reason" >&2

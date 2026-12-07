@@ -3088,6 +3088,7 @@ Output, one line per command:
 ```
 
 With `--screen`, `--limit` keeps the bottom rows, an unlimited read returns exactly the 40-row frame, and blank rows are omitted.
+History above that frame comes from Firstmate's own launch recording, not from Orca; [Orca rendered history](#orca-rendered-history) records it.
 A Firstmate-adapter run of the changed capture against real Orca, and a real agent on Orca, were not exercised in that session.
 `tests/fm-backend-orca.test.sh` pins the source check, the unlimited viewport read, and the liveness probe.
 
@@ -3100,6 +3101,40 @@ tailRows [{"wrapped":false},{"wrapped":true},{"wrapped":false}]
 ```
 
 The spawn fresh-shell check joins each wrapped row onto the row above before counting rows; `tests/fm-backend-orca-live-safety.test.sh` carries this screen and the same lines drawn wide.
+
+### Orca rendered history
+
+Verified on 2026-12-07 on Linux (hetzner-ax102) against a headless Orca 1.4.290 runtime, with Claude Code 2.1.337 (`claude-opus-5-5`) as a throwaway worker spawned by `fm-spawn.sh --backend orca` from a scratch home and torn down afterwards.
+The standard launch ran the worker as `fm-orca-scrollback.py record <dir> /bin/sh -c <launch>` under the terminal's login shell.
+
+```sh
+FM_HOME=<scratch-home> bin/fm-spawn.sh gap45probe <scratch-repo> --mode local-only --yolo off --harness claude --model claude-opus-5-5 --backend orca
+orca-ide terminal read --terminal <handle> --screen --json   # the drawn screen
+FM_HOME=<scratch-home> bin/fm-peek.sh gap45probe 200          # the adapter capture
+FM_HOME=<scratch-home> bin/fm-control.sh gap45probe exit
+FM_HOME=<scratch-home> bin/fm-control.sh gap45probe relaunch --harness claude --model claude-opus-5-5 --note <probe-note>
+FM_HOME=<scratch-home> bin/fm-teardown.sh gap45probe --force
+```
+
+Output, with the drawn screen and capture summarised by a counting script over their rows:
+
+```text
+spawned gap45probe harness=claude kind=ship mode=local-only yolo=off window=fm-gap45probe worktree=<worktree> account=<login-10 root>
+fullscreen: screen rows 38, first A4 row A4-091, last A4-120; fm-peek 200 rows 39, A4 rows 31 (A4-091..A4-120)
+stopped gap45probe harness=claude backend=orca endpoint=<handle> worktree=<worktree>
+relaunched gap45probe harness=claude from=claude model=claude-opus-5-5 effort=default backend=orca endpoint=<handle> worktree=<worktree>
+default: screen rows 37, A5 rows on screen 29 ['A5-092'] ['A5-120']; fm-peek 200 rows 166, A5 rows in capture 120 ['001'] ['120'] in order and complete: True
+busy=idle agent=alive
+teardown gap45probe complete (window <handle>, worktree <worktree>)
+```
+
+With the account's `"tui": "fullscreen"` setting, the worker drew its 120-row reply `A4-001`..`A4-120` on the alternate screen: the drawn screen held `A4-091`..`A4-120`, the recording held only those 30 rows and one `ESC [?1049h`, and the 200-row capture returned the 39-row screen.
+The rows above were never written to the terminal, so tmux would hold no history for them either.
+With `"tui": "default"` in a scratch copy of the same account settings, after an exit and relaunch in the same terminal, the worker printed `A5-001`..`A5-120` into the main screen.
+The drawn screen returned 37 rows ending in `A5-092`..`A5-120`; the 200-row capture returned 166 rows containing `A5-001`..`A5-120` once each, in order, with the recorded history row `A5-091` directly above the drawn screen's `A5-092`.
+`orca agent list` still listed the recorded worker on its pane, and the adapter read it `idle` and `alive`.
+After `fm-teardown.sh <id> --force` closed the terminal, its recording folder was gone.
+`tests/fm-orca-scrollback.test.sh` pins the recorder, its bound, repaint and alternate-screen rendering on real pseudo-terminals, and `tests/fm-backend-orca.test.sh` pins the capture's placement of history above the drawn screen.
 
 ### Orca Claude account moves
 
@@ -3278,6 +3313,9 @@ The worker replied `A5_WORKER_READY`; native `/quit` returned it to the launch-r
 `fm-control.sh <id> relaunch --harness pi --model openai-codex/gpt-6.1-sol --note <probe-note>` printed `relaunched <id> harness=pi from=pi model=openai-codex/gpt-6.1-sol effort=default backend=orca endpoint=<handle> worktree=<worktree>`, and a fresh `orca-ide terminal read --terminal <handle> --screen --json` contained the replacement's `A5_RELAUNCHED_READY` reply.
 Before/after `orca-ide terminal show --terminal <handle> --json` reads matched on handle, PTY, incarnation, tab, leaf, and worktree IDs, and `/proc/<shell-pid>/stat` retained the recorded PID/start time.
 The live Pi run's unknown-composer refusal through the typed `fm-control.sh exit` path remained intact; this check proves native exit followed by already-stopped exit and replacement, not that typed exit path or other harnesses.
+On 2026-12-07, Orca 1.4.290 on Linux with Claude Code 2.1.337 (`claude-opus-5-5`) passed the typed path through the standard Claude adapter and its scrollback recorder.
+`fm-control.sh <id> exit` printed `stopped <id> harness=claude backend=orca endpoint=<handle> worktree=<worktree>`; the terminal still read `running`, its launch-recorded login shell kept its PID with no children, and the adapter read the endpoint `dead`.
+`fm-control.sh <id> relaunch --harness claude --model claude-opus-5-5 --note <probe-note>` printed `relaunched <id> harness=claude from=claude model=claude-opus-5-5 effort=default backend=orca endpoint=<handle> worktree=<worktree>`, and before/after `orca-ide terminal show --terminal <handle> --json` reads matched on handle, PTY, incarnation, tab, leaf, and worktree IDs.
 Refresh the token-free kernel/owner-control refusal cases with `bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh`: a missing record, changed birth, foreground/background job, and a descendant detached from the tty/session refuse, while an unrelated process whose environment is unreadable does not block the idle-shell proof.
 The [Orca lifecycle policy](../orca-backend.md#exit-and-relaunch) owns the current reuse boundary.
 

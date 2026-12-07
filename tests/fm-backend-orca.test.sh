@@ -120,6 +120,33 @@ test_capture_returns_cleared_screen_rows_with_spaces() {
   pass "fm_backend_orca_capture: returns only the cleared screen's rows, spaces intact"
 }
 
+# A capture deeper than the screen puts the rows a standard launch recorded
+# above the screen, rendered from the raw output, then the drawn screen itself,
+# as tmux's capture returns history; one the screen covers is unchanged.
+test_capture_adds_recorded_history_above_the_screen() {
+  local out home dir expected
+  command -v tmux >/dev/null 2>&1 || { pass "skipped recorded-history capture (tmux is not installed)"; return 0; }
+  orca_case capture-history
+  home="$CASE_DIR/home"
+  dir="$home/.local/state/firstmate/orca-scrollback/term-123"
+  mkdir -p "$dir"
+  printf '40 5\n' > "$dir/size"
+  # Each row is first drawn as a fragment, then rewritten: only the rewrite renders.
+  for i in $(seq 1 20); do printf '\033[1mdraft\033[0m\r\033[Kh-%02d\n' "$i"; done > "$dir/out.0"
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["s-1","s-2","prompt"]}}}\n' | tee "$RESP/1.out" > "$RESP/2.out"
+  out=$( HOME="$home" PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_capture term-123 12' "$ROOT" )
+  # 20 rows and the cursor row on a 5-row screen leave h-01..h-16 above it.
+  expected=$(printf 'h-%02d\n' $(seq 8 16); printf 's-1\ns-2\nprompt')
+  assert_equals "$expected" "$out" "a 12-row capture must end with the drawn screen under the rendered history"
+  out=$( HOME="$home" PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_capture term-123 5' "$ROOT" )
+  assert_equals $'s-1\ns-2\nprompt' "$out" "a capture the screen covers must read only the screen"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''read'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--screen'$'\x1f''--limit'$'\x1f''5'$'\x1f''--json' \
+    "the screen-covered capture must stay one screen read"
+  pass "fm_backend_orca_capture: rows recorded above the screen come back rendered, above the drawn screen"
+}
+
 # A read Orca did not render from the drawn screen - accumulated output
 # (source stream), a screen it could not render (screen-unavailable, which
 # returns the accumulated output instead), or a host that predates the source
@@ -510,9 +537,12 @@ test_kill_succeeds_when_the_reread_reports_exited() {
   orca_case kill
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/2.out"
-  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+  mkdir -p "$CASE_DIR/home/.local/state/firstmate/orca-scrollback/term-123"
+  : > "$CASE_DIR/home/.local/state/firstmate/orca-scrollback/term-123/out.0"
+  HOME="$CASE_DIR/home" PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_kill term-123' "$ROOT"
   expect_code 0 $? "kill should succeed when the re-read reports the terminal exited"
+  assert_absent "$CASE_DIR/home/.local/state/firstmate/orca-scrollback/term-123" "a proven close must drop the terminal's recording"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--json' \
     "kill did not call orca terminal close"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''read'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--limit'$'\x1f''1'$'\x1f''--json' \
@@ -941,6 +971,12 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   [ -n "$staged" ] && [ -f "$staged" ] \
     || fail "spawn did not send Orca a readable staged launch command"
   launch=$(cat "$staged")
+  if [ "$(uname -s)" = Linux ]; then
+    assert_contains "$launch" "/bin/fm-orca-scrollback.py' record '$SPAWN_HOME/.local/state/firstmate/orca-scrollback/term-spawn' /bin/sh -c " \
+      "a standard Linux Orca launch must run the worker under the scrollback recorder for its terminal"
+    # The worker command is quoted once more as the recorder's /bin/sh -c argument.
+    launch=${launch//"'\\''"/"'"}
+  fi
   add_dirs="--add-dir '$(cd "$state" && pwd -P)/operational-inbox' --add-dir '$(cd "$state" && pwd -P)/$id.inbox' --add-dir '$(cd "$data" && pwd -P)/$id' --add-dir '$(cd "$ROOT" && pwd -P)/.agents/skills'"
   if [ "$harness" = claude ]; then
     assert_contains "$launch" "CLAUDE_CODE_DISABLE_WORKFLOWS=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $add_dirs --name '$id' --settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"disableWorkflows\":true}'" \
@@ -1256,8 +1292,9 @@ SH
   assert_grep "orca_worktree_id=repo-home::$subhome" "$state/$id.meta" "meta missing the home's Orca entry"
   staged=$(tr '\037' '\n' < "$log" | sed -n "s/^\. '\([^']*\)'$/\1/p" | tail -1)
   [ -n "$staged" ] && [ -f "$staged" ] || fail "seat launch command was not staged"
+  # A Linux launch relays the seat through its recorder's terminal, which ends lines with CR LF.
   received=$(PATH="$FB:$PATH" ORCA_TERMINAL_HANDLE=term-seat ORCA_WORKTREE_ID="repo-home::$subhome" \
-    FM_TEST_PRIVATE_ENV=private bash "$staged")
+    FM_TEST_PRIVATE_ENV=private bash "$staged" | tr -d '\r'; exit "${PIPESTATUS[0]}")
   expect_code 0 $? "filtered seat launch should execute"
   if [ "${3:-}" = claude ]; then
     if [ "$id" = st-peters-pm ]; then
@@ -2608,6 +2645,7 @@ test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
 test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
 test_capture_reads_terminal_tail_json
+test_capture_adds_recorded_history_above_the_screen
 test_capture_returns_cleared_screen_rows_with_spaces
 test_capture_refuses_reads_not_from_the_drawn_screen
 test_visible_capture_reads_the_whole_drawn_screen
