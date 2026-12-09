@@ -218,6 +218,23 @@ test_scratchpad2_does_not_dirty_home() {
   pass "scratchpad2/ does not mark a secondmate home dirty for the sync guard"
 }
 
+test_local_sync_preserves_unrelated_untracked_files() {
+  local w c1 base
+  w=$(new_world local-untracked)
+  c1=$(head_of "$w/main")
+  git -C "$w/main" worktree add -q --detach "$w/sm" "$c1"
+  printf 'local notes\n' > "$w/sm/untracked.txt"
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+
+  run_ff "$w/sm" "$base"
+
+  assert_equals "$FF_STATUS" updated "unrelated untracked files allow local-HEAD sync"
+  assert_equals "$(head_of "$w/sm")" "$base" "local sync reaches the primary commit"
+  assert_equals "$(cat "$w/sm/untracked.txt")" 'local notes' "local sync preserves unrelated content"
+  pass "local-HEAD sync preserves unrelated untracked files"
+}
+
 # --- T4: diverged - a home with its own commit is skipped, commit preserved --
 test_ff_diverged() {
   local w c1 base before
@@ -1429,6 +1446,7 @@ test_ff_updated
 test_ff_current
 test_ff_dirty
 test_scratchpad2_does_not_dirty_home
+test_local_sync_preserves_unrelated_untracked_files
 test_ff_diverged
 test_ff_inflight_feature_branch
 test_no_fetch_in_local_path

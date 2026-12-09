@@ -270,8 +270,44 @@ remote_inherit_failure_reason() { # <output>
   fi
 }
 
+# With an update base, unrelated untracked files are safe, but tracked edits
+# and paths Git would replace are not. Without a base keep the general status
+# behavior used by config-push's informational warning.
 dirty_status() {
-  local dir=$1 ignore_seed_marker=${2:-no}
+  local dir=$1 ignore_seed_marker=${2:-no} base=${3:-} tracked path probe
+  if [ -n "$base" ]; then
+    if ! tracked=$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null); then
+      printf '%s\n' 'cannot inspect working tree'
+      return 0
+    elif [ -n "$tracked" ]; then
+      printf '%s\n' "$tracked"
+      return 0
+    fi
+    # Git's unpack-trees check changes neither the index nor the worktree.
+    if ! git -C "$dir" read-tree --dry-run -m -u HEAD "$base" >/dev/null 2>&1; then
+      printf '%s\n' 'working tree obstructs update'
+      return 0
+    fi
+    # Git permits ignored files to be overwritten. Check incoming additions
+    # explicitly, including ignored contents of a directory being replaced and
+    # untracked file/symlink ancestors. Do not scan unrelated operational dirs.
+    while IFS= read -r -d '' path; do
+      probe=$path
+      while :; do
+        if { [ "$probe" = "$path" ] || [ -L "$dir/$probe" ] || [ ! -d "$dir/$probe" ]; } \
+          && { [ -e "$dir/$probe" ] || [ -L "$dir/$probe" ]; } \
+          && [ -n "$(git --literal-pathspecs -C "$dir" ls-files --others -- "$probe")" ]; then
+          printf '%s\n' 'untracked path obstructs update'
+          return 0
+        fi
+        case "$probe" in
+          */*) probe=${probe%/*} ;;
+          *) break ;;
+        esac
+      done
+    done < <(git -C "$dir" diff --no-renames --name-only --diff-filter=A -z HEAD "$base" --)
+    return 0
+  fi
   if [ "$ignore_seed_marker" = yes ]; then
     git -C "$dir" status --porcelain 2>/dev/null | awk -v marker="?? $SUB_HOME_MARKER" '$0 != marker { print; exit }'
   else
@@ -446,7 +482,7 @@ ff_target() {
     return 0
   fi
 
-  if [ -n "$(dirty_status "$dir" "$ignore_seed_marker")" ]; then
+  if [ -n "$(dirty_status "$dir" "$ignore_seed_marker" "$base")" ]; then
     echo "$label: skipped: dirty working tree"
     return 0
   fi

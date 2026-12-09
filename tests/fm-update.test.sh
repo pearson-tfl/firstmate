@@ -195,6 +195,121 @@ test_updates_main_and_secondmate() {
   pass "T1 main + secondmate fast-forward (single-parent), reread + restart signalled"
 }
 
+test_update_preserves_unrelated_untracked_files() {
+  local w out
+  w=$(new_world unrelated-untracked)
+  add_sm "$w" sm1
+  mkdir -p "$w/main/local notes" "$w/sm1/local notes"
+  printf 'primary notes\n' > "$w/main/local notes/draft.txt"
+  printf 'secondmate notes\n' > "$w/sm1/local notes/draft.txt"
+  bump_origin "$w" instr
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "firstmate: updated " "unrelated untracked files must not block primary update"
+  assert_contains "$out" "secondmate sm1: updated " "unrelated untracked files must not block secondmate update"
+  [ "$(git -C "$w/main" rev-parse HEAD)" = "$(git -C "$w/seed" rev-parse HEAD)" ] \
+    || fail "primary did not advance past unrelated untracked files"
+  [ "$(git -C "$w/sm1" rev-parse HEAD)" = "$(git -C "$w/seed" rev-parse HEAD)" ] \
+    || fail "secondmate did not advance past unrelated untracked files"
+  assert_equals "$(cat "$w/main/local notes/draft.txt")" "primary notes" "primary notes preserved"
+  assert_equals "$(cat "$w/sm1/local notes/draft.txt")" "secondmate notes" "secondmate notes preserved"
+  out=$(run_update "$w")
+  assert_contains "$out" "firstmate: already current" "unrelated untracked files allow an idempotent primary update"
+  assert_contains "$out" "secondmate sm1: already current" "unrelated untracked files allow an idempotent secondmate update"
+  pass "updates preserve unrelated untracked files in primary and secondmate homes"
+}
+
+# read-tree must protect paths even when merge would normally overwrite ignored
+# files. Exercise both kinds of directory/file conflict and unusual filenames.
+test_update_refuses_untracked_collisions() {
+  local kind w out before incoming dir
+  for kind in file ignored directory-to-file file-to-directory symlink newline; do
+    w=$(new_world "collision-$kind")
+    add_sm "$w" sm1
+    before=$(git -C "$w/main" rev-parse HEAD)
+    incoming='local notes'
+    case "$kind" in
+      file-to-directory|symlink) incoming='local notes/incoming.txt' ;;
+      newline) incoming=$'local\nnotes.txt' ;;
+    esac
+    mkdir -p "$(dirname "$w/seed/$incoming")"
+    printf 'incoming content\n' > "$w/seed/$incoming"
+    bump_origin "$w" instr
+    for dir in "$w/main" "$w/sm1"; do
+      case "$kind" in
+        directory-to-file)
+          mkdir -p "$dir/local notes"
+          printf 'local content\n' > "$dir/local notes/keep.txt"
+          ;;
+        symlink)
+          mkdir -p "$w/outside"
+          printf 'local content\n' > "$w/outside/keep.txt"
+          ln -s "$w/outside" "$dir/local notes"
+          ;;
+        *) printf 'local content\n' > "$dir/${incoming%%/*}" ;;
+      esac
+    done
+    if [ "$kind" = ignored ]; then
+      printf 'local notes\n' >> "$w/main/.git/info/exclude"
+    fi
+
+    out=$(run_update "$w")
+
+    assert_contains "$out" "firstmate: skipped: dirty working tree" "$kind collision blocks primary update"
+    assert_contains "$out" "secondmate sm1: skipped: dirty working tree" "$kind collision blocks secondmate update"
+    assert_not_contains "$out" "restart-secondmates: fm-sm1" "colliding home must not be restarted"
+    for dir in "$w/main" "$w/sm1"; do
+      assert_equals "$(git -C "$dir" rev-parse HEAD)" "$before" "$kind collision preserves HEAD"
+      case "$kind" in
+        directory-to-file|symlink)
+          assert_equals "$(cat "$dir/local notes/keep.txt")" 'local content' "$kind collision preserves local content"
+          ;;
+        *) assert_equals "$(cat "$dir/${incoming%%/*}")" 'local content' "$kind collision preserves local content" ;;
+      esac
+      if [ "$kind" = symlink ]; then
+        [ -L "$dir/local notes" ] || fail "update replaced a local symlink"
+        assert_absent "$w/outside/incoming.txt" "update wrote through a local symlink"
+      fi
+    done
+  done
+  pass "updates refuse untracked and ignored path collisions without moving HEAD or replacing local content"
+}
+
+test_update_preserves_tracked_changes() {
+  local kind w before status out
+  for kind in unstaged-modified staged-modified staged-added staged-deleted; do
+    w=$(new_world "tracked-$kind")
+    before=$(git -C "$w/main" rev-parse HEAD)
+    bump_origin "$w" instr
+    printf 'unrelated notes\n' > "$w/main/local.txt"
+    case "$kind" in
+      unstaged-modified|staged-modified)
+        printf 'local tracked edit\n' > "$w/main/README.md"
+        if [ "$kind" = staged-modified ]; then git -C "$w/main" add README.md; fi
+        ;;
+      staged-added)
+        printf 'new tracked content\n' > "$w/main/new.txt"
+        git -C "$w/main" add new.txt
+        ;;
+      staged-deleted) git -C "$w/main" rm -q README.md ;;
+    esac
+    status=$(git -C "$w/main" status --porcelain)
+
+    out=$(run_update "$w")
+
+    assert_contains "$out" "firstmate: skipped: dirty working tree" "$kind blocks update despite unrelated untracked files"
+    assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$before" "$kind preserves HEAD"
+    assert_equals "$(git -C "$w/main" status --porcelain)" "$status" "$kind preserves index and working tree status"
+    case "$kind" in
+      *modified) assert_equals "$(cat "$w/main/README.md")" 'local tracked edit' "$kind content preserved" ;;
+      staged-added) assert_equals "$(cat "$w/main/new.txt")" 'new tracked content' 'staged addition preserved' ;;
+      staged-deleted) assert_absent "$w/main/README.md" 'staged deletion preserved' ;;
+    esac
+  done
+  pass "updates preserve staged additions, deletions, modifications and unstaged tracked edits"
+}
+
 # --- T3: README-only change does not trigger a reread ----------------------
 test_reread_gate_is_instruction_only() {
   local w out
@@ -705,6 +820,9 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+test_update_preserves_unrelated_untracked_files
+test_update_refuses_untracked_collisions
+test_update_preserves_tracked_changes
 test_relocated_contract_update_restarts_secondmate
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
