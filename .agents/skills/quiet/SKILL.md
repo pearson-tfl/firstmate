@@ -21,13 +21,13 @@ For captain-held rechecks under quiet, see [architecture](../../../docs/architec
 ## What it does
 
 0. **First check whether quiet mode needs anything here.**
-   On Pi or pi-signed, enter nothing: the attended branch already keeps routine wakes out of this conversation (the `afk` skill's step 2); tell the captain so.
+   On Pi or pi-signed, enter nothing: the attended branch already keeps routine wakes out of this conversation (the `afk` skill's step 2); say so under "Captain channel".
    Everywhere else run `bin/fm-afk-launch.sh quiet-check`; its header's QUIET MODE owns what each result means.
    - Exit 0: enter nothing - no record, no flag, no daemon, and `/quiet off` then needs nothing either.
-     Tell the captain in `.agents/firstmate-supervisor.md` section 9 language that supervision here already works that way: routine fleet events stay off this conversation, while decisions, failures, credentials, and review-ready work still reach them.
+     Tell them under "Captain channel" in `.agents/firstmate-supervisor.md` section 9 language that supervision here already works that way: routine fleet events stay off this conversation, while decisions, failures, credentials, and review-ready work still reach the captain.
      When its line says the supervision session is paused, say instead that routine updates reach them until it recovers, and when it next retries.
    - Exit 2: an away record is live, so the captain has returned: run the `afk` skill's return and clear its catch-up gate, then run `quiet-check` again and follow its new result.
-   - Exit 1: go on to step 1; if it printed a line, first tell the captain plainly what keeps supervision from already being quiet here.
+   - Exit 1: go on to step 1; if it printed a line, first say under "Captain channel" plainly what keeps supervision from already being quiet here.
 
 1. **Enter the lifecycle through `bin/fm-afk-launch.sh`, exactly as `/afk`
    does, with `FM_AFK_MODE=quiet` set first.**
@@ -43,10 +43,10 @@ For captain-held rechecks under quiet, see [architecture](../../../docs/architec
    mode from the record `enter` wrote.
    Keep `FM_AFK_MODE=quiet` on a quiet refresh: an `/afk` entry, even without new words, replaces a quiet record with an away record and starts hold-for-return.
 
-2. **Acknowledge** in `.agents/firstmate-supervisor.md` section 9 language: "Captain, quiet mode is
-   active; I will batch routine updates and surface only decisions, failures,
-   credentials, or review-ready work - ordinary chat will not exit this, say
-   `/quiet off` when you want normal per-wake responses back."
+2. **Acknowledge** under the home's `data/captain-shared.md`, "Captain channel", in `.agents/firstmate-supervisor.md` section 9 language: quiet mode is
+   active; routine progress is not sent; decisions, failures,
+   credentials, or review-ready work still reach the captain; ordinary pane input will not exit this; say
+   `/quiet off` for normal per-wake responses. This pane follows "John's conversation layer".
 
 ## How to exit quiet mode
 
@@ -64,8 +64,9 @@ point of this mode (.agents/firstmate-supervisor.md section 8's away-mode stub, 
 - A marked daemon escalation, or a message beginning `/quiet` while already
   in quiet mode (refresh, not exit) -> stay in quiet mode and process it, the
   same two carve-outs `/afk` documents for away mode.
-- Every other message while in quiet mode is simply answered as ordinary
-  work; the flag and daemon are left untouched.
+- Every other message while in quiet mode follows the home's
+  `data/captain-shared.md`, "John's conversation layer"; the flag and daemon
+  are left untouched.
 
 ## Orthogonal to approval authority
 

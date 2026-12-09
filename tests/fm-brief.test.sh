@@ -830,14 +830,14 @@ test_secondmate_no_projects_charter() {
     "secondmate charter lost the parent-channel section"
   assert_grep 'That file is your parent channel to main, not the captain.' "$brief" \
     "secondmate charter did not distinguish main from the captain"
-  assert_grep 'When the captain types into this pane, answer them here; otherwise, never address the captain in this chat.' "$brief" \
-    "secondmate charter lost its direct captain-intervention exception"
+  assert_grep 'When the captain types into this pane, follow this home' "$brief" \
+    "secondmate charter lost its pane-relay rule"
   assert_grep 'a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label, and only for a genuine decision' "$brief" \
     "secondmate charter did not route genuine issue decisions to the tracker"
   assert_grep 'Any other issue question is decided here and recorded on the issue.' "$brief" \
     "secondmate charter did not keep non-decision issue questions local"
-  assert_grep 'Anything for the captain that does not belong on an issue goes to main on the parent channel; main decides whether to relay it through the firstmate bot.' "$brief" \
-    "secondmate charter did not give main the non-issue relay decision"
+  assert_grep 'Updates for the captain follow this home' "$brief" \
+    "secondmate charter did not send captain updates under Captain channel"
   assert_grep "File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\`" "$brief" \
     "secondmate charter did not replace captain holds"
   assert_no_grep 'in this home it IS the captain' "$brief" \
@@ -918,9 +918,9 @@ test_secondmate_marked_request_reporting_contract() {
   assert_no_grep 'a captain decision, a real blocker' "$brief" \
     "secondmate charter still routes captain decisions through the parent channel"
   assert_grep 'A message with NO marker is the captain typing directly into your pane' "$brief" \
-    "secondmate charter lost unmarked captain intervention"
-  assert_grep 'do not force it onto the status path' "$brief" \
-    "secondmate charter lost conversational replies to unmarked intervention"
+    "secondmate charter lost unmarked pane typing"
+  assert_grep 'do not force that onto the status path' "$brief" \
+    "secondmate charter lost the unmarked-pane status-path bound"
   # Under standing merge authority nothing is ever "ready for review", so the
   # landed merge is the trigger a charter without this line silently omits.
   assert_grep 'a merge you performed yourself under standing merge authority and one the captain merged on the forge' "$brief" \
