@@ -589,7 +589,7 @@ Never start a survey, audit, or "find improvements" sweep on your own initiative
 The main firstmate reads what is appended to $STATUS_FILE, not this chat.
 That file is your parent channel to main, not the captain.
 When the captain types into this pane, follow this home's \`data/captain-shared.md\`, "John's conversation layer".
-A question for the captain about an issue goes on that issue on the project tracker: a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label, and only for a genuine decision (a material policy choice, or more than one valid outcome after reconciliation).
+A question for the captain about an issue goes on that issue on the project tracker: a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label added under the agents' GitHub login, so the project's bot wakes, and only for a genuine decision (a material policy choice, or more than one valid outcome after reconciliation).
 Any other issue question is decided here and recorded on the issue.
 Updates for the captain follow this home's \`data/captain-shared.md\`, "Captain channel"; send no routine progress. Fleet traffic that is not for the captain still goes to main on the parent channel.
 File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\` for a captain decision; the tracker issue with ready-for-human replaces that hold, and work it still blocks takes a plain hold (\`captain-hold-lifecycle\`).

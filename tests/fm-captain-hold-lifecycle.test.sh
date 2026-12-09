@@ -915,7 +915,17 @@ test_completion_gate_accepts_a_question_carrier() {
     | grep -F 'captain-held [key=route]: tracked by https://github.com/sample/repo/issues/12' >/dev/null \
     || fail "the transfer line does not name the carrier"
   run_captain "$home" verify "$id" >/dev/null || fail "verify refused a carrier-only inventory"
-  pass "the completion gate accepts an issue, local issue file, or firstmate-bot mail carrier without a held task"
+  printf 'needs-decision [key=access]: choose open or restricted sample access\n' >> "$home/state/$id.status"
+  if run_captain "$home" complete "$id" --none > "$home/later.out" 2> "$home/later.err"; then
+    fail "--none let an earlier carrier absorb a question this pass never put on it"
+  fi
+  run_captain "$home" complete "$id" --carrier msg_c3d4 >/dev/null \
+    || fail "completion refused a new carrier for a later question"
+  mv "$issue" "$issue.moved"
+  if run_captain "$home" verify "$id" > "$home/gone.out" 2> "$home/gone.err"; then
+    fail "verify passed a recorded local issue file that no longer exists"
+  fi
+  pass "the completion gate accepts an issue, local issue file, or firstmate-bot mail carrier without a held task, and re-checks it"
 }
 
 # The recorded-answer rule: answering closes with the captain's exact words, an

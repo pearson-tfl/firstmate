@@ -832,7 +832,7 @@ test_secondmate_no_projects_charter() {
     "secondmate charter did not distinguish main from the captain"
   assert_grep 'When the captain types into this pane, follow this home' "$brief" \
     "secondmate charter lost its pane-relay rule"
-  assert_grep 'a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label, and only for a genuine decision' "$brief" \
+  assert_grep "a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label added under the agents' GitHub login, so the project's bot wakes, and only for a genuine decision" "$brief" \
     "secondmate charter did not route genuine issue decisions to the tracker"
   assert_grep 'Any other issue question is decided here and recorded on the issue.' "$brief" \
     "secondmate charter did not keep non-decision issue questions local"

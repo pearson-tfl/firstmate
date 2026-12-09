@@ -160,10 +160,11 @@
 # captain-held task id. A carrier is an https tracker-issue URL (a path ending
 # in /issues/<n>), an absolute path to an existing local tracker issue file, or
 # a firstmate-bot mail id (msg_<alphanumerics>); it is checked for that shape,
-# unioned into `decision_carriers=`, and needs no backlog row.
+# unioned into `decision_carriers=`, and needs no backlog row. `verify` re-checks
+# each recorded carrier, so a local issue file that has since gone fails it.
 # `--none` is an explicit semantic attestation that the just-reviewed surface
 # has no unresolved captain call, and is refused while the origin still has an
-# open keyed status decision. With a non-empty inventory, every listed task is
+# open keyed status decision, whatever an earlier pass recorded. With a non-empty inventory, every listed task is
 # verified durable (docs/captain-hold-lifecycle.md owns the inventory checks),
 # is never the origin itself, and, when `hold --origin` recorded one, was held
 # for this origin; a hold with no recorded origin is accepted on durability
@@ -2006,7 +2007,9 @@ reconcile_note() {
   printf 'still-open: %s\n' "$id"
 }
 
-# A carrier names where a captain question waits; shape only, never fetched.
+# A carrier names where a captain question waits.
+# shortcut: checked for shape, never fetched, because bot mail ids have no
+# readable store here; fetch tracker issues if a stale URL ever slips through.
 validate_carrier() {  # <ref>
   case $1 in
     *[,[:space:]]*) ;;
@@ -2079,7 +2082,8 @@ EOF
 
   status_file="$STATE/$origin.status"
   open=$(status_open_decisions "$status_file")
-  if [ -n "$open" ] && [ -z "$keys" ] && [ -z "$carriers" ]; then
+  # An earlier pass's inventory never carries a question this pass did not name.
+  if [ -n "$open" ] && [ -z "$supplied$supplied_carriers" ]; then
     fail "origin $origin still has open captain decisions in its status stream; name the carrier of what remains with --carrier, or answer them, before attesting --none"
   fi
   inventory=$(printf '%s\n' "$keys" "$carriers" | sed '/^$/d' | paste -sd, -)
@@ -2150,6 +2154,12 @@ command_verify() {
 $(printf '%s\n' "$keys" | tr ',' '\n')
 EOF
   fi
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    validate_carrier "$entry"
+  done <<EOF
+$(meta_value "$meta" decision_carriers | tr ',' '\n')
+EOF
   open=$(status_open_decisions "$STATE/$origin.status")
   while IFS=$'\t' read -r key _verb _summary; do
     [ -n "$key" ] || continue
