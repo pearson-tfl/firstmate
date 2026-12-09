@@ -1152,16 +1152,23 @@ EOF
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 
+write_context_fixture() {  # <home>
+  local home=$1
+  mkdir -p "$home/mate/state" "$home/account/projects/current" "$home/account/projects/other"
+  fm_write_meta "$home/state/mate.meta" \
+    "kind=secondmate" "harness=claude" "home=$home/mate" \
+    "account_root=$home/account" "agent_session_id=old-session"
+  printf 'current-session\n' > "$home/mate/state/.lock-session"
+  printf '%s\n' '{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":123,"cache_read_input_tokens":20000,"cache_creation_input_tokens":456}}}' \
+    > "$home/account/projects/current/current-session.jsonl"
+}
+
 test_secondmate_context_order_line() {
   local home fakebin out
   home=$(make_home context-order-line)
   fakebin=$(make_fakebin "$home")
-  mkdir -p "$home/mate/state" "$home/account/projects/project-key"
-  fm_write_meta "$home/state/mate.meta" \
-    "kind=secondmate" "harness=claude" "home=$home/mate" \
-    "account_root=$home/account"
-  printf 'current-session\n' > "$home/mate/state/.lock-session"
-  cat > "$home/account/projects/project-key/current-session.jsonl" <<'JSONL'
+  write_context_fixture "$home"
+  cat > "$home/account/projects/current/current-session.jsonl" <<'JSONL'
 {"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":10001,"cache_read_input_tokens":130000,"cache_creation_input_tokens":10000,"output_tokens":999999}}}
 JSONL
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
@@ -1177,15 +1184,11 @@ JSONL
   pass "snapshot and fleet view flag Claude secondmate at its context policy order line"
 }
 
-test_secondmate_context_resets_and_unknowns() {
-  local home fakebin out transcript case_name
+test_secondmate_context_resets_and_override() {
+  local home fakebin out transcript
   home=$(make_home context-resets)
   fakebin=$(make_fakebin "$home")
-  mkdir -p "$home/mate/state" "$home/account/projects/current" "$home/account/projects/other"
-  fm_write_meta "$home/state/mate.meta" \
-    "kind=secondmate" "harness=claude" "home=$home/mate" \
-    "account_root=$home/account" "agent_session_id=old-session"
-  printf 'current-session\n' > "$home/mate/state/.lock-session"
+  write_context_fixture "$home"
   transcript="$home/account/projects/current/current-session.jsonl"
   printf '%s\n' '{"type":"assistant","sessionId":"old-session","message":{"usage":{"input_tokens":999999}}}' \
     > "$home/account/projects/other/old-session.jsonl"
@@ -1212,25 +1215,33 @@ JSONL
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
   printf '%s' "$out" | jq -e '.tasks[] | select(.id == "ship") | .context == null' \
     >/dev/null || fail "ordinary workers must not receive a secondmate context verdict"
+  pass "context respects compaction, current session and the home override"
+}
+
+test_secondmate_context_unknowns() {
+  local home fakebin out transcript case_name
   for case_name in no-usage missing-transcript unsupported remote bad-config new-session ambiguous; do
+    home=$(make_home "context-unknown-$case_name")
+    fakebin=$(make_fakebin "$home")
+    write_context_fixture "$home"
+    transcript="$home/account/projects/current/current-session.jsonl"
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+    printf '%s' "$out" | jq -e '.tasks[0].context | .status == "within_limit" and .tokens == 20579 and .limit_tokens == 150000' \
+      >/dev/null || fail "$case_name must start with independently valid context evidence: $out"
     case "$case_name" in
       no-usage) printf '{"type":"system","subtype":"compact_boundary"}\n' > "$transcript" ;;
-      missing-transcript) rm -f "$transcript" ;;
-      unsupported) fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=pi" "home=$home/mate" ;;
-      remote) fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=claude" "home=$home/mate" "remote_host=unreachable" ;;
-      bad-config)
-        fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=claude" "home=$home/mate" "account_root=$home/account"
-        printf 'not-a-limit\n' > "$home/config/secondmate-context-limit"
+      missing-transcript) mv "$transcript" "$home/missing-current.jsonl" ;;
+      unsupported)
+        fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=pi" \
+          "home=$home/mate" "account_root=$home/account"
         ;;
-      new-session)
-        printf '150000\n' > "$home/config/secondmate-context-limit"
-        printf 'next-session\n' > "$home/mate/state/.lock-session"
+      remote)
+        fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=claude" \
+          "home=$home/mate" "account_root=$home/account" "remote_host=unreachable"
         ;;
-      ambiguous)
-        printf 'current-session\n' > "$home/mate/state/.lock-session"
-        printf '{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":2}}}\n' > "$transcript"
-        cp "$transcript" "$home/account/projects/other/current-session.jsonl"
-        ;;
+      bad-config) printf 'not-a-limit\n' > "$home/config/secondmate-context-limit" ;;
+      new-session) printf 'next-session\n' > "$home/mate/state/.lock-session" ;;
+      ambiguous) cp "$transcript" "$home/account/projects/other/current-session.jsonl" ;;
     esac
     out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
     printf '%s' "$out" | jq -e '.tasks[] | select(.id == "mate") | .context | .status == "unknown" and .tokens == null' \
@@ -1238,11 +1249,12 @@ JSONL
     out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
     assert_contains "$out" '[context unknown]' "$case_name must render unknown"
   done
-  pass "context respects compaction, current session and home limit; unsupported and unavailable evidence stays unknown"
+  pass "each unsupported or unavailable case independently changes known context to unknown"
 }
 
 fm_test_run \
-  test_secondmate_context_resets_and_unknowns \
+  test_secondmate_context_unknowns \
+  test_secondmate_context_resets_and_override \
   test_secondmate_context_order_line \
   test_empty_fleet_json \
   test_fixture_snapshot_json \

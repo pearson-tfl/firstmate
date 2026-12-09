@@ -11,8 +11,8 @@ projects/*/<session-id>.jsonl must exist under the recorded account root.
 Output is one context object: status over_limit (tokens >= limit_tokens),
 within_limit, or unknown; tokens and session_id are null without evidence.
 source identifies claude-transcript or none; reason explains unknown evidence.
-The optional limit file is a positive decimal integer, default 150000 when
-absent. Invalid or unreadable configuration makes the verdict unknown.
+The limit-file configuration contract is owned by docs/configuration.md,
+"Secondmate context flag".
 Context is the maximum input + cache-read + cache-creation usage in the final
 200 records after the latest compact_boundary. Output tokens never count.
 Missing, malformed, sidechain-only, or usage-free evidence is unknown, not zero.
