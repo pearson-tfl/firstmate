@@ -655,7 +655,7 @@
 #                  a secondmate loads it beside its two primary extensions)
 #     __PITURNEND__ absolute path to .pi/extensions/fm-primary-turnend-guard.ts in a pi secondmate home
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
-#     __OMPBIN__   quoted concrete omp executable path resolved from PATH
+#     __OMPBIN__   quoted omp path from PATH or the default ~/.bun/bin install
 #     __OMPPROFILE__ optional ` --profile '<name>'` from the selected omp profile
 #                  pin (supplies its own leading space, empty otherwise)
 #     __OMPEXT__   absolute path to state/<task-id>.omp-ext.ts (omp busy-state extension,
@@ -3763,10 +3763,21 @@ cursor)
   fi
   ;;
 omp)
-  OMP_BIN=$(resolve_pi_executable omp) || {
-    echo "error: omp executable not found on PATH; install Oh My Pi or select a different verified harness" >&2
+  OMP_BIN=$(resolve_pi_executable omp) \
+    || OMP_BIN=$(PATH="$PATH:$HOME/.bun/bin" resolve_pi_executable omp) || {
+    echo "error: omp executable not found on PATH or in ~/.bun/bin; install Oh My Pi or select a different verified harness" >&2
     exit 1
   }
+  # PATH wins over the default Bun install. The supervisor and target terminal
+  # can have different PATHs; a script install needs Bun even with an absolute
+  # omp path. Preserve just the resolved tool directories, not the entire
+  # supervisor environment, in both catalog preflight and the delivered launch.
+  OMP_LAUNCH_PATH=$(dirname "$OMP_BIN")
+  if OMP_BUN_BIN=$(resolve_pi_executable bun) \
+    || OMP_BUN_BIN=$(PATH="$PATH:$HOME/.bun/bin" resolve_pi_executable bun); then
+    OMP_LAUNCH_PATH="$OMP_LAUNCH_PATH:$(dirname "$OMP_BUN_BIN")"
+  fi
+  export PATH="$OMP_LAUNCH_PATH:$PATH"
   OMP_WORKER_CFG="$FM_ROOT/.omp/fm-worker-overlay.yml"
   [ -f "$OMP_WORKER_CFG" ] || {
     echo "error: omp worker posture overlay missing at $OMP_WORKER_CFG; a worker launched without it can park on the captain's own approval or plan-mode settings" >&2
@@ -8236,6 +8247,7 @@ omp)
   OMPPROFILE=
   [ -z "$OMP_PROFILE_PIN" ] || OMPPROFILE=" --profile $(shell_quote "$OMP_PROFILE_PIN")"
   LAUNCH=${LAUNCH//__OMPPROFILE__/$OMPPROFILE}
+  LAUNCH="export PATH=$(shell_quote "$OMP_LAUNCH_PATH"):\"\$PATH\"; $LAUNCH"
   ;;
 devin)
   LAUNCH=${LAUNCH//__DEVINBIN__/"$(shell_quote "$DEVIN_BIN")"}

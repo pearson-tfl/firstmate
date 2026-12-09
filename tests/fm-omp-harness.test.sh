@@ -373,6 +373,42 @@ run_omp_secondmate_spawn() {  # <world> <spawn-args...>
     "$ROOT/bin/fm-spawn.sh" sm "$world/sm" "$@" 2>&1
 }
 
+test_secondmate_omp_launch_survives_a_minimal_terminal_path() {
+  local world out status launch supervisor_path install=${1:-path}
+  world=$(make_omp_secondmate_world "secondmate-omp-path-$install")
+  mkdir -p "$world/user/.bun/bin"
+  cat > "$world/user/.bun/bin/bun" <<'SH'
+#!/bin/sh
+exec /bin/bash "$@"
+SH
+  cat > "$world/fake/fakebin/omp" <<'SH'
+#!/usr/bin/env bun
+command -v omp
+printf 'omp replacement started\n'
+SH
+  chmod +x "$world/user/.bun/bin/bun" "$world/fake/fakebin/omp"
+  supervisor_path="$world/user/.bun/bin:/usr/bin:/bin"
+  if [ "$install" = default ]; then
+    mv "$world/fake/fakebin/omp" "$world/user/.bun/bin/omp"
+    supervisor_path=/usr/bin:/bin
+  fi
+  # The target shell sees neither executable. In the default-install case the
+  # supervisor also lacks ~/.bun/bin, as a non-login restart process can.
+  out=$(HOME="$world/user" PATH="$supervisor_path" \
+    run_omp_secondmate_spawn "$world" omp --secondmate); status=$?
+  expect_code 0 "$status" "omp supervisor preflight should succeed: $out"
+  launch=$(cat "$world/launch.log")
+  out=$(env -i HOME="$world/user" PATH=/usr/bin:/bin /bin/bash -c "$launch" 2>&1); status=$?
+  expect_code 0 "$status" "omp must start in a terminal lacking the supervisor PATH: $out"
+  if [ "$install" = default ]; then
+    assert_contains "$out" "$world/user/.bun/bin/omp" "replacement tools must resolve the default install"
+  else
+    assert_contains "$out" "$world/fake/fakebin/omp" "replacement tools must resolve omp too"
+  fi
+  assert_contains "$out" 'omp replacement started' "the script-installed omp did not reach its entry point"
+  pass "omp secondmate starts with its executable and Bun available on a minimal terminal PATH"
+}
+
 test_secondmate_omp_profile_pin() {
   # A pinned local omp secondmate launches under its own omp profile: the flag
   # follows the executable, the catalog check reads that profile (the model
@@ -1286,6 +1322,8 @@ test_handoff_retry_queues_an_omp_delivery() {
   pass "omp hand-back: an unacknowledged hand-back retries through the extension's delivery queue"
 }
 
+test_secondmate_omp_launch_survives_a_minimal_terminal_path
+test_secondmate_omp_launch_survives_a_minimal_terminal_path default
 test_detection_anchored_name_and_marker_precedence
 test_lock_identity_and_liveness_classification
 test_spawn_launch_line_and_worker_wiring
