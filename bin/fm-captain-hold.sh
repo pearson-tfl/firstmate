@@ -163,7 +163,8 @@
 # carrier: a GitHub issue must carry the ready-for-human label, a local issue
 # file's first `Status:` line must read `Status: ready-for-human`, and another
 # https tracker is refused as unreadable. A mail id counts only when the home's
-# sent-mail log, state/bot-mail-sent.log, records it: the sender appends one
+# sent-mail log, state/bot-mail-sent.log, records it: the sender (in this fork's
+# estate, Agent-Harness-Reconfig ops/bot-mail/bot_mail.py) appends one
 # line per send, `<epoch-seconds> <msg_id> <recipient>` separated by single
 # spaces (for example `1796842818 msg_fa20cb9cd863 bot:firstmate`), and the gate
 # requires a line naming that id with recipient `bot:firstmate`. With no log,

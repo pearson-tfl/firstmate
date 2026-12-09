@@ -140,7 +140,7 @@ Scout teardown calls the read-only `verify` subcommand after checking for the re
 `verify` checks three things:
 
 - The recorded attestation exists.
-- Every recorded inventory entry still passes the [completion inventory checks](#recording-a-reviewed-inventory-complete).
+- Every recorded captain-held task still passes the [completion inventory checks](#recording-a-reviewed-inventory-complete), and every recorded carrier still has its shape, with a local issue file still present; `verify` does not re-read a carrier's label, which moves on once the captain answers.
 - No keyed status decision opened after the last `complete`.
 
 A keyed status decision opened after the last `complete` makes `verify` fail, and re-running `complete` is the repair.

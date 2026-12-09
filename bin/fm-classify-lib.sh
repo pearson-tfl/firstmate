@@ -1042,9 +1042,9 @@ EOF
 # nothing at all when no line in the stream ever stated a transition for it.
 #
 # The distinction between the two closing verbs is the whole point: a
-# `captain-held` close is the VERIFIED handoff to a durable captain-held task
-# (fm-captain-hold.sh complete writes it only after verifying that task), so the
-# structured row staying open afterwards is correct. A `resolved` close claims
+# `captain-held` close is the VERIFIED handoff to a durable captain-held task or
+# a carrier (fm-captain-hold.sh complete writes it only after verifying them), so
+# a structured row staying open afterwards is correct. A `resolved` close claims
 # the question is settled outright, so a structured row still open behind it is a
 # contradiction between the two records - see fm-captain-hold.sh's `diverged`.
 #
