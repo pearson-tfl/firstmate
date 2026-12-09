@@ -657,6 +657,7 @@ The [`secondmate-provisioning` skill](../.agents/skills/secondmate-provisioning/
 A live remote second mate is restarted with `relaunch`, which runs the ordinary [control plane](agent-control.md) on that host.
 The endpoint record there was written by a host-local launch and carries no remote placement.
 So the transaction, its checkpoint, and its postconditions are the local ones.
+`stop` runs that plane's `exit` there; the parent reaches it through [`bin/fm-secondmate-stop.sh`](../bin/fm-secondmate-stop.sh), which also records the captain stop that keeps liveness from relaunching the mate.
 
 The primary passes `<harness> <model|default|-> <effort|default|->` explicitly, using `default` when an axis has no parent pin.
 It passes them explicitly because `config/secondmate-harness` is not inherited into a second mate's home, and the file on that host belongs to a different home.

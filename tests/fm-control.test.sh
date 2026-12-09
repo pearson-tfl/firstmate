@@ -200,6 +200,7 @@ case "${1:-}" in
   list-windows)
     if [ -f "$D/windows" ]; then cat "$D/windows"; fi
     exit 0 ;;
+  kill-window) printf '%s\n' "$*" >> "$D/killed"; exit 0 ;;
 esac
 exit 0
 SH
@@ -1042,6 +1043,40 @@ test_already_stopped_exit_is_idempotent() {
   pass "fm-control exit: an already-stopped agent is idempotent success with no bytes sent"
 }
 
+test_secondmate_stop_records_the_captain_stop_then_exits() {
+  local dir out rc stop="$ROOT/bin/fm-secondmate-stop.sh"
+  dir=$(new_case captain-stop)
+  add_task "$dir" sm1 claude secondmate
+  add_task "$dir" t1 claude
+  printf 'fm-sm1\nfm-t1\n' > "$dir/fake/windows"
+  alive_as "$dir" claude
+
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" "$stop" t1 2>&1); rc=$?
+  expect_code 1 "$rc" "stopping a non-secondmate task should refuse"
+  [ ! -e "$dir/home/state/.secondmate-stopped-t1" ] || fail "a refused stop wrote a captain-stop record"
+  [ -z "$(literals "$dir")" ] || fail "a refused stop typed into the pane: $(literals "$dir")"
+
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 FM_CONTROL_EXIT_WAIT=0.05 \
+    "$stop" sm1 2>&1); rc=$?
+  expect_code 0 "$rc" "stopping a live local secondmate should succeed: $out"
+  [ -f "$dir/home/state/.secondmate-stopped-sm1" ] || fail "the stop did not write the captain-stop record"
+  assert_contains "$(literals "$dir")" "/exit" "the stop should exit the agent through the control plane"
+  [ -f "$dir/home/state/sm1.meta" ] || fail "the stop removed the task record"
+  [ -d "$dir/wt-sm1" ] || fail "the stop removed the worktree"
+  assert_contains "$(cat "$dir/fake/killed" 2>/dev/null)" "fm-sm1" \
+    "the stop should close the agent-less window so the ordinary spawn can wake the mate"
+  assert_contains "$out" "bin/fm-spawn.sh sm1 --secondmate" "the stop should name the wake command"
+
+  : > "$dir/fake/literal"
+  printf 'fm-t1\n' > "$dir/fake/windows"
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" "$stop" sm1 2>&1); rc=$?
+  expect_code 0 "$rc" "stopping an already-stopped secondmate should succeed: $out"
+  assert_contains "$out" "already-stopped sm1" "a repeat stop should report the mate already stopped"
+  [ -z "$(literals "$dir")" ] || fail "a repeat stop typed into the pane: $(literals "$dir")"
+  pass "fm-secondmate-stop: records the captain stop, exits a local mate, keeps everything, and is idempotent"
+}
+
 test_missing_tmux_endpoint_refuses_rather_than_claiming_a_stop() {
   local dir out rc
   dir=$(new_case gone)
@@ -1491,6 +1526,7 @@ test_verb_allowlist_is_closed
 test_resume_is_refused_with_its_reason
 test_relaunch_only_flags_are_rejected_on_other_verbs
 test_already_stopped_exit_is_idempotent
+test_secondmate_stop_records_the_captain_stop_then_exits
 test_missing_tmux_endpoint_refuses_rather_than_claiming_a_stop
 test_interrupt_refuses_when_no_agent_runs
 test_ambiguous_endpoint_refuses

@@ -309,6 +309,7 @@ phase_teardown() {
   printf 'confirmed:%s\n' "$corr" > "$HOME_DIR/state/.backlog-handoff-design.wake-pending"
   printf '%s\tattempt\n' "$(date +%s)" > "$HOME_DIR/state/.secondmate-relaunch-design"
   printf '%s\tdead\n' "$(date +%s)" > "$HOME_DIR/state/.secondmate-relaunch-bound-design"
+  printf '%s\tcaptain\n' "$(date +%s)" > "$HOME_DIR/state/.secondmate-stopped-design"
   : > "$HOME_DIR/state/.secondmate-down-noted-design"
   : > "$LOG"
   teardown_out=$(PATH="$FAKEBIN:$PATH" FM_HOME="$HOME_DIR" FM_FAKE_TMUX_LOG="$LOG" FM_FAKE_TMUX_CAPTURE="$PANE" \
@@ -325,6 +326,8 @@ phase_teardown() {
     "teardown left the relaunch ledger a same-id replacement would inherit"
   assert_absent "$HOME_DIR/state/.secondmate-relaunch-bound-design" \
     "teardown left the relaunch park marker a same-id replacement would inherit"
+  assert_absent "$HOME_DIR/state/.secondmate-stopped-design" \
+    "teardown left the captain-stop record a same-id replacement would inherit"
   assert_absent "$HOME_DIR/state/.secondmate-down-noted-design" \
     "teardown left the down-episode marker that would silence a same-id replacement's emergency note"
   assert_absent "$HOME_DIR/state/.secondmate-liveness-design.lock" \

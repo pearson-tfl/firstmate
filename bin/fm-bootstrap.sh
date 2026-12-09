@@ -815,6 +815,11 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 # this function keeps this sweep's exact reporting.
 secondmate_liveness_one() {  # <meta> <id>
   local meta=$1 id=$2
+  if fm_secondmate_stopped "$id" || [ -e "$STATE/.secondmate-relaunch-bound-$id" ]; then
+    [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] \
+      || echo "BOOTSTRAP_INFO: secondmate $id stopped by captain; not relaunched (wake: bin/fm-spawn.sh $id --secondmate)"
+    return 0
+  fi
   if ! fm_secondmate_liveness_lock "$id"; then
     echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_LOCK_REASON"
     return 0

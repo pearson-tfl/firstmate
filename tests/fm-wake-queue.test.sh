@@ -3488,6 +3488,30 @@ test_secondmate_liveness_tick_relaunches_dead_endpoint_once() {
   pass "watch liveness: a dead secondmate is relaunched once, ledgered, and quiet afterwards"
 }
 
+test_secondmate_liveness_tick_leaves_captain_stopped_mate_down() {
+  local dir state pid
+  dir=$(make_secondmate_liveness_case liveness-stopped)
+  state="$dir/state"
+  printf '%s\tcaptain\n' "$(date +%s)" > "$state/.secondmate-stopped-sm1"
+
+  run_liveness_leg "$dir" stopped FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
+  sleep 4
+  is_live_non_zombie "$pid" \
+    || fail "the watcher woke over a captain-stopped mate: $(cat "$dir/watch-stopped.out" "$dir/watch-stopped.err")"
+  kill_liveness_leg "$pid"
+  [ -e "$state/.secondmate-liveness-tick" ] || fail "the stopped-mate leg never reached the liveness tick"
+  [ ! -s "$dir/tmux.log" ] || fail "a captain-stopped mate was killed or relaunched: $(cat "$dir/tmux.log")"
+  [ ! -s "$state/.wake-queue" ] || fail "a captain-stopped mate queued a wake: $(cat "$state/.wake-queue")"
+  [ ! -e "$state/.secondmate-relaunch-sm1" ] || fail "a captain-stopped mate was ledgered"
+  [ ! -e "$state/.secondmate-down-noted-sm1" ] || fail "a captain-stopped mate got a down note"
+  ! grep -rqF 'second mate sm1 is down' "$state/inbox" 2>/dev/null \
+    || fail "a captain-stopped mate posted an emergency inbox note"
+  ! grep -F 'secondmate sm1 liveness' "$state/.watch-triage.log" >/dev/null 2>&1 \
+    || fail "a captain-stopped mate logged a liveness line every tick: $(cat "$state/.watch-triage.log")"
+  [ -e "$state/.secondmate-stopped-sm1" ] || fail "the watcher removed the captain-stop record"
+  pass "watch liveness: a captain-stopped mate is neither probed, relaunched, nor noted"
+}
+
 test_secondmate_liveness_tick_relaunches_missing_endpoint() {
   local dir state pid out
   dir=$(make_secondmate_liveness_case liveness-missing)
@@ -4034,6 +4058,7 @@ test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
 test_secondmate_down_note_with_default_home
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
+test_secondmate_liveness_tick_leaves_captain_stopped_mate_down
 test_secondmate_liveness_tick_relaunches_missing_endpoint
 test_secondmate_liveness_tick_rebinds_orca_seat_resumed_in_a_new_terminal
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking

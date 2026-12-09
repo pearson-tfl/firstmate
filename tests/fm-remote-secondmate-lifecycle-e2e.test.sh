@@ -1353,6 +1353,35 @@ cp "$WATCH_STATE/ios.meta" "$PARENT/state/ios.meta"
 cp "$WATCH_STATE/.remote-inherit-ios.generation" "$PARENT/state/" 2>/dev/null || true
 pass "watch liveness: a dead remote secondmate is auto-relaunched on its own host with one wake"
 
+# --- captain stop and wake of a remote secondmate ----------------------------
+# The parent's stop command records the captain stop, then runs the host-local
+# control plane's exit through the remote stop verb. The fixture's agent cannot
+# model its own exit, so the pane is made agent-free first and the host-local
+# exit proves its already-stopped postcondition. The next startup sweep must
+# leave the stopped mate down, and the ordinary spawn must wake it.
+jq --arg p "$(sed -n 's/^herdr_pane_id=//p' "$remote_route_meta")" \
+  '.typed |= with_entries(select(.key != $p)) | .working |= with_entries(select(.key != $p))' \
+  "$HERDR_STATE" > "$TMP_ROOT/herdr-stop.json" && mv "$TMP_ROOT/herdr-stop.json" "$HERDR_STATE"
+STOP_OUT=$(remote_env "$ROOT/bin/fm-secondmate-stop.sh" ios 2>&1) \
+  || fail "the remote captain stop failed: $STOP_OUT"
+assert_contains "$STOP_OUT" 'already-stopped ios' "the remote stop did not run the host-local control-plane exit"
+assert_present "$PARENT/state/.secondmate-stopped-ios" "the remote stop did not record the captain stop in the parent"
+assert_present "$REMOTE_HOME/state/parent-route/ios.meta" "the remote stop removed the host-local endpoint record"
+tabs_before=$(grep -c '^tab create' "$HERDR_LOG" || true)
+BOOT_STOPPED=$(remote_env "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+assert_not_contains "$BOOT_STOPPED" 'SECONDMATE_LIVENESS: secondmate ios:' \
+  "the startup sweep reported a captain-stopped remote mate"
+[ "$(grep -c '^tab create' "$HERDR_LOG" || true)" -eq "$tabs_before" ] \
+  || fail "the startup sweep relaunched a captain-stopped remote mate"
+[ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = dead ] \
+  || fail "the captain-stopped remote mate did not stay down across the startup sweep"
+WAKE_OUT=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate 2>&1) \
+  || fail "the ordinary spawn did not wake the stopped remote mate: $WAKE_OUT"
+assert_absent "$PARENT/state/.secondmate-stopped-ios" "waking the remote mate left its captain-stop record"
+[ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
+  || fail "the woken remote mate did not read alive"
+pass "captain stop: a remote mate stops through its host, stays down at startup, and wakes with the ordinary spawn"
+
 # Host loss mid-supervision is never evidence of death: the same tick on an
 # unreachable route probes, preserves, and stays silent.
 WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
@@ -1534,6 +1563,7 @@ FM_HOME="$PARENT" bash -c '
 printf 'confirmed:%s\n' "$retired_wake_corr" > "$PARENT/state/.backlog-handoff-ios.wake-pending"
 printf '%s\tattempt\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-ios"
 printf '%s\tdead\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-bound-ios"
+printf '%s\tcaptain\n' "$(date +%s)" > "$PARENT/state/.secondmate-stopped-ios"
 : > "$PARENT/state/.secondmate-down-noted-ios"
 liveness_lock="$PARENT/state/.secondmate-liveness-ios.lock"
 # The link is published before the claim finishes; signal only after acquire.
@@ -1648,6 +1678,8 @@ assert_absent "$PARENT/state/.secondmate-relaunch-ios" \
   "remote retirement left the relaunch ledger a same-id replacement would inherit"
 assert_absent "$PARENT/state/.secondmate-relaunch-bound-ios" \
   "remote retirement left the relaunch park marker a same-id replacement would inherit"
+assert_absent "$PARENT/state/.secondmate-stopped-ios" \
+  "remote retirement left the captain-stop record a same-id replacement would inherit"
 assert_absent "$PARENT/state/.secondmate-down-noted-ios" \
   "remote retirement left the down-episode marker that would silence a same-id replacement's emergency note"
 assert_absent "$liveness_lock" "remote retirement left its liveness lock behind"

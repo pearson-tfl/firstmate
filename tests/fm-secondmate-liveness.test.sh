@@ -627,6 +627,53 @@ test_sweep_leaves_alive_secondmate_untouched() {
   pass "sweep: an already-live secondmate is untouched and distinguishable in verbose diagnostics"
 }
 
+test_sweep_leaves_captain_stopped_secondmate_down() {
+  local w fb tmuxfb log out marker
+  for marker in .secondmate-stopped-sm1 .secondmate-relaunch-bound-sm1; do
+    w=$(new_world "sweep-stopped$marker")
+    add_sm_home "$w" sm1 firstmate:fm-sm1
+    fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+    log="$w/calls.log"; : > "$log"
+    printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/$marker"
+
+    out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+    [ ! -s "$log" ] || fail "a mate held by $marker was killed or relaunched: $(cat "$log")"
+    assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" "a mate held by $marker should stay silent by default"
+    assert_not_contains "$out" "stopped by captain" "a mate held by $marker should stay silent by default"
+    [ ! -e "$w/home/state/.secondmate-relaunch-sm1" ] || fail "a mate held by $marker gained a relaunch attempt"
+    [ ! -e "$w/home/state/.secondmate-down-noted-sm1" ] || fail "a mate held by $marker gained a down note"
+
+    out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BOOTSTRAP_VERBOSE_FACTS=1)
+    [ "$(printf '%s\n' "$out" | grep -c 'BOOTSTRAP_INFO: secondmate sm1 stopped by captain')" -eq 1 ] \
+      || fail "verbose diagnostics should give one captain-stop line for a mate held by $marker: $out"
+    assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" \
+      "verbose diagnostics should add no liveness diagnostic for a mate held by $marker"
+    [ ! -s "$log" ] || fail "verbose reporting touched a mate held by $marker: $(cat "$log")"
+  done
+  pass "sweep: a captain-stopped mate, or one behind a legacy bound marker, is never relaunched"
+}
+
+test_ordinary_spawn_wakes_a_captain_stopped_secondmate() {
+  local w fb tmuxfb log out
+  w=$(new_world wake-stopped)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+  printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/.secondmate-stopped-sm1"
+
+  out=$(PATH="$tmuxfb:$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w/home" \
+    FM_TEST_PANE_CMD=missing FM_TMUX_CALL_LOG="$log" \
+    "$ROOT/bin/fm-spawn.sh" sm1 --secondmate 2>&1) || fail "the ordinary spawn did not wake the stopped mate: $out"
+  [ ! -e "$w/home/state/.secondmate-stopped-sm1" ] || fail "waking the mate left its captain-stop record"
+  assert_contains "$(cat "$log")" "new-window" "the ordinary spawn did not relaunch the stopped mate"
+
+  # Back to the fixture's single recorded window, now holding a dead agent.
+  : > "$log"; rm -f "$log.windows" "$log.killed"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  assert_contains "$(cat "$log")" "new-window" "a woken mate did not rejoin the liveness guarantee"
+  pass "wake: the ordinary spawn clears the captain stop and the mate rejoins liveness"
+}
+
 test_sweep_respawns_authoritatively_missing_pi_secondmate() {
   local w fb tmuxfb log out
   w=$(new_world sweep-missing-pi)
@@ -996,6 +1043,8 @@ test_sweep_recovers_the_durable_secondmate_account
 test_sweep_serializes_distinct_secondmate_relaunches
 test_sweep_keeps_tmux_best_effort_kill_when_close_fails
 test_sweep_leaves_alive_secondmate_untouched
+test_sweep_leaves_captain_stopped_secondmate_down
+test_ordinary_spawn_wakes_a_captain_stopped_secondmate
 test_sweep_respawns_authoritatively_missing_pi_secondmate
 test_sweep_respawns_authoritatively_missing_pi_signed_secondmate
 test_sweep_never_acts_on_ambiguous_existing_process

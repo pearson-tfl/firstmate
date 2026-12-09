@@ -1884,6 +1884,7 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # it; a live probe ends the episode. Its outcome always follows: a relaunch
 # skipped because another relaunch holds the per-home lock is left to that
 # in-flight relaunch, and any other skip escalates as a failed relaunch.
+# A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
   [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
@@ -1897,6 +1898,7 @@ secondmate_liveness_tick() {
     id=${meta##*/}
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    ! fm_secondmate_stopped "$id" || continue
     fm_secondmate_liveness_lock "$id" || continue
     fm_secondmate_liveness_probe "$meta" "$id" poll
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"

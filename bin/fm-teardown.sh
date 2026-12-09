@@ -1231,7 +1231,7 @@ remote_secondmate_teardown() {
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" "$STATE/.turnend-surfaced-$ID" \
     "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-    "$STATE/.secondmate-down-noted-$ID"
+    "$STATE/.secondmate-stopped-$ID" "$STATE/.secondmate-down-noted-$ID"
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return "$rc"
 }
@@ -4154,7 +4154,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.crew-state-cache/$ID" \
   "$STATE/.crew-state-cache/$ID".mark.* \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-  "$STATE/.secondmate-down-noted-$ID"
+  "$STATE/.secondmate-stopped-$ID" "$STATE/.secondmate-down-noted-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.

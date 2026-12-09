@@ -100,6 +100,16 @@ fm_secondmate_liveness_unlock() {  # <id>
   fm_lock_release "$STATE/.control-$1.lock" 2>/dev/null || true
 }
 
+# The captain-stop record (.secondmate-stopped-<id>, written by
+# bin/fm-secondmate-stop.sh and cleared by fm-spawn.sh <id> --secondmate) marks
+# a mate the captain stopped on purpose: neither the bootstrap sweep nor the
+# watcher tick probes, notes, or relaunches it. The bootstrap sweep also honours
+# a standing .secondmate-relaunch-bound-<id> park marker the same way, which is
+# how hand-written park markers from before this record count as stopped.
+fm_secondmate_stopped() {  # <id>
+  [ -e "$STATE/.secondmate-stopped-$1" ] || [ -L "$STATE/.secondmate-stopped-$1" ]
+}
+
 fm_sm_live_first_line() {
   printf '%s\n' "$1" | sed -n '1s/[[:space:]]\{1,\}/ /g;1p'
 }

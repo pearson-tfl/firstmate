@@ -2563,6 +2563,8 @@ if [ "$RELAUNCH" -eq 0 ]; then
   spawn_require_relocated_queued_work
 fi
 if [ "$KIND" = secondmate ]; then
+  # Waking a mate is the captain's undo of bin/fm-secondmate-stop.sh.
+  [ "$PREFLIGHT_SECONDMATE" -eq 1 ] || rm -f "$STATE/.secondmate-stopped-$ID"
   if spawn_remote_secondmate "$ID"; then
     exit 0
   else
