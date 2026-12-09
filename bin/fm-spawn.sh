@@ -8247,7 +8247,7 @@ omp)
   OMPPROFILE=
   [ -z "$OMP_PROFILE_PIN" ] || OMPPROFILE=" --profile $(shell_quote "$OMP_PROFILE_PIN")"
   LAUNCH=${LAUNCH//__OMPPROFILE__/$OMPPROFILE}
-  LAUNCH="export PATH=$(shell_quote "$OMP_LAUNCH_PATH"):\"\$PATH\"; $LAUNCH"
+  LAUNCH="PATH=$(shell_quote "$OMP_LAUNCH_PATH"):\"\$PATH\" $LAUNCH"
   ;;
 devin)
   LAUNCH=${LAUNCH//__DEVINBIN__/"$(shell_quote "$DEVIN_BIN")"}

@@ -385,6 +385,10 @@ SH
 #!/usr/bin/env bun
 command -v omp
 printf 'omp replacement started\n'
+printf 'seat home=%s state=<%s> data=<%s> config=<%s> root=<%s> projects=<%s> supervision=%s primary=%s trace=%s\n' \
+  "${FM_HOME-unset}" "${FM_STATE_OVERRIDE-unset}" "${FM_DATA_OVERRIDE-unset}" \
+  "${FM_CONFIG_OVERRIDE-unset}" "${FM_ROOT_OVERRIDE-unset}" "${FM_PROJECTS_OVERRIDE-unset}" \
+  "${FM_SUPERVISION_MODEL-unset}" "${FM_PUBLIC_FOLLOWUP_PRIMARY_HOME-unset}" "${FM_TRACE_CONTEXT-unset}"
 SH
   chmod +x "$world/user/.bun/bin/bun" "$world/fake/fakebin/omp"
   supervisor_path="$world/user/.bun/bin:/usr/bin:/bin"
@@ -394,11 +398,15 @@ SH
   fi
   # The target shell sees neither executable. In the default-install case the
   # supervisor also lacks ~/.bun/bin, as a non-login restart process can.
-  out=$(HOME="$world/user" PATH="$supervisor_path" \
+  out=$(HOME="$world/user" PATH="$supervisor_path" FM_TRACE_CONTEXT=off \
     run_omp_secondmate_spawn "$world" omp --secondmate); status=$?
   expect_code 0 "$status" "omp supervisor preflight should succeed: $out"
   launch=$(cat "$world/launch.log")
-  out=$(env -i HOME="$world/user" PATH=/usr/bin:/bin /bin/bash -c "$launch" 2>&1); status=$?
+  out=$(env -i HOME="$world/user" PATH=/usr/bin:/bin \
+    FM_HOME=/inherited-primary FM_STATE_OVERRIDE=/inherited-state FM_DATA_OVERRIDE=/inherited-data \
+    FM_CONFIG_OVERRIDE=/inherited-config FM_ROOT_OVERRIDE=/inherited-root FM_PROJECTS_OVERRIDE=/inherited-projects \
+    FM_SUPERVISION_MODEL=persistent FM_TRACE_CONTEXT=on FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=/inherited-primary \
+    /bin/bash -c "$launch" 2>&1); status=$?
   expect_code 0 "$status" "omp must start in a terminal lacking the supervisor PATH: $out"
   if [ "$install" = default ]; then
     assert_contains "$out" "$world/user/.bun/bin/omp" "replacement tools must resolve the default install"
@@ -406,7 +414,9 @@ SH
     assert_contains "$out" "$world/fake/fakebin/omp" "replacement tools must resolve omp too"
   fi
   assert_contains "$out" 'omp replacement started' "the script-installed omp did not reach its entry point"
-  pass "omp secondmate starts with its executable and Bun available on a minimal terminal PATH"
+  assert_contains "$out" "seat home=$world/sm state=<> data=<> config=<> root=<> projects=<> supervision=extension primary=$world/home trace=off" \
+    "the replacement must receive its own seat environment, not the terminal's primary home"
+  pass "omp secondmate starts with its own seat environment and its tools on a minimal terminal PATH"
 }
 
 test_secondmate_omp_profile_pin() {
