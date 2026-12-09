@@ -70,7 +70,9 @@ try:
         print('error: Claude SessionStart receipt belongs to a retired generation', file=sys.stderr)
         sys.exit(76)
     output = [row for row in rows if not row.startswith('agent_session_id=')]
-    output.append('agent_session_id=' + session)
+    # Keep the PR tail intact for fm_pr_metadata_identity_parse.
+    position = next((i for i, row in enumerate(output) if row.startswith('pr=')), len(output))
+    output.insert(position, 'agent_session_id=' + session)
     target.write_text('\n'.join(output) + '\n')
 except (OSError, ValueError, TypeError, AttributeError) as error:
     print('error: cannot refresh Claude session: ' + str(error), file=sys.stderr)

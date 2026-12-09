@@ -868,6 +868,30 @@ test_missing_worktree_records_and_merges_against_forge_head() {
   pass "fm-pr-check and fm-pr-merge verify absent remote worktrees against the forge and still refuse unverified or corrupt paths"
 }
 
+test_claude_session_sync_preserves_merge_monitoring() {
+  local dir state gen sid out
+  dir=$(make_case claude-session-sync)
+  state="$dir/home/state"
+  gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" task-a) || fail "arm Claude relaunch"
+  sid=2831da70-42a0-4dd1-bf45-2945f5415381
+  write_task_meta "$dir"
+  printf 'harness=claude\nbusy_gen=%s\nagent_session_id=old\n' "$gen" >> "$state/task-a.meta"
+  run_check_entry "$dir" task-a https://github.com/o/r/pull/37 \
+    > "$dir/check.out" 2> "$dir/check.err" || fail "record PR before Claude relaunch"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "initial merge monitor was invalid"
+  printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s/%s.jsonl"}\n' \
+    "$sid" "$dir/wt" "$dir" "$sid" \
+    | python3 "$ROOT/bin/fm-launch-verify.py" record-claude "$state/task-a.launch-readback.json" "$gen" \
+    || fail "record relaunched Claude SessionStart"
+  bash "$ROOT/bin/fm-claude-session-sync.sh" "$state" task-a || fail "sync relaunched Claude session"
+  grep -qxF "agent_session_id=$sid" "$state/task-a.meta" || fail "session identity was not refreshed"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" \
+    || fail "Claude session sync invalidated the existing merge monitor"
+  out=$(FM_TEST_GH_STATE=MERGED run_poll "$dir") || fail "poll after Claude relaunch failed"
+  [ "$out" = merged ] || fail "merge monitor did not observe the recorded PR after Claude relaunch"
+  pass "Claude session sync preserves an already-recorded PR's merge monitoring"
+}
+
 test_valid_recording_and_merge_derivation() {
   local dir expected sidecar count rc
   dir=$(make_case valid-recording)
@@ -3869,6 +3893,7 @@ SH
   pass "device re-record publication waits without rewriting its registration"
 }
 
+test_claude_session_sync_preserves_merge_monitoring
 test_parser_matrix
 test_github_enterprise_config_resolution
 test_github_enterprise_hosts
