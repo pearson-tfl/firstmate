@@ -1336,6 +1336,20 @@ Changing this pin affects the next secondmate spawn or control-plane relaunch; t
 For a separate account choice for one local secondmate, see [per-secondmate account pins](#per-secondmate-account-pins).
 The regression coverage is in [`fm-secondmate-harness.test.sh`](../tests/fm-secondmate-harness.test.sh), [`fm-control-relaunch.test.sh`](../tests/fm-control-relaunch.test.sh), and [`fm-secondmate-restart.test.sh`](../tests/fm-secondmate-restart.test.sh).
 
+### Secondmate context flag (config/secondmate-context-limit)
+
+The heartbeat fleet review flags a secondmate at or above its seat-policy rotation order line, not the vendor context-window size.
+An optional local, gitignored `config/secondmate-context-limit` contains a positive decimal token count; absent means `150000`.
+The observing home's setting applies to its secondmates and is not inherited into other homes.
+An invalid or unreadable setting makes the observation unknown rather than silently using a different limit.
+
+[`fm-fleet-snapshot.sh --json`](../bin/fm-fleet-snapshot.sh) publishes the observation as each secondmate task's `context` object, and [`fm-fleet-view.sh`](../bin/fm-fleet-view.sh) renders `CONTEXT OVER LIMIT` for an exceeded order line or `context unknown` when evidence is unavailable.
+Only local Claude seats with a recorded current home session and an unambiguous transcript under their recorded account root can receive a known verdict.
+Other harnesses, remote seats, and unreadable or usage-free transcripts remain unknown, never healthy.
+The transcript calculation and JSON contract are owned by [`fm-secondmate-context.py`](../bin/fm-secondmate-context.py)'s header.
+The flag is observational only: it never rotates, relaunches, or wakes a seat and has no external policy-service dependency.
+Regression coverage is in [`fm-fleet-snapshot-view.test.sh`](../tests/fm-fleet-snapshot-view.test.sh), with the native Claude source checked by [`fm-secondmate-context-live-e2e.test.sh`](../tests/fm-secondmate-context-live-e2e.test.sh).
+
 ### Per-launch overrides and inherited defaults
 
 An explicit harness argument to `fm-spawn.sh` still overrides either config file for that spawn only.

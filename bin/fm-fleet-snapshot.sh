@@ -69,6 +69,9 @@
 #     endpoint.agent_alive is populated for local secondmates only, where it is
 #     useful return-channel supervision data; remote secondmates use "unknown"
 #     without a probe, and other tasks use "not_checked".
+#     context is null for workers; secondmates carry the read-only context
+#     observation owned by bin/fm-secondmate-context.py. Unknown usage is never
+#     a within-limit verdict. No context observation drives a wake or lifecycle.
 #   scout_reports[]: present data/<id>/report.md pointers.
 #   main_inventory: {valid,reason,orphan_in_flight[],unstructured_current_count} -
 #     main-home current-inventory checks shared with secondmate_home_summary_json
@@ -237,6 +240,8 @@ esac
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -648,9 +653,39 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
   fi
 }
 
+context_unknown_json() {
+  printf '%s\n' '{"status":"unknown","tokens":null,"limit_tokens":null,"session_id":null,"source":"none","reason":"context observation unavailable or session changed"}'
+}
+
+secondmate_context_json() {  # <captured-meta>
+  local meta=$1 home harness remote session='' after result
+  set --
+  [ "$(meta_value "$meta" kind)" = secondmate ] || { printf 'null\n'; return 0; }
+  home=$(meta_value "$meta" home)
+  harness=$(meta_value "$meta" harness)
+  remote=$(meta_value "$meta" remote_host)
+  if [ -n "$remote" ]; then
+    set -- --remote
+  elif [ "$harness" = claude ] && [ -n "$home" ]; then
+    session=$(fm_session_lock_recorded_session_id "$home/state") || session=
+  fi
+  result=$(fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" python3 "$SCRIPT_DIR/fm-secondmate-context.py" \
+    --harness "$harness" --session-id "$session" \
+    --account-root "$(meta_value "$meta" account_root)" \
+    --limit-file "$CONFIG/secondmate-context-limit" "$@" 2>/dev/null) || {
+      context_unknown_json
+      return 0
+    }
+  if [ -n "$session" ]; then
+    after=$(fm_session_lock_recorded_session_id "$home/state") || after=
+    [ "$session" = "$after" ] || { context_unknown_json; return 0; }
+  fi
+  printf '%s\n' "$result"
+}
+
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture report_path report_capture
+  local status_log status_capture report_path report_capture context_file
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
   remote_host=$(meta_value "$meta" remote_host)
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
@@ -659,6 +694,13 @@ prefetch_task_observations() {  # <meta> <id>
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
+  context_file="$SNAPSHOT_TASK_DIR/$id.context"
+  kind=$(meta_value "$meta" kind)
+  if [ "$kind" = secondmate ]; then
+    context_unknown_json > "$context_file" || current_rc=1
+  else
+    printf 'null\n' > "$context_file" || current_rc=1
+  fi
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ]; then
@@ -696,6 +738,9 @@ prefetch_task_observations() {  # <meta> <id>
     agent_alive=unknown
   fi
 
+  if [ "$generation_current" = 1 ] && [ "$kind" = secondmate ]; then
+    secondmate_context_json "$meta" > "$context_file" || current_rc=1
+  fi
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
@@ -705,6 +750,9 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     endpoint_exists=null
     agent_alive=unknown
+    if [ "$kind" = secondmate ]; then
+      context_unknown_json > "$context_file" || current_rc=1
+    fi
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
   return "$current_rc"
@@ -800,7 +848,7 @@ task_json_lines() {
   local remote_host remote_root current_file endpoint_file observation_line index=0
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local open_decisions_tsv open_decisions_json context_json
 
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[index]}
@@ -843,6 +891,10 @@ task_json_lines() {
 
     current_file="$SNAPSHOT_TASK_DIR/$id.json"
     current_json=$(<"$current_file") || {
+      snapshot_task_cleanup
+      return 1
+    }
+    context_json=$(<"$SNAPSHOT_TASK_DIR/$id.context") || {
       snapshot_task_cleanup
       return 1
     }
@@ -931,6 +983,7 @@ task_json_lines() {
       --arg observed_at "$SNAPSHOT_NOW" \
       --arg last_event_raw "$last_event_raw" \
       --argjson current_state "$current_json" \
+      --argjson context "$context_json" \
       --argjson meta_path "$meta_json" \
       --argjson status_log "$status_json" \
       --argjson report "$report_json" \
@@ -960,6 +1013,7 @@ task_json_lines() {
           report:$report
         },
         secondmate_projects:($projects | if . == "" then [] else split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(. != "")) end),
+        context:$context,
         current_state:($current_state + {observed_at:$observed_at,freshness:"fresh"}),
         endpoint:{target:($target | if . == "" then null else . end),exists:$endpoint_exists,agent_alive:$agent_alive,
           status:(if $endpoint_exists == false then "absent"

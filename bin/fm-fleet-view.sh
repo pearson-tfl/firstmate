@@ -50,8 +50,15 @@ printf '%s\n' "$SNAPSHOT" | jq -r '
   def action_of($t):
     if $t.kind == "secondmate" then "\($t.actions.send) - \($t.actions.watch)"
     else $t.actions.watch end;
+  def context_marker($t):
+    if $t.kind != "secondmate" then ""
+    elif $t.context.status == "over_limit" then
+      " [CONTEXT OVER LIMIT: \($t.context.tokens)/\($t.context.limit_tokens) tokens]"
+    elif $t.context.status == "within_limit" then
+      " [context \($t.context.tokens)/\($t.context.limit_tokens) tokens]"
+    else " [context unknown]" end;
   def task_row($t):
-    "| \($t.id) | \($t.current_state.state) / \($t.current_state.source) | \($t.kind) | \(dash($t.backlog.repo // $t.project)) | \($t.backend) | \(endpoint_of($t)) | \(artifact($t)) | \(path_of($t)) | \(action_of($t)) |";
+    "| \($t.id) | \($t.current_state.state) / \($t.current_state.source)\(context_marker($t)) | \($t.kind) | \(dash($t.backlog.repo // $t.project)) | \($t.backend) | \(endpoint_of($t)) | \(artifact($t)) | \(path_of($t)) | \(action_of($t)) |";
   def blocker($r):
     if ($r.blocked_by // "") == "" then "-"
     elif ($r.blocked_reason // "") == "" then $r.blocked_by

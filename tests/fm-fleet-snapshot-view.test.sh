@@ -803,7 +803,7 @@ test_view_renders_snapshot() {
     "view should render done backlog row"
   assert_contains "$view" "bin/fm-send.sh fm-secondmate-task" \
     "view should show secondmate send guidance"
-  assert_contains "$view" "| secondmate-task | working / status-log | secondmate | $home/secondmate-home | tmux | present / alive |" \
+  assert_contains "$view" "| secondmate-task | working / status-log [context unknown] | secondmate | $home/secondmate-home | tmux | present / alive |" \
     "view should show secondmate endpoint agent liveness"
   assert_not_contains "$view" "fm-peek.sh fm-secondmate-task" \
     "view must not tell firstmate to routinely peek secondmates"
@@ -824,9 +824,9 @@ test_view_renders_dead_secondmate_agent_status() {
   printf 'working: watching delegated scope\n' > "$home/state/dead-secondmate.status"
   fakebin=$(make_fakebin "$home")
   view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
-  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead |" \
+  assert_contains "$view" "| dead-secondmate | unknown / none [context unknown] | secondmate | $home/secondmate-home | tmux | present / dead |" \
     "view should distinguish a present secondmate endpoint from a dead agent"
-  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead | - | $home/secondmate-home (absent) |" \
+  assert_contains "$view" "| dead-secondmate | unknown / none [context unknown] | secondmate | $home/secondmate-home | tmux | present / dead | - | $home/secondmate-home (absent) |" \
     "view should show a recorded missing secondmate home path"
   pass "fleet view renders secondmate agent liveness"
 }
@@ -1152,7 +1152,98 @@ EOF
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 
+test_secondmate_context_order_line() {
+  local home fakebin out
+  home=$(make_home context-order-line)
+  fakebin=$(make_fakebin "$home")
+  mkdir -p "$home/mate/state" "$home/account/projects/project-key"
+  fm_write_meta "$home/state/mate.meta" \
+    "kind=secondmate" "harness=claude" "home=$home/mate" \
+    "account_root=$home/account"
+  printf 'current-session\n' > "$home/mate/state/.lock-session"
+  cat > "$home/account/projects/project-key/current-session.jsonl" <<'JSONL'
+{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":10001,"cache_read_input_tokens":130000,"cache_creation_input_tokens":10000,"output_tokens":999999}}}
+JSONL
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '
+    .tasks[] | select(.id == "mate") | .context
+    | .status == "over_limit" and .tokens == 150001
+      and .limit_tokens == 150000 and .source == "claude-transcript"
+      and .session_id == "current-session"
+  ' >/dev/null || fail "secondmate past the policy order line must be flagged: $out"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+  assert_contains "$out" "CONTEXT OVER LIMIT: 150001/150000 tokens" \
+    "fleet review must visibly flag the secondmate"
+  pass "snapshot and fleet view flag Claude secondmate at its context policy order line"
+}
+
+test_secondmate_context_resets_and_unknowns() {
+  local home fakebin out transcript case_name
+  home=$(make_home context-resets)
+  fakebin=$(make_fakebin "$home")
+  mkdir -p "$home/mate/state" "$home/account/projects/current" "$home/account/projects/other"
+  fm_write_meta "$home/state/mate.meta" \
+    "kind=secondmate" "harness=claude" "home=$home/mate" \
+    "account_root=$home/account" "agent_session_id=old-session"
+  printf 'current-session\n' > "$home/mate/state/.lock-session"
+  transcript="$home/account/projects/current/current-session.jsonl"
+  printf '%s\n' '{"type":"assistant","sessionId":"old-session","message":{"usage":{"input_tokens":999999}}}' \
+    > "$home/account/projects/other/old-session.jsonl"
+  cat > "$transcript" <<'JSONL'
+{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":400000}}}
+{"type":"system","subtype":"compact_boundary"}
+{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":123,"cache_read_input_tokens":20000,"cache_creation_input_tokens":456}}}
+{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":10}}}
+{"type":"assistant","sessionId":"current-session","isSidechain":true,"message":{"usage":{"input_tokens":900000}}}
+JSONL
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[0].context | .status == "within_limit" and .tokens == 20579' \
+    >/dev/null || fail "current post-compact window must ignore old session, precompact and sidechain usage: $out"
+  printf '20579\n' > "$home/config/secondmate-context-limit"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[0].context | .status == "over_limit" and .limit_tokens == 20579' \
+    >/dev/null || fail "home override must flag exactly at its order line: $out"
+  printf '250000\n' > "$home/config/secondmate-context-limit"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+  assert_contains "$out" "context 20579/250000 tokens" "home override must render without an over-limit flag"
+  case "$out" in *'CONTEXT OVER LIMIT'*) fail "below-limit seat was flagged" ;; esac
+  fm_write_meta "$home/state/ship.meta" "kind=ship" "harness=claude" \
+    "home=$home/mate" "account_root=$home/account"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "ship") | .context == null' \
+    >/dev/null || fail "ordinary workers must not receive a secondmate context verdict"
+  for case_name in no-usage missing-transcript unsupported remote bad-config new-session ambiguous; do
+    case "$case_name" in
+      no-usage) printf '{"type":"system","subtype":"compact_boundary"}\n' > "$transcript" ;;
+      missing-transcript) rm -f "$transcript" ;;
+      unsupported) fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=pi" "home=$home/mate" ;;
+      remote) fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=claude" "home=$home/mate" "remote_host=unreachable" ;;
+      bad-config)
+        fm_write_meta "$home/state/mate.meta" "kind=secondmate" "harness=claude" "home=$home/mate" "account_root=$home/account"
+        printf 'not-a-limit\n' > "$home/config/secondmate-context-limit"
+        ;;
+      new-session)
+        printf '150000\n' > "$home/config/secondmate-context-limit"
+        printf 'next-session\n' > "$home/mate/state/.lock-session"
+        ;;
+      ambiguous)
+        printf 'current-session\n' > "$home/mate/state/.lock-session"
+        printf '{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":2}}}\n' > "$transcript"
+        cp "$transcript" "$home/account/projects/other/current-session.jsonl"
+        ;;
+    esac
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+    printf '%s' "$out" | jq -e '.tasks[] | select(.id == "mate") | .context | .status == "unknown" and .tokens == null' \
+      >/dev/null || fail "$case_name must be unknown, never healthy: $out"
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+    assert_contains "$out" '[context unknown]' "$case_name must render unknown"
+  done
+  pass "context respects compaction, current session and home limit; unsupported and unavailable evidence stays unknown"
+}
+
 fm_test_run \
+  test_secondmate_context_resets_and_unknowns \
+  test_secondmate_context_order_line \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
