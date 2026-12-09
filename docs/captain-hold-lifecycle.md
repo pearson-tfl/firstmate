@@ -113,7 +113,7 @@ An expired deferral therefore remains answerable.
 ### Recording a reviewed inventory (`complete`)
 
 While originating task metadata is live, the `complete` subcommand unions the reviewed captain-held task ids into `decision_keys=` and each `--carrier` into `decision_carriers=`, together called the reviewed inventory, and records `decisions_reviewed=1`, replacing any earlier record and writing it once ahead of any armed `pr=` merge-poll identity lines so those stay last.
-A carrier is checked for shape, not fetched, and needs no backlog row; `bin/fm-captain-hold.sh --help` owns the accepted shapes, and `decision_carriers=` is written only when a carrier was attested.
+`complete` reads each new carrier where it can and needs no backlog row for it; `bin/fm-captain-hold.sh --help` owns the accepted carriers and what is read, and `decision_carriers=` is written only when a carrier was attested.
 A post-teardown visual review can complete against the surviving report and durable tasks without recreating volatile task metadata.
 The [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) assigns caller authority, including the scout's brief-scoped exception for an empty inventory.
 `tests/fm-brief.test.sh` pins that the scout brief's outside-worktree rule names exactly that `complete --none` command, so the write boundary and the completion step cannot drift apart again.
@@ -542,7 +542,7 @@ Post-merge copy release is owned by `bin/fm-landed-cleanup.sh`.
 
 - A report-only unresolved captain call refuses `--none` completion before teardown can erase the source.
 - Non-forced scout teardown always requires the durable inventory verification.
-- `test_completion_gate_accepts_a_question_carrier` attests a tracker-issue URL, a local issue file, and a firstmate-bot mail id with no backlog write, transfers the open status decision to them, passes `verify` until a recorded issue file goes, refuses `--none` for a question no carrier was named for, and refuses a pull-request URL, a relative or missing path, a bare `msg_`, a comma-bearing ref, and `--none` beside a carrier.
+- `test_completion_gate_accepts_a_question_carrier` attests a tracker-issue URL, a local issue file, and a firstmate-bot mail id with no backlog write, transfers the open status decision to them, passes `verify` until a recorded issue file goes, refuses `--none` for a question no carrier was named for, and refuses a pull-request URL, an unmarked or unreadable issue, another tracker host, an unmarked, relative or missing issue file, a bare `msg_`, a comma-bearing ref, and `--none` beside a carrier.
 - The recorded-answer guard holds: a bare `tasks-axi done` close fails `verify` until `answer` records the captain's word, and an ordinary finished task cannot be dressed up as an answered call.
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.

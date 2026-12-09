@@ -881,14 +881,28 @@ test_completion_gate_accepts_a_question_carrier() {
   printf 'working: report drafted\nneeds-decision [key=route]: choose route north or route south\n' \
     > "$home/state/$id.status"
   issue="$home/tracker/issue-7.md"
-  mkdir -p "$home/tracker" && printf 'Decision needed\n' > "$issue"
+  mkdir -p "$home/tracker" && printf 'Decision needed\nlabels: ready-for-human\n' > "$issue"
+  printf 'Decision needed\n' > "$home/tracker/unmarked.md"
+  # GitHub as the gate reads it: issue 12 is marked, 13 is not, 14 is a pull request.
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case $2 in
+  repos/sample/repo/issues/12) printf 'true\n' ;;
+  repos/sample/repo/issues/13|repos/sample/repo/issues/14) printf 'false\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$home/fakebin/gh"
   before=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
 
   local bad
   for bad in not-a-carrier https://github.com/sample/repo/pull/12 tracker/issue-7.md \
-    "$home/tracker/missing.md" 'msg_' 'https://github.com/sample/repo/issues/12,x'; do
+    "$home/tracker/missing.md" 'msg_' 'https://github.com/sample/repo/issues/12,x' \
+    https://github.com/sample/repo/issues/13 https://github.com/sample/repo/issues/14 \
+    https://github.com/sample/gone/issues/1 https://gitlab.example/sample/repo/-/issues/2 \
+    "$home/tracker/unmarked.md"; do
     if run_captain "$home" complete "$id" --carrier "$bad" > "$home/bad.out" 2> "$home/bad.err"; then
-      fail "completion accepted a carrier that names no issue, local issue file, or bot mail: $bad"
+      fail "completion accepted a carrier that is not a readable question marked ready-for-human, or bot mail: $bad"
     fi
   done
   if run_captain "$home" complete "$id" --none --carrier msg_a1b2 > "$home/bad.out" 2> "$home/bad.err"; then

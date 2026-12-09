@@ -159,9 +159,12 @@
 # carries the origin's unresolved captain calls: each `--carrier <ref>` and any
 # captain-held task id. A carrier is an https tracker-issue URL (a path ending
 # in /issues/<n>), an absolute path to an existing local tracker issue file, or
-# a firstmate-bot mail id (msg_<alphanumerics>); it is checked for that shape,
-# unioned into `decision_carriers=`, and needs no backlog row. `verify` re-checks
-# each recorded carrier, so a local issue file that has since gone fails it.
+# a firstmate-bot mail id (msg_<alphanumerics>). `complete` reads each new
+# carrier: a GitHub issue or local issue file must carry ready-for-human, and
+# another https tracker is refused as unreadable. It is unioned into
+# `decision_carriers=` and needs no backlog row. `verify` re-checks only the
+# shape and that a local issue file still exists, because the label moves on
+# once the captain answers.
 # `--none` is an explicit semantic attestation that the just-reviewed surface
 # has no unresolved captain call, and is refused while the origin still has an
 # open keyed status decision, whatever an earlier pass recorded. With a non-empty inventory, every listed task is
@@ -2007,9 +2010,8 @@ reconcile_note() {
   printf 'still-open: %s\n' "$id"
 }
 
-# A carrier names where a captain question waits.
-# shortcut: checked for shape, never fetched, because bot mail ids have no
-# readable store here; fetch tracker issues if a stale URL ever slips through.
+# A carrier names where a captain question waits; validate_carrier checks its
+# shape and carrier_is_live reads it.
 validate_carrier() {  # <ref>
   case $1 in
     *[,[:space:]]*) ;;
@@ -2019,6 +2021,26 @@ validate_carrier() {  # <ref>
     msg_*) [[ $1 =~ ^msg_[A-Za-z0-9]+$ ]] && return 0 ;;
   esac
   fail "carrier must be an https tracker issue URL, an absolute path to a local issue file, or a firstmate-bot mail id: $1"
+}
+
+# The question must be on the carrier now: a GitHub issue (not a pull request)
+# or a local issue file marked ready-for-human. An https tracker this script
+# cannot read is refused.
+# shortcut: a firstmate-bot mail id is accepted on its shape, because sent bot
+# mail has no store a home can read; read it once Orca exposes sent mail.
+carrier_is_live() {  # <ref>
+  local path marked
+  case $1 in
+    https://github.com/*/*/issues/*)
+      path=${1#https://github.com/}
+      marked=$(fm_run_bash_timeout 30 gh api "repos/${path%%/issues/*}/issues/${path##*/}" \
+        --jq '.pull_request == null and any(.labels[]; .name == "ready-for-human")' 2>/dev/null) \
+        || fail "cannot read carrier $1; check the URL and GitHub access, then re-run complete"
+      [ "$marked" = true ] || fail "carrier $1 is not an issue marked ready-for-human"
+      ;;
+    https://*) fail "cannot read carrier $1: only GitHub tracker issues can be checked; carry the question as firstmate-bot mail instead" ;;
+    /*) grep -qF ready-for-human "$1" || fail "local issue file $1 is not marked ready-for-human" ;;
+  esac
 }
 
 command_complete() {
@@ -2046,6 +2068,7 @@ command_complete() {
       if [ "$1" = --carrier ]; then
         [ "$#" -ge 2 ] || fail "--carrier needs a tracker issue URL, local issue file, or firstmate-bot mail id"
         validate_carrier "$2"
+        carrier_is_live "$2"
         supplied_carriers="${supplied_carriers}${supplied_carriers:+ }$2"
         shift 2
         continue
