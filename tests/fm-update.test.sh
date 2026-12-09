@@ -220,6 +220,38 @@ test_update_preserves_unrelated_untracked_files() {
   pass "updates preserve unrelated untracked files in primary and secondmate homes"
 }
 
+test_update_inspection_failure_preserves_local_files() {
+  local command w out before real_git
+  real_git=$(command -v git)
+  for command in diff ls-files; do
+    w=$(new_world "inspection-failure-$command")
+    before=$(git -C "$w/main" rev-parse HEAD)
+    printf 'incoming content\n' > "$w/seed/local.txt"
+    bump_origin "$w" instr
+    printf 'private local content\n' > "$w/main/local.txt"
+    printf 'local.txt\n' >> "$w/main/.git/info/exclude"
+    cat > "$w/fakebin/git" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if { [ "$FM_TEST_GIT_FAILURE" = diff ] && [ "$arg" = --diff-filter=A ]; } \
+    || { [ "$FM_TEST_GIT_FAILURE" = ls-files ] && [ "$arg" = ls-files ]; }; then
+    printf 'injected inspection failure\n' >&2
+    exit 128
+  fi
+done
+exec "$FM_TEST_REAL_GIT" "$@"
+SH
+    chmod +x "$w/fakebin/git"
+
+    out=$(FM_TEST_GIT_FAILURE="$command" FM_TEST_REAL_GIT="$real_git" run_update "$w")
+
+    assert_contains "$out" "firstmate: skipped: dirty working tree" "$command inspection failure must block update"
+    assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$before" "$command failure preserves HEAD"
+    assert_equals "$(cat "$w/main/local.txt")" 'private local content' "$command failure preserves ignored local file"
+  done
+  pass "updates fail closed when incoming-path or untracked-path inspection fails"
+}
+
 # read-tree must protect paths even when merge would normally overwrite ignored
 # files. Exercise both kinds of directory/file conflict and unusual filenames.
 test_update_refuses_untracked_collisions() {
@@ -821,6 +853,7 @@ test_self_update_source_rewrite_is_skipped() {
 }
 
 test_update_preserves_unrelated_untracked_files
+test_update_inspection_failure_preserves_local_files
 test_update_refuses_untracked_collisions
 test_update_preserves_tracked_changes
 test_relocated_contract_update_restarts_secondmate

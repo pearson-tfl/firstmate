@@ -275,6 +275,7 @@ remote_inherit_failure_reason() { # <output>
 # behavior used by config-push's informational warning.
 dirty_status() {
   local dir=$1 ignore_seed_marker=${2:-no} base=${3:-} tracked path probe
+  local additions untracked obstruction=""
   if [ -n "$base" ]; then
     if ! tracked=$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null); then
       printf '%s\n' 'cannot inspect working tree'
@@ -291,21 +292,35 @@ dirty_status() {
     # Git permits ignored files to be overwritten. Check incoming additions
     # explicitly, including ignored contents of a directory being replaced and
     # untracked file/symlink ancestors. Do not scan unrelated operational dirs.
-    while IFS= read -r -d '' path; do
-      probe=$path
-      while :; do
-        if { [ "$probe" = "$path" ] || [ -L "$dir/$probe" ] || [ ! -d "$dir/$probe" ]; } \
-          && { [ -e "$dir/$probe" ] || [ -L "$dir/$probe" ]; } \
-          && [ -n "$(git --literal-pathspecs -C "$dir" ls-files --others -- "$probe")" ]; then
-          printf '%s\n' 'untracked path obstructs update'
-          return 0
-        fi
-        case "$probe" in
-          */*) probe=${probe%/*} ;;
-          *) break ;;
-        esac
-      done
-    done < <(git -C "$dir" diff --no-renames --name-only --diff-filter=A -z HEAD "$base" --)
+    additions=$(mktemp "${TMPDIR:-/tmp}/fm-ff-additions.XXXXXX" 2>/dev/null) || {
+      printf '%s\n' 'cannot inspect incoming paths'
+      return 0
+    }
+    if ! git -C "$dir" diff --no-renames --name-only --diff-filter=A -z HEAD "$base" -- > "$additions"; then
+      obstruction='cannot inspect incoming paths'
+    else
+      while IFS= read -r -d '' path; do
+        probe=$path
+        while :; do
+          if { [ "$probe" = "$path" ] || [ -L "$dir/$probe" ] || [ ! -d "$dir/$probe" ]; } \
+            && { [ -e "$dir/$probe" ] || [ -L "$dir/$probe" ]; }; then
+            if ! untracked=$(git --literal-pathspecs -C "$dir" ls-files --others -- "$probe"); then
+              obstruction='cannot inspect untracked paths'
+              break 2
+            elif [ -n "$untracked" ]; then
+              obstruction='untracked path obstructs update'
+              break 2
+            fi
+          fi
+          case "$probe" in
+            */*) probe=${probe%/*} ;;
+            *) break ;;
+          esac
+        done
+      done < "$additions"
+    fi
+    rm -f -- "$additions"
+    [ -z "$obstruction" ] || printf '%s\n' "$obstruction"
     return 0
   fi
   if [ "$ignore_seed_marker" = yes ]; then
