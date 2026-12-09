@@ -171,9 +171,24 @@ finally:
     lock.rmdir()
     holder.terminate()
     holder.wait()
+# Only a well-formed retired generation earns the stopped-endpoint exception;
+# a missing or malformed generation must remain an invalid receipt.
+import json
+receipt = tmp / 'state/rotated.launch-readback.json'
+receipt_bytes = receipt.read_bytes()
+try:
+    for generation, expected in [(None, 1), ([], 1), ('retired-generation', 76)]:
+        record = json.loads(receipt_bytes)
+        record['generation'] = generation
+        receipt.write_text(json.dumps(record))
+        result = subprocess.run(command + ['--require-sync'], capture_output=True, text=True)
+        assert result.returncode == expected, (generation, result.returncode, result.stderr)
+        assert meta.read_bytes() == original
+finally:
+    receipt.write_bytes(receipt_bytes)
 PY
 rc=$?
-[ "$rc" -eq 0 ] || fail 'control preflight must refuse deferred session synchronization'
+[ "$rc" -eq 0 ] || fail 'control preflight must refuse deferred or malformed session synchronization'
 # A late old hook still knows its generation, but cannot rewrite a new task.
 bash "$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/state" rotated >/dev/null || fail 'replace incarnation'
 bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated >/dev/null 2>&1

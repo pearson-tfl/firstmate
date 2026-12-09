@@ -59,12 +59,14 @@ try:
     record = json.loads(receipt.read_text())
     generation = sidecar.read_text().strip()
     session = record.get('session')
-    if (not generation or values.get('busy_gen') != generation
+    receipt_generation = record.get('generation')
+    if (not generation or not isinstance(receipt_generation, str) or not receipt_generation
+            or values.get('busy_gen') != generation
             or values.get('harness') != 'claude' or record.get('harness') != 'claude'
             or not same_folder(record.get('cwd'), values.get('worktree'))
             or str(uuid.UUID(session)) != session):
         raise ValueError('stale or invalid SessionStart identity')
-    if record.get('generation') != generation:
+    if receipt_generation != generation:
         print('error: Claude SessionStart receipt belongs to a retired generation', file=sys.stderr)
         sys.exit(76)
     output = [row for row in rows if not row.startswith('agent_session_id=')]
