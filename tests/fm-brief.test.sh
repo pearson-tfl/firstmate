@@ -840,6 +840,8 @@ test_secondmate_no_projects_charter() {
     "secondmate charter did not send captain updates under Captain channel"
   assert_grep "File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\`" "$brief" \
     "secondmate charter did not replace captain holds"
+  assert_grep "the tracker issue with ready-for-human replaces that hold, and work it still blocks takes a plain hold (\`captain-hold-lifecycle\`)." "$brief" \
+    "secondmate charter did not give still-blocked work a plain hold"
   assert_no_grep 'in this home it IS the captain' "$brief" \
     "secondmate charter still equates the parent channel with the captain"
   assert_no_grep 'a task you hold for the captain and its answer' "$brief" \
@@ -1194,8 +1196,8 @@ test_scout_completion_write_exception_is_task_scoped() {
       "scout did not receive the empty-inventory command for its own task and home"
     assert_grep 'This exception permits only that command, not direct metadata edits, another task, or any backlog write.' "$brief" \
       "scout completion exception granted broader write authority"
-    assert_grep 'If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.' "$brief" \
-      "scout was instructed to write a non-empty inventory itself"
+    assert_grep 'If any captain call remains, ask firstmate to put it on its carrier - the tracker issue marked ready-for-human for its bot'"'"'s item, or mail to the firstmate bot - and attest completion with that carrier before you report done; no captain-held task is needed, and work the call still blocks takes a plain hold as that skill defines.' "$brief" \
+      "scout Definition of done did not route a remaining captain call to its issue or firstmate-bot mail carrier"
     assert_grep 'If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.' "$brief" \
       "scout was allowed to bypass a refused completion"
   done

@@ -33,7 +33,7 @@
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
 #   fm-captain-hold.sh unbind <source-id>
 #   fm-captain-hold.sh binding <source-id>
-#   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
+#   fm-captain-hold.sh complete <origin-id> (--none | [<task-id>...] [--carrier <ref>]...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh diverged
@@ -155,8 +155,12 @@
 # so the process-event runner's feed seam is unchanged.
 #
 # `complete` is the shared investigation and visual-review completion gate.
-# It attests, in the origin task's metadata, the reviewed inventory of
-# captain-held tasks that carry the origin's unresolved captain calls.
+# It attests, in the origin task's metadata, the reviewed inventory of what
+# carries the origin's unresolved captain calls: each `--carrier <ref>` and any
+# captain-held task id. A carrier is an https tracker-issue URL (a path ending
+# in /issues/<n>), an absolute path to an existing local tracker issue file, or
+# a firstmate-bot mail id (msg_<alphanumerics>); it is checked for that shape,
+# unioned into `decision_carriers=`, and needs no backlog row.
 # `--none` is an explicit semantic attestation that the just-reviewed surface
 # has no unresolved captain call, and is refused while the origin still has an
 # open keyed status decision. With a non-empty inventory, every listed task is
@@ -2002,9 +2006,22 @@ reconcile_note() {
   printf 'still-open: %s\n' "$id"
 }
 
+# A carrier names where a captain question waits; shape only, never fetched.
+validate_carrier() {  # <ref>
+  case $1 in
+    *[,[:space:]]*) ;;
+    https://*/issues/[0-9]*)
+      [[ $1 =~ ^https://[^/]+/.+/issues/[0-9]+$ ]] && return 0 ;;
+    /*) [ -f "$1" ] && return 0 ;;
+    msg_*) [[ $1 =~ ^msg_[A-Za-z0-9]+$ ]] && return 0 ;;
+  esac
+  fail "carrier must be an https tracker issue URL, an absolute path to a local issue file, or a firstmate-bot mail id: $1"
+}
+
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
   local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
+  local supplied_carriers='' previous_carriers='' carriers='' inventory
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   validate_slug origin-id "$origin"
   shift
@@ -2022,7 +2039,14 @@ command_complete() {
     supplied=''
   else
     while [ "$#" -gt 0 ]; do
-      [ "$1" != --none ] || fail "--none cannot be combined with task ids"
+      [ "$1" != --none ] || fail "--none cannot be combined with task ids or carriers"
+      if [ "$1" = --carrier ]; then
+        [ "$#" -ge 2 ] || fail "--carrier needs a tracker issue URL, local issue file, or firstmate-bot mail id"
+        validate_carrier "$2"
+        supplied_carriers="${supplied_carriers}${supplied_carriers:+ }$2"
+        shift 2
+        continue
+      fi
       validate_slug task-id "$1"
       supplied="${supplied}${supplied:+ }$1"
       shift
@@ -2030,8 +2054,10 @@ command_complete() {
   fi
   if [ "$has_meta" = 1 ]; then
     previous=$(meta_value "$meta" decision_keys)
+    previous_carriers=$(meta_value "$meta" decision_carriers)
   fi
   keys=$(sorted_key_union "$previous" "$supplied")
+  carriers=$(sorted_key_union "$previous_carriers" "$supplied_carriers")
   if [ -n "$keys" ]; then
     while IFS= read -r entry; do
       [ -n "$entry" ] || continue
@@ -2053,19 +2079,26 @@ EOF
 
   status_file="$STATE/$origin.status"
   open=$(status_open_decisions "$status_file")
-  if [ -n "$open" ] && [ -z "$keys" ]; then
-    fail "origin $origin still has open captain decisions in its status stream; hold a captain task for what remains, or answer them, before attesting --none"
+  if [ -n "$open" ] && [ -z "$keys" ] && [ -z "$carriers" ]; then
+    fail "origin $origin still has open captain decisions in its status stream; name the carrier of what remains with --carrier, or answer them, before attesting --none"
   fi
+  inventory=$(printf '%s\n' "$keys" "$carriers" | sed '/^$/d' | paste -sd, -)
 
   if [ "$has_meta" = 1 ]; then
-    if [ "$(meta_value "$meta" decisions_reviewed)" != 1 ] || [ "$previous" != "$keys" ]; then
+    if [ "$(meta_value "$meta" decisions_reviewed)" != 1 ] || [ "$previous" != "$keys" ] \
+      || [ "$previous_carriers" != "$carriers" ]; then
       tmp=$(mktemp "$STATE/.$origin.meta.XXXXXX") \
         || fail "cannot stage the completion record for $origin"
-      if ! awk -v keys="$keys" '
-          /^(decisions_reviewed|decision_keys)=/ { next }
-          /^pr=/ && !done { print "decisions_reviewed=1"; print "decision_keys=" keys; done = 1 }
+      if ! awk -v keys="$keys" -v carriers="$carriers" '
+          function attest() {
+            print "decisions_reviewed=1"; print "decision_keys=" keys
+            if (carriers != "") print "decision_carriers=" carriers
+            done = 1
+          }
+          /^(decisions_reviewed|decision_keys|decision_carriers)=/ { next }
+          /^pr=/ && !done { attest() }
           { print }
-          END { if (!done) { print "decisions_reviewed=1"; print "decision_keys=" keys } }
+          END { if (!done) attest() }
         ' "$meta" > "$tmp" || ! mv -f -- "$tmp" "$meta"; then
         rm -f -- "$tmp"
         fail "cannot record completion for $origin"
@@ -2080,10 +2113,10 @@ EOF
     # written by the turn that just reviewed the inventory, so they go through
     # ONE guarded self-announced append (bin/fm-wake-lib.sh) and do not wake
     # this same session; an append failure still fails this command loudly.
-    if [ -n "$keys" ]; then
+    if [ -n "$inventory" ]; then
       while IFS=$'\t' read -r key _verb _summary; do
         [ -n "$key" ] || continue
-        transfers+=("captain-held [key=$key]: tracked by $keys")
+        transfers+=("captain-held [key=$key]: tracked by $inventory")
       done <<EOF
 $open
 EOF
@@ -2094,7 +2127,7 @@ EOF
       fi
     fi
   fi
-  printf 'complete: %s captain-call inventory reviewed%s%s%s\n' "$origin" "${keys:+ ($keys)}" \
+  printf 'complete: %s captain-call inventory reviewed%s%s%s\n' "$origin" "${inventory:+ ($inventory)}" \
     "${attested_by_prefix:+ [attested through the configured prefix: $attested_by_prefix]}" \
     "${unrecorded_origin:+ [no recorded origin on: $unrecorded_origin; not checked against $origin]}"
 }

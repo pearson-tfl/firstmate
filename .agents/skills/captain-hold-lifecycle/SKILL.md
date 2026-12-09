@@ -9,23 +9,33 @@ metadata:
 
 # Captain-hold lifecycle
 
-A decision is not a separate thing: it is simply a task waiting on the captain.
-The one primitive is an ordinary backlog task held for the captain through `bin/fm-captain-hold.sh hold`; its identity is the task id, and that wrapper owns the deterministic mechanics this policy relies on.
+A captain question lives on its carrier, never on a backlog row made for it.
+The carrier is the tracker issue marked ready-for-human together with the Needs-you item the project's bot makes from it, on a project paired with a bot, or mail to the firstmate bot that links the tracker issue, everywhere else.
 The agent performs the semantic inventory because scripts must not infer captain calls from report prose, visual-review artifacts, terminal output, or chat.
 
 ## Policy
 
-Every unresolved question that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must be carried by a captain-held task in the authoritative backlog of the home that owns the originating work before that work or review may be treated as complete.
+Every unresolved question that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must be on its carrier before that work or review may be treated as complete.
+On a bot project the question goes on the tracker issue as `.agents/firstmate-supervisor.md` section 9 states for a secondmate home; everywhere else it goes as mail to the firstmate bot, through main from a secondmate home.
+Keep one carrier per genuine gate: a multi-question review is one issue or one mail pointing at its report, not one per question.
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
-Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
-The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
-Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
-Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id.
-After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.
+After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with `--carrier <ref>` for every carrier and every still-open captain-held task id, or with `--none` when nothing waits on the captain.
+The gate checks that carrier and requires no captain-held task in the backlog.
+
 A scout may attest its own empty inventory only through the narrow command exception in its generated brief's Definition of done.
 For a non-empty inventory or a refused command, the scout reports to firstmate rather than writing metadata or backlog records.
 A completed investigation and an ended visual review use this same owner and completion command; a visual tool, including Lavish, never owns a parallel completion policy.
-Run the command in the originating work's authoritative `FM_HOME`; secondmate-owned work registers in that secondmate home's backlog, and a question already held anywhere is never re-registered as a second row.
+Run the command in the originating work's authoritative `FM_HOME`, and give a question already on a carrier or held anywhere that same carrier or task rather than a second one.
+
+A plain hold is a backlog row that still blocks a worker until the captain's answer lands: an `external`-kind `tasks-axi hold` whose reason names the carrier.
+It is not a captain hold and it uses no Notion card; release it when the answer lands on the carrier.
+
+## Captain-held tasks
+
+A captain-held task is a backlog task held for the captain through `bin/fm-captain-hold.sh hold`; its identity is the task id, and that wrapper owns the deterministic mechanics this section relies on.
+Rows still held that way keep this lifecycle until each question moves to its carrier.
+When such a row is re-held, hold the work item the question gates rather than minting a new row, pass `--origin <origin-id>` because the originating investigation or review is never its own inventory entry, and put the question and its options in the hold reason.
+Represent each held task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
 Do not close a captain-held task merely because the originating investigation completed, its report was archived, its visual review ended, or its task was torn down.
 Holding the work item the question gates is safe for exactly that reason: cleanup keeps such a row open with the finished work's deliverable recorded and returns it to the queue, so it still reads as the captain's own call.
 Only `answer` with the captain's words, `condition-met` when its stated release condition has verifiably happened, or a board-requested evidence-backed `reconcile close` may resolve it.
@@ -61,11 +71,11 @@ The absence of a routed work item is not a divergence and the guard never requir
 ## Operating sequence
 
 1. Read the complete investigation result and complete the visual review before declaring either complete.
-2. Inventory only genuine unresolved choices that require the captain, and find the task each one gates.
-3. Firstmate holds that task - or creates one captain-held task for the review's open questions - with a concise reason carrying the question and options.
+2. Inventory only genuine unresolved choices that require the captain, and find the work each one gates.
+3. Put each choice on its carrier, and give gated work a plain hold that names that carrier.
 4. Attest the full inventory for that review pass under the caller authority in Policy above.
-5. Relay the choices to the captain as decisions from Bearings' Captain's Call section under `.agents/firstmate-supervisor.md` section 9; do not use the word hold in captain chat.
-6. Resolve each call through `answer` (or a channel that feeds `answers`), `condition-met` for a verified release condition, or evidence-backed `reconcile close` for a board-requested moot call; record a still-active reconciliation through `reconcile note`, use `--until` when the captain defers it, or confirm a channel already closed it.
+5. When the answer lands on the carrier, record it on the tracker issue in the captain's words, release the plain hold, and restart the gated work.
+6. For a captain-held task still open, resolve each call through `answer` (or a channel that feeds `answers`), `condition-met` for a verified release condition, or evidence-backed `reconcile close` for a board-requested moot call; record a still-active reconciliation through `reconcile note`, use `--until` when the captain defers it, or confirm a channel already closed it.
 7. Confirm Bearings reflects the outcome: answered, condition-met, or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
 
 `bin/fm-captain-hold.sh --help` owns command syntax, close modes, legacy-identity compatibility, completion attestation, retry behavior, and close ordering.

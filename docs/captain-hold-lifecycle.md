@@ -35,7 +35,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
-| `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
+| `complete` | Records the reviewed carriers and captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
 | `open` | Read-only check of whether a row is still an open captain call. | [Cleanup never closes a captain call](#cleanup-never-closes-a-captain-call) |
 | `answers` | Channel-agnostic entry point for keyed answers. | [Answer-time resolution](#answer-time-resolution) |
@@ -112,13 +112,14 @@ An expired deferral therefore remains answerable.
 
 ### Recording a reviewed inventory (`complete`)
 
-While originating task metadata is live, the `complete` subcommand unions the reviewed captain-held task ids, called the reviewed inventory, into `decision_keys=` and records `decisions_reviewed=1`, replacing any earlier pair and writing it once ahead of any armed `pr=` merge-poll identity lines so those stay last.
+While originating task metadata is live, the `complete` subcommand unions the reviewed captain-held task ids into `decision_keys=` and each `--carrier` into `decision_carriers=`, together called the reviewed inventory, and records `decisions_reviewed=1`, replacing any earlier record and writing it once ahead of any armed `pr=` merge-poll identity lines so those stay last.
+A carrier is checked for shape only - an https tracker-issue URL ending in `/issues/<n>`, an absolute path to an existing local tracker issue file, or a `msg_` firstmate-bot mail id - and needs no backlog row; `decision_carriers=` is written only when a carrier was attested.
 A post-teardown visual review can complete against the surviving report and durable tasks without recreating volatile task metadata.
 The [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) assigns caller authority, including the scout's brief-scoped exception for an empty inventory.
 `tests/fm-brief.test.sh` pins that the scout brief's outside-worktree rule names exactly that `complete --none` command, so the write boundary and the completion step cannot drift apart again.
 
 `complete` accepts `--none` as an explicit semantic inventory result.
-`--none` is refused while the origin still has a lifecycle-open keyed status decision.
+`--none` is refused while the origin still has a lifecycle-open keyed status decision, and beside a task id or carrier.
 Before recording completion, `complete` verifies every listed task against tasks-axi.
 A durable entry is an open task with captain-hold annotations (including a date-expired hold), or a task carrying a recorded resolution.
 For an open task without those annotations, a leading hold-set stamp above the resolution is refused: the answer alone cannot establish durability while the hold or release normalization is incomplete.
@@ -541,6 +542,7 @@ Post-merge copy release is owned by `bin/fm-landed-cleanup.sh`.
 
 - A report-only unresolved captain call refuses `--none` completion before teardown can erase the source.
 - Non-forced scout teardown always requires the durable inventory verification.
+- `test_completion_gate_accepts_a_question_carrier` attests a tracker-issue URL, a local issue file, and a firstmate-bot mail id with no backlog write, transfers the open status decision to them, passes `verify`, and refuses a pull-request URL, a relative or missing path, a bare `msg_`, a comma-bearing ref, and `--none` beside a carrier.
 - The recorded-answer guard holds: a bare `tasks-axi done` close fails `verify` until `answer` records the captain's word, and an ordinary finished task cannot be dressed up as an answered call.
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.

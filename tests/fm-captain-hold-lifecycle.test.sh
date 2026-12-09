@@ -868,6 +868,56 @@ EOF
   pass "the completion gate attests captain-held inventory and transfers open status decisions"
 }
 
+# A captain question rides on its carrier - the tracker issue its bot turns into
+# an item, a local tracker issue file, or mail to the firstmate bot - so the
+# completion gate accepts that carrier without any captain-held backlog task.
+test_completion_gate_accepts_a_question_carrier() {
+  local home id issue before after open
+  home=$(make_home completion-carrier)
+  id=sample-carrier-review
+  tasks_in "$home" add "$id" "Investigate sample carriers" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create investigation backlog fixture"
+  write_origin_meta "$home" "$id"
+  printf 'working: report drafted\nneeds-decision [key=route]: choose route north or route south\n' \
+    > "$home/state/$id.status"
+  issue="$home/tracker/issue-7.md"
+  mkdir -p "$home/tracker" && printf 'Decision needed\n' > "$issue"
+  before=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
+
+  local bad
+  for bad in not-a-carrier https://github.com/sample/repo/pull/12 tracker/issue-7.md \
+    "$home/tracker/missing.md" 'msg_' 'https://github.com/sample/repo/issues/12,x'; do
+    if run_captain "$home" complete "$id" --carrier "$bad" > "$home/bad.out" 2> "$home/bad.err"; then
+      fail "completion accepted a carrier that names no issue, local issue file, or bot mail: $bad"
+    fi
+  done
+  if run_captain "$home" complete "$id" --none --carrier msg_a1b2 > "$home/bad.out" 2> "$home/bad.err"; then
+    fail "--none was accepted beside a carrier"
+  fi
+  assert_no_grep "decisions_reviewed=1" "$home/state/$id.meta" \
+    "a refused carrier recorded a completion attestation"
+
+  run_captain "$home" complete "$id" --carrier https://github.com/sample/repo/issues/12 > "$home/ok.out" \
+    || fail "completion refused a tracker issue carrier"
+  assert_grep "https://github.com/sample/repo/issues/12" "$home/ok.out" "completion output does not name the carrier"
+  run_captain "$home" complete "$id" --carrier msg_a1b2 --carrier "$issue" >/dev/null \
+    || fail "completion refused a firstmate-bot mail or local issue file carrier"
+  assert_grep "decisions_reviewed=1" "$home/state/$id.meta" "completion attestation missing"
+  grep -qxF "decision_keys=" "$home/state/$id.meta" || fail "a carrier was recorded as a captain-held task"
+  grep -qxF "decision_carriers=$issue,https://github.com/sample/repo/issues/12,msg_a1b2" "$home/state/$id.meta" \
+    || fail "carriers were not unioned into the attestation"
+  after=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
+  [ "$before" = "$after" ] || fail "a carried question wrote to the backlog"
+  open=$(bash -c '. "$1"; status_open_decisions "$2"' _ \
+    "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
+  [ -z "$open" ] || fail "the carrier did not take over the open status decision: $open"
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/$id.status" \
+    | grep -F 'captain-held [key=route]: tracked by https://github.com/sample/repo/issues/12' >/dev/null \
+    || fail "the transfer line does not name the carrier"
+  run_captain "$home" verify "$id" >/dev/null || fail "verify refused a carrier-only inventory"
+  pass "the completion gate accepts an issue, local issue file, or firstmate-bot mail carrier without a held task"
+}
+
 # The recorded-answer rule: answering closes with the captain's exact words, an
 # exact retry is idempotent, a drifted retry is rejected, dependent work routed
 # behind the answered task is released by the close, and the completion gate is
@@ -5180,6 +5230,7 @@ test_uninventoried_report_decision_refuses_completion
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
 test_completion_gate_attests_and_transfers
+test_completion_gate_accepts_a_question_carrier
 test_answer_records_and_closes
 test_yolo_merge_asks_use_live_readiness_before_holding
 test_release_frees_held_work
