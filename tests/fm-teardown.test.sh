@@ -22,6 +22,7 @@
 #
 # Matrix:
 #   (a) local-only + HEAD on a fork remote-tracking branch     -> ALLOW  (fork fix)
+#   (a2) local-only, unpushable origin, branch on a 2nd remote + tracked edit -> REFUSE; committed and pushed -> ALLOW
 #   (b) local-only + truly unpushed work (no remote, not main) -> REFUSE (safety)
 #   (c) local-only + merged into local main, no remote         -> ALLOW  (no regression)
 #   (d) no-mistakes + HEAD on origin remote-tracking branch    -> ALLOW  (no regression)
@@ -868,6 +869,43 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   printf '%s\n' "$out" | grep -F "Update $backlog_path - move task-x1 to Done" >/dev/null \
     || fail "teardown did not prompt manual backlog update under opt-out: $out"
   pass "teardown honors config/backlog-backend=manual and still finishes cleanly"
+}
+
+# A local-only project whose origin cannot be pushed, with the task branch
+# pushed to a second, non-origin remote: that push lands the commits under the
+# "any remote-tracking branch" rule, but an uncommitted tracked edit is never
+# landed until it is committed on the branch and pushed.
+test_local_only_second_remote_lands_commits_but_not_dirty_edits() {
+  local case_dir rc pushed
+  case_dir=$(make_case second-remote)
+  write_meta "$case_dir" local-only ship
+  git -C "$case_dir/project" config remote.origin.pushurl no-push-local-only
+  wt_commit_file "$case_dir" ledger.cs "v1"
+  git init -q --bare "$case_dir/mirror.git"
+  git -C "$case_dir/project" remote add mirror "$case_dir/mirror.git"
+  git -C "$case_dir/wt" push -q mirror fm/task-x1
+  printf 'v2\n' > "$case_dir/wt/ledger.cs"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "second-remote: a tracked uncommitted edit must still refuse"
+  grep -q 'REFUSED: worktree .* has uncommitted changes' "$case_dir/stderr" \
+    || fail "second-remote: refusal did not name the uncommitted change: $(cat "$case_dir/stderr")"
+  [ "$(cat "$case_dir/wt/ledger.cs")" = v2 ] || fail "second-remote: the refused teardown touched the edit"
+
+  git -C "$case_dir/wt" -c user.email=t@t -c user.name=t commit -q -am "keep the saved edit"
+  git -C "$case_dir/wt" push -q mirror fm/task-x1
+  pushed=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "second-remote: committed and pushed work should tear down: $(cat "$case_dir/stderr")"
+  [ "$(git -C "$case_dir/mirror.git" rev-parse refs/heads/fm/task-x1)" = "$pushed" ] \
+    || fail "second-remote: the pushed branch did not keep the committed edit"
+  pass "local-only + branch only on a second non-origin remote: commits count as landed, a tracked uncommitted edit still refuses until committed and pushed"
 }
 
 test_local_only_truly_unpushed_refuses() {
@@ -6078,6 +6116,7 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
+test_local_only_second_remote_lands_commits_but_not_dirty_edits
 test_teardown_closes_the_backlog_item_itself
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note

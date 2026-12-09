@@ -583,7 +583,7 @@ test_kill_refuses_when_the_close_did_not_take() {
 # Exercise the read-only close classifier; the ship test below covers teardown.
 test_terminal_closed_checks_complete_inventory_for_stale_handles() {
   local scenario out rc expected
-  for scenario in absent other live unavailable error malformed missing-terminals missing-truncation truncated meta-truncated partial-count omitted-host invalid-entry read-unavailable; do
+  for scenario in absent other live unavailable error malformed missing-terminals missing-truncation truncated meta-truncated partial-count omitted-host paired-hosts-omitted local-not-listed paired-only invalid-entry read-unavailable; do
     orca_case "closed-inventory-$scenario"
     printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false}}' > "$RESP/inventory"
     printf '0\n' > "$RESP/inventory-exit"
@@ -599,6 +599,11 @@ test_terminal_closed_checks_complete_inventory_for_stale_handles() {
       meta-truncated) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false},"_meta":{"truncated":true}}' > "$RESP/inventory" ;;
       partial-count) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' > "$RESP/inventory" ;;
       omitted-host) printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"hostScope":{"omittedHostIds":["local"]}}}' > "$RESP/inventory" ;;
+      # A client with paired servers lists the local host in full and omits only
+      # the paired runtimes (docs/verification/runtime-backends.md).
+      paired-hosts-omitted) printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-1234"}],"hostScope":{"hostIds":["local"],"omittedHostIds":["runtime:paired-a","runtime:paired-b"],"omittedHostSelectors":[{"hostId":"runtime:paired-a","selector":"--environment paired-a"}]},"totalCount":1,"truncated":false}}' > "$RESP/inventory" ;;
+      local-not-listed) printf '%s\n' '{"ok":true,"result":{"terminals":[],"hostScope":{"hostIds":["runtime:paired-a"],"omittedHostIds":["runtime:paired-b"]},"totalCount":0,"truncated":false}}' > "$RESP/inventory" ;;
+      paired-only) printf '%s\n' '{"ok":true,"result":{"terminals":[],"hostScope":{"hostIds":["runtime:paired-a"],"omittedHostIds":[]},"totalCount":0,"truncated":false}}' > "$RESP/inventory" ;;
       invalid-entry) printf '%s\n' '{"ok":true,"result":{"terminals":[{}],"truncated":false}}' > "$RESP/inventory" ;;
     esac
     cat > "$FB/orca" <<'SH'
@@ -620,7 +625,7 @@ SH
     out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" FM_ORCA_SCENARIO="$scenario" \
       bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_terminal_closed term-123' "$ROOT" 2>&1 ) || rc=$?
     expected=1
-    case "$scenario" in absent|other) expected=0 ;; esac
+    case "$scenario" in absent|other|paired-hosts-omitted) expected=0 ;; esac
     expect_code "$expected" "$rc" "closed classifier for $scenario: $out"
     if [ "$scenario" = read-unavailable ]; then
       case "$(cat "$LOG")" in *'terminal list'*) fail 'a runtime read failure must not be reinterpreted as a stale handle' ;; esac
@@ -628,7 +633,7 @@ SH
       assert_contains "$(cat "$LOG")" 'terminal list --json' "stale handle did not query the unfiltered inventory ($scenario)"
     fi
   done
-  pass "fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; live, failed, malformed and partial queries refuse"
+  pass "fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; paired hosts omitted beside a listed local host count as complete; live, failed, malformed, partial and local-omitting queries refuse"
 }
 
 # test_kill_succeeds_when_the_reread_reports_exited above has an `orca` stub
@@ -2141,7 +2146,9 @@ case "$1 $2" in
   'terminal close'|'terminal read')
     printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'
     exit 1 ;;
-  'terminal list') printf '{"ok":true,"result":{"terminals":[],"truncated":false}}\n' ;;
+  # A client with paired servers lists its local host in full and omits the
+  # paired runtimes; that is still complete for this home's local handle.
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-other"}],"hostScope":{"hostIds":["local"],"omittedHostIds":["runtime:paired-a","runtime:paired-b"]},"totalCount":1,"truncated":false}}\n' ;;
   'worktree rm') printf '{"ok":true,"result":{"removed":true}}\n' ;;
   *) exit 2 ;;
 esac
@@ -2166,7 +2173,7 @@ SH
   assert_contains "$(cat "$LOG")" $'orca\x1fworktree\x1frm' "gone-terminal teardown did not release its worktree"
   assert_contains "$(cat "$LOG")" "--delete-branch" "gone-terminal teardown lost the landed branch decision"
   assert_absent "$state/$id.meta" "gone-terminal teardown kept its metadata"
-  pass "fm-teardown.sh backend=orca: a terminal absent from the complete inventory permits landed cleanup"
+  pass "fm-teardown.sh backend=orca: a terminal absent from the complete local inventory permits landed cleanup, even with paired servers omitted"
 }
 
 # The landed-work test is the only authority on the branch: with work that has

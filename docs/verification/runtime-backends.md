@@ -3336,6 +3336,21 @@ classifier exit=0
 ```
 
 This verifies only the backend decision, not a live worktree release: no close, kill, teardown, or state mutation was performed against the stale handle.
+
+Verified on 2026-12-09 against Orca CLI 1.4.301 on macOS 27.0.1, a client paired with three servers.
+The unfiltered listing's completeness fields, read with:
+
+```sh
+orca terminal list --json | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")), r=d.result; console.log(JSON.stringify({ok:d.ok, n:r.terminals.length, totalCount:r.totalCount, truncated:r.truncated, hostIds:r.hostScope.hostIds, omitted:r.hostScope.omittedHostIds.length}))'
+```
+
+```text
+{"ok":true,"n":48,"totalCount":48,"truncated":false,"hostIds":["local"],"omitted":3}
+```
+
+The three omitted hosts were the paired runtimes.
+Twelve recorded task handles each answered `terminal_handle_stale` and were absent from that listing, and the classifier command above printed `classifier exit=0` for each.
+
 The CLI-fixture regressions exercise landed teardown and fail-closed inventory cases:
 
 ```sh
@@ -3343,8 +3358,8 @@ bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh tests/fm-teardown-endpoint
 ```
 
 ```text
-ok - fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; live, failed, malformed and partial queries refuse
-ok - fm-teardown.sh backend=orca: a terminal absent from the complete inventory permits landed cleanup
+ok - fm_backend_orca_terminal_closed: only complete successful inventory absence proves a stale handle closed; paired hosts omitted beside a listed local host count as complete; live, failed, malformed, partial and local-omitting queries refuse
+ok - fm-teardown.sh backend=orca: a terminal absent from the complete local inventory permits landed cleanup, even with paired servers omitted
 ```
 
 ### Orca checked close and branch choice

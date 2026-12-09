@@ -948,7 +948,8 @@ fm_backend_orca_send_text_submit() {  # <terminal-id> <text> <retries> <enter-sl
 # fm_backend_orca_terminal_closed: read <terminal> after its close. An exited
 # read proves closure. A stale handle needs a successful, complete, unfiltered
 # terminal inventory proving that exact handle absent; stale alone proves
-# nothing. Running terminals and unreadable/partial inventories refuse.
+# nothing; complete means complete for the local host (docs/orca-backend.md).
+# Running terminals and unreadable/partial inventories refuse.
 # Prints the reason when closure cannot be proven. This probe is read-only.
 fm_backend_orca_terminal_closed() {  # <terminal-id>
   local terminal=$1 out reason read_rc=0 verdict
@@ -991,9 +992,17 @@ let d;
 try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) { refuse("is unreadable"); }
 const r = d && d.result;
 if (!d || d.ok !== true || !r || !Array.isArray(r.terminals)) refuse("query failed or has no terminals array");
+// This home only drives its local Orca runtime (docs/orca-backend.md "Active
+// limits"), so every recorded handle belongs to the local host: omitted paired-server
+// hosts cannot hide it, but an omitted or unlisted local host can.
+const scope = r.hostScope;
+const omitted = scope && Array.isArray(scope.omittedHostIds) ? scope.omittedHostIds : null;
+// With no host list, only an empty omitted list proves every host, local included, was listed.
+const localListed = omitted && !omitted.includes("local") &&
+  (Array.isArray(scope.hostIds) ? scope.hostIds.includes("local") : omitted.length === 0);
+const localIncomplete = scope && !localListed;
 if (r.truncated !== false || (d._meta || {}).truncated === true || d.truncated === true ||
-    (r.totalCount !== undefined && r.totalCount !== r.terminals.length) ||
-    (r.hostScope && (!Array.isArray(r.hostScope.omittedHostIds) || r.hostScope.omittedHostIds.length))) {
+    (r.totalCount !== undefined && r.totalCount !== r.terminals.length) || localIncomplete) {
   refuse("is incomplete");
 }
 if (r.terminals.some(t => !t || typeof t.handle !== "string" || !t.handle)) refuse("has an invalid terminal entry");
