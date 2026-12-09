@@ -115,9 +115,15 @@ if harness == 'claude':
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             screen = subprocess.run(tmux + ['capture-pane', '-p', '-t', 'rotation'], capture_output=True, text=True).stdout
-            if not trusted and 'trust this folder' in screen.lower():
-                subprocess.run(tmux + ['send-keys', '-t', 'rotation', 'Down', 'Enter'], check=True)
-                trusted = True
+            if not trusted and 'Enter to confirm' in screen and 'trust this folder' in screen.lower():
+                # Do not send navigation and confirmation together: the dialog
+                # can render its text before installing its input handler.
+                # Observe the affirmative selection before confirming it.
+                if '❯ Yes, I trust' in screen:
+                    subprocess.run(tmux + ['send-keys', '-t', 'rotation', 'Enter'], check=True)
+                    trusted = True
+                elif '❯ No, exit' in screen:
+                    subprocess.run(tmux + ['send-keys', '-t', 'rotation', 'Down'], check=True)
             try:
                 current = json.loads(receipt.read_text())
                 if current['at'] >= started:
