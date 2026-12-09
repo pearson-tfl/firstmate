@@ -634,9 +634,13 @@ test_sweep_leaves_captain_stopped_secondmate_down() {
     [ "$marker" = .secondmate-stopped-sm1 ] || held='auto-relaunch parked'
     w=$(new_world "sweep-stopped$marker")
     add_sm_home "$w" sm1 firstmate:fm-sm1
+    # Any mate id is held, not a fixed list: a second, mixed-case id whose
+    # endpoint reads missing would otherwise be relaunched.
+    add_sm_home "$w" slowGP-pm firstmate:fm-slowGP-pm
     fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
     log="$w/calls.log"; : > "$log"
     printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/$marker"
+    printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/${marker%sm1}slowGP-pm"
 
     out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
     [ ! -s "$log" ] || fail "a mate held by $marker was killed or relaunched: $(cat "$log")"
@@ -650,6 +654,8 @@ test_sweep_leaves_captain_stopped_secondmate_down() {
       || fail "verbose diagnostics should give one '$held' line for a mate held by $marker: $out"
     assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" \
       "verbose diagnostics should add no liveness diagnostic for a mate held by $marker"
+    assert_contains "$out" "BOOTSTRAP_INFO: secondmate slowGP-pm $held; not relaunched" \
+      "a second mate held by its own $marker was not held"
     [ ! -s "$log" ] || fail "verbose reporting touched a mate held by $marker: $(cat "$log")"
   done
   pass "sweep: a captain-stopped mate, or one behind a legacy bound marker, is never relaunched"
