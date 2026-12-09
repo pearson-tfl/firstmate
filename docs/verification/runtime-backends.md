@@ -6,6 +6,26 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Read-only secondmate context source
+
+Verified on Linux on 2026-12-09 with Claude Code 2.1.340.
+The source guard read an existing current Claude secondmate transcript without launching a model, running a hook, or changing any session files.
+The public reader and the read-only token calculation from `ops/hooks/context-notify.sh` in the estate's policy tooling both reported `268770` tokens on the same unchanged file.
+The policy tooling was used only as an independent verification oracle, not as a Firstmate runtime dependency.
+
+To refresh, set `FM_SECONDMATE_CONTEXT_TRANSCRIPT` to an authorized current Claude transcript, then run:
+
+```sh
+FM_SECONDMATE_CONTEXT_LIVE=1 bash tests/fm-secondmate-context-live-e2e.test.sh
+```
+
+The guard requires a positive native usage count and reports the installed Claude version, both counts' agreement, and an evidence directory containing only counts and source identity.
+It does not copy transcript contents.
+Portable coverage in `tests/fm-fleet-snapshot-view.test.sh` separately exercises post-compaction reset, current-session selection, the home threshold, and unknown observations.
+All non-Claude harnesses and remote routes deliberately remain unknown; no transcript compatibility is claimed for them.
+Runtime backends share the same metadata and local-home read path, without any new backend control call.
+The operator contract is [Secondmate context flag](../configuration.md#secondmate-context-flag-configsecondmate-context-limit).
+
 ## Seat-selected repository instructions
 
 Verified on Linux on 2026-12-04 with Pi 1.6.1 and Claude Code 2.1.337.

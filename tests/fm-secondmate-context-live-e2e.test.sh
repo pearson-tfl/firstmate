@@ -1,65 +1,70 @@
 #!/usr/bin/env bash
-# Credentialed native-Claude guard for the context observation's vendor fields.
-# Runs isolated print sessions with no tools, hooks or MCP servers. Never drives
-# a fleet endpoint. FM_SECONDMATE_CONTEXT_LIVE=1 opts in; optional
-# FM_SECONDMATE_CONTEXT_EVIDENCE_DIR retains the native output and snapshot.
+# Token-free, read-only guard against an existing real Claude transcript.
+# FM_SECONDMATE_CONTEXT_TRANSCRIPT names an operator-authorized current .jsonl.
+# Compares the public reader against context-notify.sh's independent jq window
+# calculation on that same file; never runs the hook, launches Claude, copies
+# transcript content, or writes into its account root. Optional
+# FM_SECONDMATE_CONTEXT_EVIDENCE_DIR retains counts and version evidence only.
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-fm_live_gate opt-in FM_SECONDMATE_CONTEXT_LIVE claude python3 jq
+fm_live_gate default-on FM_SECONDMATE_CONTEXT_LIVE claude python3 jq
 
+TRANSCRIPT=${FM_SECONDMATE_CONTEXT_TRANSCRIPT:-}
+if [ -z "$TRANSCRIPT" ]; then
+  case "${FM_SECONDMATE_CONTEXT_LIVE:-${FM_LIVE:-}}" in
+    1) fail "Claude transcript guard requested without FM_SECONDMATE_CONTEXT_TRANSCRIPT" ;;
+    *) printf 'skip: live: no authorized current Claude transcript supplied (FM_SECONDMATE_CONTEXT_TRANSCRIPT)\n'; exit 0 ;;
+  esac
+fi
+[ -f "$TRANSCRIPT" ] || fail "Claude transcript unavailable: $TRANSCRIPT"
 LAB=${FM_SECONDMATE_CONTEXT_EVIDENCE_DIR:-$(fm_test_tmproot fm-secondmate-context-live)}
-mkdir -p "$LAB/project" "$LAB/fleet/state" "$LAB/fleet/config" "$LAB/mate/state"
+mkdir -p "$LAB"
 VERSION=$(claude --version) || fail "Claude version unavailable"
-ACCOUNT_ROOT=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-SESSION=$(python3 -c 'import uuid; print(uuid.uuid4())') || fail "session id unavailable"
+SESSION=$(basename "$TRANSCRIPT" .jsonl)
+ACCOUNT_ROOT=$(dirname "$(dirname "$(dirname "$TRANSCRIPT")")")
 
-native_turn() {
-  ( cd "$LAB/project" && claude -p --setting-sources '' \
-    --settings '{"disableAllHooks":true}' --strict-mcp-config \
-    --mcp-config '{"mcpServers":{}}' --disable-slash-commands --tools '' \
-    --effort low --output-format json "$@" )
-}
-
-native_turn --session-id "$SESSION" 'Reply exactly CONTEXT_SOURCE_OK.' > "$LAB/first.json" \
-  || fail "Claude $VERSION: native context-source turn failed"
-jq -e --arg sid "$SESSION" '.session_id == $sid and .is_error == false' "$LAB/first.json" >/dev/null \
-  || fail "Claude $VERSION: native session identity drifted"
-printf '%s\n' "$SESSION" > "$LAB/mate/state/.lock-session"
-fm_write_meta "$LAB/fleet/state/mate.meta" "kind=secondmate" "harness=claude" \
-  "home=$LAB/mate" "account_root=$ACCOUNT_ROOT"
-
-check_native_usage() {
-  local result=$1 expected
-  expected=$(jq '.usage.input_tokens + (.usage.cache_read_input_tokens // 0) + (.usage.cache_creation_input_tokens // 0)' "$result") \
-    || fail "Claude $VERSION: no native usage"
-  FM_HOME="$LAB/fleet" bash "$ROOT/bin/fm-fleet-snapshot.sh" --json > "$LAB/snapshot.json" \
-    || fail "Claude $VERSION: snapshot failed"
-  jq -e --argjson expected "$expected" --arg sid "$SESSION" '
-    .tasks[0].context | .source == "claude-transcript" and .session_id == $sid
-      and .tokens == $expected and .tokens > 0 and .status != "unknown"
-  ' "$LAB/snapshot.json" >/dev/null \
-    || fail "Claude $VERSION: transcript usage/session fields drifted; evidence $LAB"
-}
-check_native_usage "$LAB/first.json"
-
-# Exercise the real vendor's compact boundary rather than constructing one.
-native_turn --resume "$SESSION" /compact > "$LAB/compact.json" \
-  || fail "Claude $VERSION: native compaction failed; evidence $LAB"
-native_turn --resume "$SESSION" 'Reply exactly AFTER_COMPACT_OK.' > "$LAB/after.json" \
-  || fail "Claude $VERSION: post-compact native turn failed"
-check_native_usage "$LAB/after.json"
-# Confirm the guard really exercised a reset, not merely an ordinary resume.
-python3 - "$ACCOUNT_ROOT" "$SESSION" <<'PY' || fail "Claude $VERSION: no real compact boundary"
-import json
-from pathlib import Path
+fingerprint() {
+  python3 - "$TRANSCRIPT" <<'PY'
+import os
 import sys
-files = list((Path(sys.argv[1]) / 'projects').glob('*/' + sys.argv[2] + '.jsonl'))
-assert len(files) == 1
-assert any(json.loads(line).get('subtype') == 'compact_boundary' for line in files[0].read_text().splitlines())
+s = os.stat(sys.argv[1])
+print(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
 PY
-printf '1\n' > "$LAB/fleet/config/secondmate-context-limit"
-FM_HOME="$LAB/fleet" bash "$ROOT/bin/fm-fleet-view.sh" > "$LAB/view.txt" \
-  || fail "Claude $VERSION: native fleet view failed"
-assert_contains "$(<"$LAB/view.txt")" 'CONTEXT OVER LIMIT:' "Claude $VERSION: native seat must render flagged"
-pass "Claude $VERSION: native transcript usage and real compact boundary reach fleet review; evidence $LAB"
+}
+
+# An active seat may append between the two reads. Retry only a changed sample,
+# never a stable disagreement, and bound retries so a busy seat cannot hang CI.
+tries=0
+while [ "$tries" -lt 3 ]; do
+  tries=$((tries + 1))
+  before=$(fingerprint) || fail "Claude $VERSION: source disappeared"
+  python3 "$ROOT/bin/fm-secondmate-context.py" --harness claude \
+    --session-id "$SESSION" --account-root "$ACCOUNT_ROOT" \
+    --limit-file "$LAB/absent-limit" > "$LAB/observation.json" \
+    || fail "Claude $VERSION: reader failed"
+  # Read-only calculation from AHR ops/hooks/context-notify.sh; invoking that
+  # hook itself would write notice markers and could start a rotation.
+  boundary=$(grep -n '"subtype":[[:space:]]*"compact_boundary"' "$TRANSCRIPT" | tail -1 | cut -d: -f1)
+  if [ -n "$boundary" ]; then
+    window=$(tail -n "+$((boundary + 1))" "$TRANSCRIPT" | tail -n 200)
+  else
+    window=$(tail -n 200 "$TRANSCRIPT")
+  fi
+  expected=$(printf '%s' "$window" | jq -rs '
+    [ .[] | objects | .message?.usage? | select(. != null)
+      | ((.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0)) ]
+    | max // 0') || fail "Claude $VERSION: native transcript malformed"
+  after=$(fingerprint) || fail "Claude $VERSION: source disappeared"
+  [ "$before" = "$after" ] || continue
+  jq -e --argjson expected "$expected" --arg sid "$SESSION" '
+    .source == "claude-transcript" and .session_id == $sid and .tokens == $expected
+      and .tokens > 0 and .status != "unknown"
+  ' "$LAB/observation.json" >/dev/null \
+    || fail "Claude $VERSION: source fields drifted from context-notify calculation; evidence $LAB"
+  printf 'version=%s\nreference_tokens=%s\nsource=%s\nfingerprint=%s\n' \
+    "$VERSION" "$expected" "$TRANSCRIPT" "$after" > "$LAB/source-proof.txt"
+  pass "Claude $VERSION: read-only native source equals context-notify window ($expected tokens); evidence $LAB"
+  exit 0
+done
+fail "Claude $VERSION: transcript changed throughout all three observation attempts"
