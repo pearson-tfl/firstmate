@@ -1604,18 +1604,20 @@ account_recovery_preflight() {
   case "$phase" in checkpoint|noted|stopping|exited|launching|failed:*) ;; *) die "unfinished account move has an unknown phase; reconcile $JOURNAL" ;; esac
   session=$(fm_meta_get "$JOURNAL" account_session)
   [ -n "$session" ] || session=$(fm_meta_get "$JOURNAL" resume_session)
-  [ "$session" = "$RESUME_SESSION_ID" ] \
+  if ! { [ "$session" = "$RESUME_SESSION_ID" ] \
     && grep -q '^account_spawn_gen=' "$JOURNAL" \
-    && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$JOURNAL" worktree)" "$WT" \
-    || die "unfinished account move belongs to a different session or launch; reconcile $JOURNAL rather than replacing its saved draft"
+    && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$JOURNAL" worktree)" "$WT"; }; then
+    die "unfinished account move belongs to a different session or launch; reconcile $JOURNAL rather than replacing its saved draft"
+  fi
   ACCOUNT_RECOVERED=1
   if [ "$(fm_meta_get "$JOURNAL" account_spawn_gen)" != "$(fm_meta_get "$META" spawn_gen)" ]; then
     local tx
     tx=$(fm_meta_get "$JOURNAL" relaunch_tx)
-    [ -n "$tx" ] && [ "$tx" = "$(fm_meta_get "$META" control_relaunch_tx)" ] \
+    if ! { [ -n "$tx" ] && [ "$tx" = "$(fm_meta_get "$META" control_relaunch_tx)" ] \
       && [ "$(fm_meta_get "$META" account_override)" = "cswap:$ACCOUNT_NUMBER" ] \
-      && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$META" account_root)" "${TARGET_ACCOUNT_ROOT:-$HOME/.claude}" \
-      || die "unfinished account move belongs to a different launch; reconcile $JOURNAL rather than replacing its saved draft"
+      && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$META" account_root)" "${TARGET_ACCOUNT_ROOT:-$HOME/.claude}"; }; then
+      die "unfinished account move belongs to a different launch; reconcile $JOURNAL rather than replacing its saved draft"
+    fi
     ACCOUNT_RECOVERED=2
     RELAUNCH_TX=$tx
   fi

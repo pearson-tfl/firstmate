@@ -117,6 +117,24 @@ new_window() {  # <name> <cmd...>
     || fail "could not create window $name"
 }
 
+# The persisted socket and window id must refer to this real server, not a
+# name that a rename can hide. Keep the idle window so the server survives.
+new_window endpoint-proof /bin/sh
+fm_backend_tmux_endpoint_identity "$SESSION:endpoint-proof" > "$LAB/endpoint.meta" \
+  || fail 'could not record the real tmux endpoint identity'
+fm_backend_tmux_recorded_window_absent "$LAB/endpoint.meta" \
+  && fail 'a live stable window id was called absent'
+"$REAL_TMUX" -L "$SOCKET" rename-window -t "$SESSION:endpoint-proof" renamed-proof \
+  || fail 'could not rename the proof window'
+fm_backend_tmux_recorded_window_absent "$LAB/endpoint.meta" \
+  && fail 'renaming the window falsely proved it absent'
+"$REAL_TMUX" -L "$SOCKET" kill-window -t "$SESSION:renamed-proof" || fail 'could not close the proof window'
+fm_backend_tmux_recorded_window_absent "$LAB/endpoint.meta" || fail 'the closed stable window id was not proven absent'
+sed 's|^tmux_socket=.*|tmux_socket=/another/server/socket|' "$LAB/endpoint.meta" > "$LAB/foreign.meta"
+fm_backend_tmux_recorded_window_absent "$LAB/foreign.meta" \
+  && fail 'an inventory on this server proved a foreign-socket window absent'
+pass 'real tmux socket/window identity survives rename, proves close, and refuses a foreign socket'
+
 wait_for_state() {  # <target> <expected> [tries]
   local target=$1 expected=$2 tries=${3:-100} got i=0
   while [ "$i" -lt "$tries" ]; do
