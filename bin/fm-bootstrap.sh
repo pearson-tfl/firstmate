@@ -815,9 +815,17 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 # this function keeps this sweep's exact reporting.
 secondmate_liveness_one() {  # <meta> <id>
   local meta=$1 id=$2
-  if fm_secondmate_stopped "$id" || [ -e "$STATE/.secondmate-relaunch-bound-$id" ]; then
+  # A standing park marker holds the mate down here too, which is how park
+  # markers written by hand before the captain-stop record count as stopped.
+  local held=
+  if fm_secondmate_stopped "$id"; then
+    held='stopped by captain'
+  elif [ -e "$STATE/.secondmate-relaunch-bound-$id" ]; then
+    held='auto-relaunch parked'
+  fi
+  if [ -n "$held" ]; then
     [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] \
-      || echo "BOOTSTRAP_INFO: secondmate $id stopped by captain; not relaunched (wake: bin/fm-spawn.sh $id --secondmate)"
+      || echo "BOOTSTRAP_INFO: secondmate $id $held; not relaunched (wake: bin/fm-spawn.sh $id --secondmate)"
     return 0
   fi
   if ! fm_secondmate_liveness_lock "$id"; then

@@ -628,8 +628,10 @@ test_sweep_leaves_alive_secondmate_untouched() {
 }
 
 test_sweep_leaves_captain_stopped_secondmate_down() {
-  local w fb tmuxfb log out marker
+  local w fb tmuxfb log out marker held
   for marker in .secondmate-stopped-sm1 .secondmate-relaunch-bound-sm1; do
+    held='stopped by captain'
+    [ "$marker" = .secondmate-stopped-sm1 ] || held='auto-relaunch parked'
     w=$(new_world "sweep-stopped$marker")
     add_sm_home "$w" sm1 firstmate:fm-sm1
     fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
@@ -639,13 +641,13 @@ test_sweep_leaves_captain_stopped_secondmate_down() {
     out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
     [ ! -s "$log" ] || fail "a mate held by $marker was killed or relaunched: $(cat "$log")"
     assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" "a mate held by $marker should stay silent by default"
-    assert_not_contains "$out" "stopped by captain" "a mate held by $marker should stay silent by default"
+    assert_not_contains "$out" "$held" "a mate held by $marker should stay silent by default"
     [ ! -e "$w/home/state/.secondmate-relaunch-sm1" ] || fail "a mate held by $marker gained a relaunch attempt"
     [ ! -e "$w/home/state/.secondmate-down-noted-sm1" ] || fail "a mate held by $marker gained a down note"
 
     out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BOOTSTRAP_VERBOSE_FACTS=1)
-    [ "$(printf '%s\n' "$out" | grep -c 'BOOTSTRAP_INFO: secondmate sm1 stopped by captain')" -eq 1 ] \
-      || fail "verbose diagnostics should give one captain-stop line for a mate held by $marker: $out"
+    [ "$(printf '%s\n' "$out" | grep -cF "BOOTSTRAP_INFO: secondmate sm1 $held; not relaunched")" -eq 1 ] \
+      || fail "verbose diagnostics should give one '$held' line for a mate held by $marker: $out"
     assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" \
       "verbose diagnostics should add no liveness diagnostic for a mate held by $marker"
     [ ! -s "$log" ] || fail "verbose reporting touched a mate held by $marker: $(cat "$log")"
@@ -660,11 +662,13 @@ test_ordinary_spawn_wakes_a_captain_stopped_secondmate() {
   fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
   log="$w/calls.log"; : > "$log"
   printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/.secondmate-stopped-sm1"
+  printf '%s\tdead\n' "$(date +%s)" > "$w/home/state/.secondmate-relaunch-bound-sm1"
 
   out=$(PATH="$tmuxfb:$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w/home" \
     FM_TEST_PANE_CMD=missing FM_TMUX_CALL_LOG="$log" \
     "$ROOT/bin/fm-spawn.sh" sm1 --secondmate 2>&1) || fail "the ordinary spawn did not wake the stopped mate: $out"
   [ ! -e "$w/home/state/.secondmate-stopped-sm1" ] || fail "waking the mate left its captain-stop record"
+  [ ! -e "$w/home/state/.secondmate-relaunch-bound-sm1" ] || fail "waking the mate left a legacy park marker holding it down"
   assert_contains "$(cat "$log")" "new-window" "the ordinary spawn did not relaunch the stopped mate"
 
   # Back to the fixture's single recorded window, now holding a dead agent.

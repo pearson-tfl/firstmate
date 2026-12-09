@@ -2563,8 +2563,11 @@ if [ "$RELAUNCH" -eq 0 ]; then
   spawn_require_relocated_queued_work
 fi
 if [ "$KIND" = secondmate ]; then
-  # Waking a mate is the captain's undo of bin/fm-secondmate-stop.sh.
-  [ "$PREFLIGHT_SECONDMATE" -eq 1 ] || rm -f "$STATE/.secondmate-stopped-$ID"
+  # Waking a mate is the captain's undo of bin/fm-secondmate-stop.sh, and of a
+  # park marker that holds it down at session start; a wake that then fails
+  # leaves the mate to ordinary liveness recovery, which is what was asked for.
+  [ "$PREFLIGHT_SECONDMATE" -eq 1 ] \
+    || rm -f "$STATE/.secondmate-stopped-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
   if spawn_remote_secondmate "$ID"; then
     exit 0
   else
