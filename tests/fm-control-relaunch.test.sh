@@ -96,6 +96,9 @@ case "${1:-}" in
           if [ -n "${FM_FAKE_EXIT_IGNORED_AFTER_LAUNCH:-}" ] && [ -f "$D/launched" ]; then
             exit 0
           fi
+          if [ -n "${FM_FAKE_ACCOUNT_STOP_NATIVE:-}" ] && [ -f "$FM_FAKE_ACCOUNT_STOP_NATIVE" ]; then
+            mv "$FM_FAKE_ACCOUNT_STOP_NATIVE" "$FM_FAKE_ACCOUNT_STOP_NATIVE.pending" || exit 1
+          fi
           # FM_FAKE_EXIT_KILLS_PANE=<title>: the agent was the pane's own
           # process under remain-on-exit, so the exit leaves a dead pane whose
           # title is <title>, the first word of its start command.
@@ -107,6 +110,10 @@ case "${1:-}" in
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'fm-skill-opener.sh'*'encode'* | *'Firstmate operational input waiting: read'* | *'--resume '*)
+          if [ -n "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_BEFORE_START:-}" ]; then
+            : > "$D/launch-failed-before-start"
+            exit 1
+          fi
           if [ "${FM_FAKE_EXEC_LAUNCH:-0}" = 1 ]; then
             bash -c "$payload" > "$D/native-output" 2>&1 || exit 1
           fi
@@ -4063,6 +4070,40 @@ record = json.loads(path.read_text())
 record['status'] = 'idle'
 path.write_text(json.dumps(record))
 PY
+  # Publication is not proof of startup: transport can fail after replacement
+  # metadata is durable but while the endpoint is still a dead shell.
+  local source_gen
+  source_gen=$(meta_field "$dir" "$id" spawn_gen)
+  # Real seats retain their previous generation's readback when a new launch
+  # dies before SessionStart. It must not strand a proven-stopped replacement.
+  printf '{"session_id":"%s","cwd":"%s"}\n' "$sid" "$dir/wt" \
+    | python3 "$ROOT/bin/fm-launch-verify.py" record-claude \
+      "$dir/home/state/$id.launch-readback.json" "$(meta_field "$dir" "$id" busy_gen)" \
+    || fail 'record the source SessionStart before the failed replacement'
+  out=$(FM_FAKE_ACCOUNT_STOP_NATIVE="$dir/sessions/4/sessions/$$.json" \
+    FM_FAKE_LAUNCH_TRANSPORT_FAIL_BEFORE_START=1 run_control "$dir" "$id" account 4); rc=$?
+  expect_code 1 "$rc" "launch transport failure must not claim a completed move: $out"
+  [ -f "$dir/fake/launch-failed-before-start" ] || fail 'fault missed the launch boundary'
+  [ "$(meta_field "$dir" "$id" spawn_gen)" != "$source_gen" ] || fail 'replacement metadata must already be published'
+  assert_equals zsh "$(cat "$dir/fake/command")" 'published replacement has not started'
+  backup=$(journal_field "$dir" "$id" composer_backup)
+  cmp -s "$dir/expected-draft" "$backup" || fail 'failed startup lost its captured draft'
+  printf claude > "$dir/fake/command"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" account 4); rc=$?
+  expect_code 1 "$rc" 'a retired receipt cannot authorize stopping a possibly-live replacement'
+  assert_not_contains "$(cat "$dir/fake/literal")" /exit 'retired receipt refusal sends no lifecycle input'
+  cmp -s "$dir/expected-draft" "$backup" || fail 'retired receipt refusal changed the saved draft'
+  printf zsh > "$dir/fake/command"
+  out=$(FM_FAKE_ACCOUNT_RETRY_NATIVE="$dir/sessions/4/sessions/$$.json" run_control "$dir" "$id" account 4); rc=$?
+  expect_code 0 "$rc" "a published but proven-stopped replacement must resume on retry: $out"
+  assert_equals complete "$(journal_field "$dir" "$id" phase)" 'published-but-stopped retry completes'
+  assert_equals "$backup" "$(journal_field "$dir" "$id" composer_backup)" 'retry preserves the original backup path'
+  cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail 'published-but-stopped retry lost its draft'
+  # This synthetic launcher has no SessionStart hook; retain the injected old
+  # receipt outside state before the remaining independent account scenarios.
+  mv "$dir/home/state/$id.launch-readback.json" "$dir/source-readback-before-published-retry.json" \
+    || fail 'retain the injected retired-generation receipt'
   # Reproduce a killed caller between stop and replacement launch: the pane
   # and native record are gone, but its journal still owns the saved draft.
   printf 'zsh' > "$dir/fake/command"

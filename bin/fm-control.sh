@@ -1447,6 +1447,16 @@ record_note() {
 RESUME=0
 RESUME_SESSION_ID=
 RESUME_PROMPT="$STATE/$ID.resume-prompt.md"
+relaunch_endpoint_is_stopped() {
+  local state absence
+  state=$(agent_state)
+  [ "$state" != dead ] || return 0
+  fm_control_absence_recheck_applies "$BACKEND" "$state" || return 1
+  absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
+  case "${absence%%$'\t'*}" in gone|dead) return 0 ;; esac
+  return 1
+}
+
 resume_preflight() {
   [ "$RECORDED_HARNESS" = "$HARNESS" ] \
     || die "task $ID was launched from the raw command '$RECORDED_HARNESS', whose session cannot be resumed; relaunch it with an explicit --harness instead"
@@ -1456,8 +1466,17 @@ resume_preflight() {
   # receipt, but not the rotated id. Reconcile it before reading the record.
   if [ "$HARNESS" = claude ] && [ -f "$STATE/$ID.launch-readback.json" ] \
      && [ -f "$STATE/$ID.busy-gen" ] && [ -n "$(fm_meta_get "$META" busy_gen)" ]; then
-    bash "$SCRIPT_DIR/fm-claude-session-sync.sh" "$STATE" "$ID" \
-      || die "Claude SessionStart receipt does not match the recorded incarnation; reconcile $META before resuming"
+    local sync_rc=0 sync_out
+    sync_out=$(bash "$SCRIPT_DIR/fm-claude-session-sync.sh" "$STATE" "$ID" --require-sync 2>&1) || sync_rc=$?
+    if [ "$sync_rc" -ne 0 ]; then
+      # A failed replacement can publish its generation before SessionStart.
+      # Ignore only a proven retired receipt on a proven-stopped endpoint,
+      # never a held lock, malformed identity, or possibly live incarnation.
+      if [ "$sync_rc" -ne 76 ] || ! relaunch_endpoint_is_stopped; then
+        [ -z "$sync_out" ] || printf '%s\n' "$sync_out" >&2
+        die "Claude SessionStart reconciliation is unavailable or does not match the recorded incarnation; retry or reconcile $META before resuming"
+      fi
+    fi
   fi
   RESUME_SESSION_ID=$(fm_meta_get "$META" agent_session_id)
   [ -n "$RESUME_SESSION_ID" ] \
@@ -1636,7 +1655,7 @@ account_recovery_preflight() {
 }
 
 account_preflight() {
-  local source_root source_account composer directory state absence stopped=0
+  local source_root source_account composer directory stopped=0
   [ "$HARNESS" = claude ] || die "account moves require a canonical Claude session"
   fm_control_backend_supports_key "$BACKEND" C-g \
     || die "account moves require a backend with verified clean exit and editor-key delivery"
@@ -1654,13 +1673,14 @@ account_preflight() {
     fm_account_rules_profile "${source_account#cswap:}" claude >/dev/null || return 1
   fi
   account_recovery_preflight || true
-  if [ "$ACCOUNT_RECOVERED" = 1 ]; then
-    state=$(agent_state)
-    if [ "$state" = dead ]; then
-      stopped=1
-    elif fm_control_absence_recheck_applies "$BACKEND" "$state"; then
-      absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
-      case "${absence%%$'\t'*}" in gone|dead) stopped=1 ;; esac
+  if [ "$ACCOUNT_RECOVERED" != 0 ]; then
+    if relaunch_endpoint_is_stopped; then stopped=1; fi
+    if [ "$stopped" = 1 ] && [ "$ACCOUNT_RECOVERED" = 2 ]; then
+      # Publication can precede startup. The transaction-bound, proven-stopped
+      # replacement becomes this retry's source, keeping the original draft.
+      ACCOUNT_RECOVERED=1
+      ACCOUNT_PRIOR_GEN=$(fm_meta_get "$META" spawn_gen)
+      RELAUNCH_TX=
     fi
   fi
   if [ "$stopped" = 0 ]; then

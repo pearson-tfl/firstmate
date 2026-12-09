@@ -134,7 +134,7 @@ pass "transcript-root names the unique config dir that holds the session jsonl, 
 # Only that incarnation's receipt may refresh the public task record.
 mkdir -p "$TMP_ROOT/state" "$TMP_ROOT/wt"
 gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/state" rotated) || fail 'arm rotation fixture'
-printf 'harness=claude\nworktree=%s\nbusy_gen=%s\nagent_session_id=old\ncustom=keep\n' \
+printf 'harness=claude\nworktree=%s\nbusy_gen=%s\nagent_session_id=old\ncustom=keep\ncustom=also-keep\n' \
   "$TMP_ROOT/wt" "$gen" > "$TMP_ROOT/state/rotated.meta"
 sid=2831da70-42a0-4dd1-bf45-2945f5415381
 printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s/%s.jsonl"}\n' \
@@ -144,7 +144,36 @@ printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s/%s.jsonl"}\n' \
 bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated || fail 'sync rotated session'
 assert_grep "agent_session_id=$sid" "$TMP_ROOT/state/rotated.meta" 'record follows current SessionStart'
 assert_grep 'custom=keep' "$TMP_ROOT/state/rotated.meta" 'sync preserves unrelated record fields'
+assert_grep 'custom=also-keep' "$TMP_ROOT/state/rotated.meta" 'sync does not impose uniqueness on unrelated metadata'
 cp "$TMP_ROOT/state/rotated.meta" "$TMP_ROOT/expected-meta"
+# A hook may defer to a publisher; destructive control must not mistake that
+# deferral for proof that the recorded conversation is current.
+python3 - "$ROOT" "$TMP_ROOT" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+root, tmp = map(Path, sys.argv[1:])
+meta = tmp / 'state/rotated.meta'
+original = meta.read_bytes()
+lock = tmp / 'state/.meta-rotated.lock'
+holder = subprocess.Popen([str(tmp / 'claude')])
+try:
+    lock.mkdir()
+    (lock / 'pid').write_text(str(holder.pid) + '\n')
+    command = ['bash', str(root / 'bin/fm-claude-session-sync.sh'), str(tmp / 'state'), 'rotated']
+    hook = subprocess.run(command, capture_output=True, text=True)
+    assert hook.returncode == 0, hook.stderr
+    control = subprocess.run(command + ['--require-sync'], capture_output=True, text=True)
+    assert control.returncode == 75 and 'lock' in control.stderr, control.stderr
+    assert meta.read_bytes() == original
+finally:
+    (lock / 'pid').unlink()
+    lock.rmdir()
+    holder.terminate()
+    holder.wait()
+PY
+rc=$?
+[ "$rc" -eq 0 ] || fail 'control preflight must refuse deferred session synchronization'
 # A late old hook still knows its generation, but cannot rewrite a new task.
 bash "$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/state" rotated >/dev/null || fail 'replace incarnation'
 bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated >/dev/null 2>&1

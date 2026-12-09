@@ -106,14 +106,10 @@
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here - and it is only available on HERDR (and on tmux
-#   after a host reboot), which must
-#   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` refuses unless the host rebooted after the window
-#   was created: a task record carries no socket identity for its endpoint, so
-#   otherwise no read here can tell a destroyed window from one on a tmux
-#   server this process cannot address. An endpoint that turns out
-#   to have survived refuses too. The worktree is reused untouched either way; a
+#   merely unreachable from here. fm_control_endpoint_absence_verdict owns
+#   the backend-specific proof, including tmux's recorded socket/window id
+#   and reboot fallback. An endpoint that turns out to have survived refuses
+#   too. The worktree is reused untouched either way; a
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
