@@ -1595,11 +1595,16 @@ account_checkpoint_endpoint() {
 # A killed caller may leave no native process to inspect. Only this exact
 # source incarnation's unfinished journal can authorize reusing its draft;
 # endpoint absence is still proved by the ordinary control-plane mechanism.
-account_recovery_preflight() {
-  local pending session backup phase
-  pending=$(fm_control_pending_account_number "$JOURNAL") || return 1
+account_retry_target_preflight() {
+  local pending
+  pending=$(fm_control_pending_account_number "$JOURNAL") || return 0
   [ "$pending" = "$ACCOUNT_NUMBER" ] \
     || die "unfinished account move targets cswap:$pending; retry that destination before requesting another account"
+}
+
+account_recovery_preflight() {
+  local session backup phase
+  fm_control_pending_account_number "$JOURNAL" >/dev/null || return 1
   phase=$(fm_meta_get "$JOURNAL" phase)
   case "$phase" in checkpoint|noted|stopping|exited|launching|failed:*) ;; *) die "unfinished account move has an unknown phase; reconcile $JOURNAL" ;; esac
   session=$(fm_meta_get "$JOURNAL" account_session)
@@ -1777,6 +1782,7 @@ do_relaunch() {
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
+  [ -z "$ACCOUNT_NUMBER" ] || account_retry_target_preflight
   resolve_relaunch_profile
   [ "$RESUME" = 0 ] || resume_preflight
   if [ -n "$MOVE_BACKEND" ]; then
