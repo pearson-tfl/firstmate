@@ -1220,7 +1220,7 @@ JSONL
 
 test_secondmate_context_unknowns() {
   local home fakebin out transcript case_name
-  for case_name in no-usage missing-transcript unsupported remote bad-config new-session ambiguous; do
+  for case_name in no-usage missing-transcript unsupported remote bad-config dangling-config new-session ambiguous; do
     home=$(make_home "context-unknown-$case_name")
     fakebin=$(make_fakebin "$home")
     write_context_fixture "$home"
@@ -1240,6 +1240,7 @@ test_secondmate_context_unknowns() {
           "home=$home/mate" "account_root=$home/account" "remote_host=unreachable"
         ;;
       bad-config) printf 'not-a-limit\n' > "$home/config/secondmate-context-limit" ;;
+      dangling-config) ln -s "$home/missing-context-limit" "$home/config/secondmate-context-limit" ;;
       new-session) printf 'next-session\n' > "$home/mate/state/.lock-session" ;;
       ambiguous) cp "$transcript" "$home/account/projects/other/current-session.jsonl" ;;
     esac

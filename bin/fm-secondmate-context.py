@@ -41,7 +41,12 @@ def observe(args):
             with regular_read(Path(args.limit_file)) as handle:
                 raw = handle.read().strip()
         except FileNotFoundError:
-            raw = "150000"
+            try:
+                Path(args.limit_file).lstat()
+            except FileNotFoundError:
+                raw = "150000"
+            else:
+                raise ValueError("unreadable context limit")
         if not re.fullmatch(r"[0-9]+", raw) or int(raw) <= 0:
             raise ValueError("invalid context limit")
         result["limit_tokens"] = int(raw)
