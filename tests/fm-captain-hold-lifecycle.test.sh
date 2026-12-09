@@ -881,8 +881,10 @@ test_completion_gate_accepts_a_question_carrier() {
   printf 'working: report drafted\nneeds-decision [key=route]: choose route north or route south\n' \
     > "$home/state/$id.status"
   issue="$home/tracker/issue-7.md"
-  mkdir -p "$home/tracker" && printf 'Decision needed\nlabels: ready-for-human\n' > "$issue"
-  printf 'Decision needed\n' > "$home/tracker/unmarked.md"
+  mkdir -p "$home/tracker" && printf '# 7: Decision needed\n\nStatus: ready-for-human\nCategory: enhancement\n' > "$issue"
+  printf '# 8: Settled\n\nStatus: ready-for-agent\n\n## Comments\n\nStatus: ready-for-human was the old state.\n' \
+    > "$home/tracker/unmarked.md"
+  printf '# 9: Mentions only\n\nThis waits on the ready-for-human label.\n' > "$home/tracker/mention.md"
   # GitHub as the gate reads it: issue 12 is marked, 13 is not, 14 is a pull request.
   cat > "$home/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -900,11 +902,17 @@ SH
     "$home/tracker/missing.md" 'msg_' 'https://github.com/sample/repo/issues/12,x' \
     https://github.com/sample/repo/issues/13 https://github.com/sample/repo/issues/14 \
     https://github.com/sample/gone/issues/1 https://gitlab.example/sample/repo/-/issues/2 \
-    "$home/tracker/unmarked.md"; do
+    "$home/tracker/unmarked.md" "$home/tracker/mention.md" msg_a1b2 msg_e5f6; do
     if run_captain "$home" complete "$id" --carrier "$bad" > "$home/bad.out" 2> "$home/bad.err"; then
       fail "completion accepted a carrier that is not a readable question marked ready-for-human, or bot mail: $bad"
     fi
   done
+  # The sender's log: one '<epoch> <msg_id> <recipient>' line per send.
+  printf '1796842818 msg_e5f6 bot:signal-decisions\n' > "$home/state/bot-mail-sent.log"
+  if run_captain "$home" complete "$id" --carrier msg_e5f6 > "$home/bad.out" 2> "$home/bad.err"; then
+    fail "completion accepted mail the log records as sent to another recipient"
+  fi
+  printf '1796842818 msg_a1b2 bot:firstmate\n1796842900 msg_c3d4 bot:firstmate\n' >> "$home/state/bot-mail-sent.log"
   if run_captain "$home" complete "$id" --none --carrier msg_a1b2 > "$home/bad.out" 2> "$home/bad.err"; then
     fail "--none was accepted beside a carrier"
   fi

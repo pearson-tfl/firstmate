@@ -20,7 +20,7 @@ On a bot project the question goes on the tracker issue as `.agents/firstmate-su
 Keep one carrier per genuine gate: a multi-question review is one issue or one mail pointing at its report, not one per question.
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with `--carrier <ref>` for every carrier and every still-open captain-held task id, or with `--none` when nothing waits on the captain.
-The gate checks that carrier and requires no captain-held task in the backlog.
+The gate reads that carrier and requires no captain-held task in the backlog; a mail carrier counts only once the home's sent-mail log records it, so the gate refuses mail until the sending tool writes that log.
 
 A scout may attest its own empty inventory only through the narrow command exception in its generated brief's Definition of done.
 For a non-empty inventory or a refused command, the scout reports to firstmate rather than writing metadata or backlog records.

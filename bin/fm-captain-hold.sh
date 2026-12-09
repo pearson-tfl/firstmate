@@ -160,8 +160,14 @@
 # captain-held task id. A carrier is an https tracker-issue URL (a path ending
 # in /issues/<n>), an absolute path to an existing local tracker issue file, or
 # a firstmate-bot mail id (msg_<alphanumerics>). `complete` reads each new
-# carrier: a GitHub issue or local issue file must carry ready-for-human, and
-# another https tracker is refused as unreadable. It is unioned into
+# carrier: a GitHub issue must carry the ready-for-human label, a local issue
+# file's first `Status:` line must read `Status: ready-for-human`, and another
+# https tracker is refused as unreadable. A mail id counts only when the home's
+# sent-mail log, state/bot-mail-sent.log, records it: the sender appends one
+# line per send, `<epoch-seconds> <msg_id> <recipient>` separated by single
+# spaces (for example `1796842818 msg_fa20cb9cd863 bot:firstmate`), and the gate
+# requires a line naming that id with recipient `bot:firstmate`. With no log,
+# every mail carrier is refused. It is unioned into
 # `decision_carriers=` and needs no backlog row. `verify` re-checks only the
 # shape and that a local issue file still exists, because the label moves on
 # once the captain answers.
@@ -2024,12 +2030,11 @@ validate_carrier() {  # <ref>
 }
 
 # The question must be on the carrier now: a GitHub issue (not a pull request)
-# or a local issue file marked ready-for-human. An https tracker this script
-# cannot read is refused.
-# shortcut: a firstmate-bot mail id is accepted on its shape, because sent bot
-# mail has no store a home can read; read it once Orca exposes sent mail.
+# labelled ready-for-human, a local issue file whose first `Status:` line is
+# `Status: ready-for-human`, or mail the sent-mail log records as sent to the
+# firstmate bot. An https tracker this script cannot read is refused.
 carrier_is_live() {  # <ref>
-  local path marked
+  local path marked sent_log="$STATE/bot-mail-sent.log"
   case $1 in
     https://github.com/*/*/issues/*)
       path=${1#https://github.com/}
@@ -2039,7 +2044,16 @@ carrier_is_live() {  # <ref>
       [ "$marked" = true ] || fail "carrier $1 is not an issue marked ready-for-human"
       ;;
     https://*) fail "cannot read carrier $1: only GitHub tracker issues can be checked; carry the question as firstmate-bot mail instead" ;;
-    /*) grep -qF ready-for-human "$1" || fail "local issue file $1 is not marked ready-for-human" ;;
+    /*)
+      marked=$(awk '/^Status:/ { sub(/^Status:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$1")
+      [ "$marked" = ready-for-human ] \
+        || fail "local issue file $1 has no first Status: line reading ready-for-human"
+      ;;
+    msg_*)
+      awk -v id="$1" '$1 ~ /^[0-9]+$/ && $2 == id && $3 == "bot:firstmate" { found = 1 } END { exit !found }' \
+        "$sent_log" 2>/dev/null \
+        || fail "carrier $1 is not recorded as sent to bot:firstmate in $sent_log"
+      ;;
   esac
 }
 
