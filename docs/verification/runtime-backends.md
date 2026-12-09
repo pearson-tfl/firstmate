@@ -64,7 +64,7 @@ Those adapters retain their existing instruction-discovery and launch mechanisms
 
 ## Claude conversation rotation
 
-Verified on Linux on 2026-12-09 with Claude Code 2.1.340.
+Verified on Linux on 2026-12-09 with Claude Code 2.1.340 and 2.1.341.
 The token-free guard generates the actual spawn wiring, starts Claude in a private tmux server, sends native `/clear`, and requires the task's refreshed session id to match both its generation-bound SessionStart receipt and a live native record with the correct process generation and worktree.
 Pi, pi-signed, and omp do not use Claude's SessionStart identity mechanism and are explicitly not applicable in this mode.
 Other harness adapters and backend endpoint classifiers are unchanged by this guard.
@@ -74,7 +74,7 @@ FM_CLAUDE_SESSION_ROTATION_LIVE=1 bash bin/fm-test-run.sh tests/fm-launch-verify
 ```
 
 ```text
-ok - claude 2.1.340 (Claude Code): real /clear refreshed agent_session_id to match the live native session
+ok - claude 2.1.341 (Claude Code): real /clear refreshed agent_session_id to match the live native session
 ```
 
 Portable coverage, including stale-generation refusal, busy-source diagnostics, busy-destination verification, socket-bound missing windows, and interrupted account-journal retries:

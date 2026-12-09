@@ -118,7 +118,7 @@ if harness == 'claude':
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             screen = subprocess.run(tmux + ['capture-pane', '-p', '-t', 'rotation'], capture_output=True, text=True).stdout
-            if not trusted and 'Enter to confirm' in screen and 'trust this folder' in screen.lower():
+            if not trusted and 'enter to confirm' in screen.lower() and 'trust this folder' in screen.lower():
                 # Do not send navigation and confirmation together: the dialog
                 # can render its text before installing its input handler.
                 # Observe the affirmative selection before confirming it.
