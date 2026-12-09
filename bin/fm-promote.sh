@@ -33,7 +33,7 @@
 # keeps that base as the ship's starting point and pull-request target, and
 # refuses a mode that cannot carry one (bin/fm-dod-lib.sh fm_base_branch_valid).
 # In a home with config/spawn-base-primary-checkout, which can start a scout from
-# the primary checkout's default branch, a publishing mode without a named base
+# the primary checkout's checked-out branch, a publishing mode without a named base
 # on a project with an origin remote is told to return to origin's default
 # branch instead, so commits origin has never received cannot ride along in
 # what it publishes.
@@ -270,7 +270,7 @@ fi
 PROMOTE_BASE_WORDS='default-branch base'
 [ -z "$BASE_BRANCH" ] || PROMOTE_BASE_WORDS="copy of the base branch \`$BASE_BRANCH\`"
 # A home with config/spawn-base-primary-checkout may have started this scout from
-# the primary checkout's default branch (bin/fm-spawn.sh's header owns that
+# the primary checkout's checked-out branch (bin/fm-spawn.sh's header owns that
 # rule), so a publishing mode is told which default branch to return to. Spawn
 # applies that rule only to a project with an origin remote, so a project
 # without one keeps the wording above.

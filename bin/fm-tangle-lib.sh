@@ -35,6 +35,15 @@ fm_default_branch() {
   return 1
 }
 
+# Resolve the branch a local-only project lands on: the branch its primary
+# checkout has checked out, falling back to fm_default_branch only when HEAD is
+# detached. origin/HEAD cannot name it, because a local-only project never
+# pushes and every fetch (and bin/fm-spawn.sh's set-head) repoints that ref at
+# origin's own default, which a local-only line may not follow.
+fm_local_only_landing_branch() {
+  git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null || fm_default_branch "$1"
+}
+
 # If the git checkout at <root> is tangled - on a NAMED branch that is not its
 # default branch - echo the offending branch name and return 0. For every healthy
 # state (not a git work tree, detached HEAD, or already on the default branch)

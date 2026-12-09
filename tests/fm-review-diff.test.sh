@@ -246,6 +246,30 @@ test_no_pr_meta_uses_local_branch() {
   pass "fm-review-diff without pr= keeps the worktree-branch diff"
 }
 
+# A project with no origin lands local-only work on the branch its primary
+# checkout has checked out, so the review anchors there, not on main.
+test_originless_review_anchors_on_the_checked_out_branch() {
+  local case_dir out
+  case_dir=$(make_case originless-landing-branch)
+  git -C "$case_dir/project" remote remove origin
+  git -C "$case_dir/project" checkout -q -b carry
+  git -C "$case_dir/project" branch -q -D main
+  printf 'landed on carry\n' > "$case_dir/project/carry.txt"
+  git -C "$case_dir/project" add carry.txt
+  git -C "$case_dir/project" -c user.email=t@t -c user.name=t commit -qm "land on carry"
+  git -C "$case_dir/wt" reset -q --hard carry
+  printf 'task work\n' > "$case_dir/wt/task.txt"
+  git -C "$case_dir/wt" add task.txt
+  git -C "$case_dir/wt" -c user.email=t@t -c user.name=t commit -qm "task work"
+  write_task_meta "$case_dir" "mode=local-only"
+
+  out=$(run_review_diff "$case_dir" task-x1 2>&1)
+
+  assert_contains "$out" 'diff base: carry' "originless: the review did not anchor on the checked-out branch"
+  assert_not_contains "$out" 'carry.txt' "originless: the review carries an earlier landing as the task's own"
+  pass "fm-review-diff anchors an origin-less project on its checked-out landing branch"
+}
+
 test_unreachable_pr_head_falls_back_with_warning() {
   local case_dir out err
   case_dir=$(make_case fetch-fallback)
@@ -575,6 +599,7 @@ test_pr_meta_uses_pr_head_not_stale_local
 test_pr_meta_fetches_pull_head_without_recorded_sha
 test_stale_recorded_pr_head_loses_to_fetched_pull_head
 test_no_pr_meta_uses_local_branch
+test_originless_review_anchors_on_the_checked_out_branch
 test_unreachable_pr_head_falls_back_with_warning
 test_recorded_branch_beats_moved_worktree_head
 test_corrupt_recorded_branch_is_refused

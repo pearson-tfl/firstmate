@@ -3,22 +3,24 @@
 #
 # Pooled project clones do not keep their local default branch current, so this
 # helper compares remote-backed projects against origin/<default> after fetching
-# the default branch, and projects with no origin remote against the local
-# default branch.
+# the default branch, and projects with no origin remote against the branch the
+# primary checkout has checked out (bin/fm-tangle-lib.sh
+# fm_local_only_landing_branch), which is where their work lands.
 # A task whose meta records base_branch= (bin/fm-spawn.sh) compares against
 # origin/<base_branch> instead of the default branch.
 # A home that creates config/spawn-base-primary-checkout, where bin/fm-spawn.sh
-# can start a local-only ship or a scout from the primary checkout's <default>,
+# can start a local-only ship or a scout from the primary checkout's landing
+# branch <landing> (bin/fm-tangle-lib.sh fm_local_only_landing_branch),
 # instead anchors a remote-backed task without base_branch= on the branch it
 # delivers to. A publishing mode (bin/fm-dod-lib.sh fm_mode_publishes) keeps
 # origin/<default>, which its pull request targets, so everything that pull
 # request would carry stays in the review. A local-only ship or a scout is
-# compared against whichever of the local <default> and origin/<default> meets
+# compared against whichever of the local <landing> and origin/<default> meets
 # the branch later, the one whose merge base with it descends from the other's:
-# that follows a branch planted on, or rebased onto, the local <default> without
+# that follows a branch planted on, or rebased onto, the local <landing> without
 # listing other tasks' local landings as its own, and keeps origin/<default> for
-# a branch planted there because the local <default> trailed or diverged from
-# it. Equal merge bases anchor on the local <default>, as does a local <default>
+# a branch planted there because the local <landing> trailed or diverged from
+# it. Equal merge bases anchor on the local <landing>, as does a local <landing>
 # that already contains the branch, whose empty review says why; two unrelated
 # merge bases are reported and anchor there too.
 # When state/<id>.meta records pr= as a GitHub pull-request URL, a Forgejo
@@ -43,6 +45,8 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-tangle-lib.sh
+. "$SCRIPT_DIR/fm-tangle-lib.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -96,7 +100,13 @@ default_branch() {
 
 RECORDED_BASE=$(grep '^base_branch=' "$META" | cut -d= -f2- || true)
 DEFAULT=$RECORDED_BASE
-[ -n "$DEFAULT" ] || DEFAULT=$(default_branch) || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
+if [ -z "$DEFAULT" ]; then
+  if git -C "$PROJ" remote get-url origin >/dev/null 2>&1; then
+    DEFAULT=$(default_branch)
+  else
+    DEFAULT=$(fm_local_only_landing_branch "$PROJ")
+  fi || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
+fi
 
 BRANCH=$(grep '^branch=' "$META" | cut -d= -f2- || true)
 [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -183,12 +193,13 @@ merge_base_with_compare() { # <rev>
 # The anchor a home with config/spawn-base-primary-checkout reviews a
 # remote-backed task against; the header owns the rule.
 resolve_review_base() {
-  local local_rev origin_rev compare_rev mb_local mb_origin
+  local landing local_rev origin_rev compare_rev mb_local mb_origin
   if fm_mode_publishes "$MODE"; then
     printf '%s' "origin/$DEFAULT"
     return 0
   fi
-  local_rev=$(git -C "$WT" rev-parse --verify --quiet "refs/heads/$DEFAULT^{commit}" 2>/dev/null || true)
+  landing=$(fm_local_only_landing_branch "$PROJ") || landing=$DEFAULT
+  local_rev=$(git -C "$WT" rev-parse --verify --quiet "refs/heads/$landing^{commit}" 2>/dev/null || true)
   if [ -z "$local_rev" ]; then
     printf '%s' "origin/$DEFAULT"
     return 0
@@ -199,19 +210,19 @@ resolve_review_base() {
   mb_origin=
   [ -z "$origin_rev" ] || mb_origin=$(merge_base_with_compare "$origin_rev")
   if [ -n "$mb_local" ] && [ "$mb_local" = "$compare_rev" ]; then
-    echo "note: $DEFAULT already contains $COMPARE_REF, so there is nothing left to review against it" >&2
+    echo "note: $landing already contains $COMPARE_REF, so there is nothing left to review against it" >&2
   fi
   if [ -z "$mb_origin" ] || [ "$mb_local" = "$mb_origin" ] \
     || { [ -n "$mb_local" ] && git -C "$WT" merge-base --is-ancestor "$mb_origin" "$mb_local" 2>/dev/null; }; then
-    printf '%s' "$DEFAULT"
+    printf '%s' "$landing"
     return 0
   fi
   if [ -z "$mb_local" ] || git -C "$WT" merge-base --is-ancestor "$mb_local" "$mb_origin" 2>/dev/null; then
     printf '%s' "origin/$DEFAULT"
     return 0
   fi
-  echo "note: $DEFAULT and origin/$DEFAULT meet $COMPARE_REF at unrelated commits, so neither is the tighter anchor; anchoring on $DEFAULT" >&2
-  printf '%s' "$DEFAULT"
+  echo "note: $landing and origin/$DEFAULT meet $COMPARE_REF at unrelated commits, so neither is the tighter anchor; anchoring on $landing" >&2
+  printf '%s' "$landing"
 }
 
 if git -C "$PROJ" remote get-url origin >/dev/null 2>&1; then

@@ -74,8 +74,10 @@
 # Dirty refusals distinguish untracked-only leftovers from tracked edits and list
 # at most ten non-exempt untracked paths. tests/fm-teardown.test.sh covers hidden
 # untracked work and the clean return control.
-# local-only projects additionally accept work merged into the local default
-# branch (firstmate performs that merge after configured approval) as a fallback
+# local-only projects additionally accept work merged into the local landing
+# branch, the one the primary checkout has checked out (bin/fm-tangle-lib.sh
+# fm_local_only_landing_branch; firstmate performs that merge after configured
+# approval), as a fallback
 # for the common case where there is no remote at all.
 # A direct-main ship's worker lands by pushing onto origin's default branch, so
 # its landed commit is reachable from that remote-tracking branch and passes the
@@ -429,6 +431,8 @@ unset _teardown_source
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-tangle-lib.sh
+. "$SCRIPT_DIR/fm-tangle-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
@@ -1813,7 +1817,7 @@ work_is_landed() {
 }
 
 # The completion links this teardown already holds locally. A scout's
-# deliverable is its report, a local-only ship lands on local main, and every
+# deliverable is its report, a local-only ship lands on its local landing branch, and every
 # other ship carries the PR recorded on its own record; a direct-main ship has
 # none, because its landing is a push rather than a PR.
 BACKLOG_DONE_ARGS=()
@@ -2154,7 +2158,7 @@ validate_worktree_teardown_safety() {
   unpushed=$(printf '%s\n' "$unpushed_raw" | head -5)
 
   if [ -n "$unpushed" ] && [ "$MODE" = local-only ]; then
-    DEFAULT=$(default_branch) || { echo "REFUSED: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master." >&2; return 1; }
+    DEFAULT=$(fm_local_only_landing_branch "$PROJ") || { echo "REFUSED: cannot determine the landing branch for $PROJ; expected a checked-out branch, origin/HEAD, main, or master." >&2; return 1; }
     if ! unmerged_raw=$(git -C "$WT" log --oneline HEAD --not "$DEFAULT" -- 2>/dev/null); then
       if worktree_safety_blocked_by_lock "commits not on $DEFAULT"; then
         return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"

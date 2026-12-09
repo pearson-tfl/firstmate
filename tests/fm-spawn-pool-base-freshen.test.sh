@@ -7,7 +7,7 @@
 # starts the worker from the fetched origin tip, launches a clean origin-less
 # pool as-is, or stops when a configured origin is unusable.
 # A home that opts in with config/spawn-base-primary-checkout starts a
-# local-only ship or a scout from the primary checkout's default branch when it
+# local-only ship or a scout from the primary checkout's checked-out branch when it
 # strictly contains origin's tip; the opt-in cases below also prove that a
 # publishing mode, a named base branch, a diverged or trailing primary, and an
 # unclean slot keep the rules above, and that the review starts where the slot
@@ -1399,6 +1399,65 @@ test_opt_in_keeps_a_named_base_branch_on_origin() {
   pass "with the opt-in a named base branch still starts from origin's copy"
 }
 
+# A local-only clone's line can live on a branch that is not origin's default:
+# here origin's HEAD names jep/prototype while the home lands on local main.
+# Spawn's fetch and set-head point the shared origin/HEAD at jep/prototype, so
+# the guarded landing and its teardown must follow the primary checkout's
+# checked-out branch, not origin/HEAD, or every landing refuses "expected
+# default branch jep/prototype". With the primary-checkout opt-in and a prior
+# local landing, the slot and the review must start from that branch too.
+test_local_only_landing_follows_the_working_branch_after_spawn() {
+  local shape landings rec id out status meta x review
+  for shape in plain opt-in; do
+    landings=0
+    [ "$shape" = plain ] || landings=1
+    id="pool-local-only-working-branch-$shape-r1"
+    rec=$(make_local_landing_case "local-only-working-branch-$shape" "$id" "$landings")
+    read_case_record "$rec"
+    [ "$shape" = plain ] || opt_in_primary_checkout_base
+    git -C "$CASE_DIR/origin.git" branch jep/prototype main
+    git -C "$CASE_DIR/origin.git" symbolic-ref HEAD refs/heads/jep/prototype
+    git -C "$PROJECT_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD >/dev/null \
+      && fail "$shape: fixture: the primary checkout already had origin/HEAD before spawn"
+
+    out=$(spawn_delivery "$id" local-only)
+    status=$?
+    expect_code 0 "$status" "$shape: a local-only spawn should launch"$'\n'"$out"
+    [ "$(git -C "$PROJECT_DIR" symbolic-ref --quiet --short refs/remotes/origin/HEAD)" = origin/jep/prototype ] \
+      || fail "$shape: fixture: spawn did not point the shared origin/HEAD at origin's default"
+    [ "$(git -C "$POOL_DIR" rev-parse HEAD)" = "$(git -C "$PROJECT_DIR" rev-parse main)" ] \
+      || fail "$shape: the slot did not start from the working branch main"
+
+    git -C "$POOL_DIR" checkout --quiet -b "fm/$id"
+    printf 'local-only work\n' > "$POOL_DIR/local-work.txt"
+    git -C "$POOL_DIR" add local-work.txt
+    git -C "$POOL_DIR" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm 'local work'
+    x=$(git -C "$POOL_DIR" rev-parse HEAD)
+    if [ "$shape" = opt-in ]; then
+      review=$(FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+        "$ROOT/bin/fm-review-diff.sh" "$id" --stat 2>/dev/null)
+      assert_contains "$review" 'diff base: main' "$shape: the review did not anchor on the working branch"
+      assert_not_contains "$review" 'landed-1.txt' "$shape: the review carries a prior local landing"
+    fi
+    meta="$HOME_DIR/state/$id.meta"
+    FM_HOME="$HOME_DIR" bash -c '. "$1/bin/fm-dod-lib.sh"; fm_dod_accept_ship_done ship local-only "$2" "$3" "done [at=1790000000]: ready in branch fm/$4" "$5" "$4" "$6"' \
+      _ "$ROOT" "$POOL_DIR" "$PROJECT_DIR" "$id" "$HOME_DIR/state" "$meta" >/dev/null \
+      || fail "$shape: the local-only done head was not accepted"
+    mkdir -p "$CASE_DIR/merge-root/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$CASE_DIR/merge-root/bin/fm-guard.sh"
+    chmod +x "$CASE_DIR/merge-root/bin/fm-guard.sh"
+
+    out=$(FM_ROOT_OVERRIDE="$CASE_DIR/merge-root" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+      PATH="$FAKEBIN_DIR:$PATH" "$ROOT/bin/fm-merge-local.sh" "$id" 2>&1)
+    status=$?
+    expect_code 0 "$status" "$shape: the guarded local-only landing should land on the working branch main"$'\n'"$out"
+    [ "$(git -C "$PROJECT_DIR" rev-parse main)" = "$x" ] || fail "$shape: the landing did not fast-forward local main to the done head"
+    assert_contains "$out" "teardown $id complete" "$shape: the post-landing teardown did not see the work landed on main"
+    [ "$(git -C "$CASE_DIR/origin.git" rev-parse jep/prototype)" = "$INITIAL_SHA" ] || fail "$shape: the landing touched origin's default"
+  done
+  pass "a local-only spawn, review, landing and teardown follow the primary checkout's working branch after spawn moves origin/HEAD"
+}
+
 # The clean-slot refusal still comes first: an unclean slot is refused as
 # uncommitted work, untouched, before any base is chosen or reported.
 test_opt_in_still_refuses_an_unclean_slot_first() {
@@ -1539,5 +1598,6 @@ test_default_keeps_origin_tip_while_the_primary_leads
 test_opt_in_base_follows_the_delivery_and_the_review_follows_the_base
 test_opt_in_keeps_a_named_base_branch_on_origin
 test_opt_in_still_refuses_an_unclean_slot_first
+test_local_only_landing_follows_the_working_branch_after_spawn
 
 echo "# all fm-spawn-pool-base-freshen tests passed"

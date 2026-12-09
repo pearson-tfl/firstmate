@@ -1377,7 +1377,7 @@ ROWS
 
   # A forge describes what a mode publishes, and local-only publishes nothing, so
   # the pair is refused rather than kept as an inert annotation: that mode's
-  # landing would fast-forward local main with content the server never saw.
+  # landing would fast-forward the local landing branch with content the server never saw.
   printf '%s\n' '- fp [local-only forge=gerrit] - fixture (added 2026-01-01)' > "$home/data/projects.md"
   for flag in "" --forge; do
     # shellcheck disable=SC2086 # An empty flag must expand to nothing.
@@ -1656,7 +1656,7 @@ EOF
 
   # local-only publishes nothing and cannot carry the forge, so a bound project
   # has no local-only brief that agrees with its registry: landing one would
-  # fast-forward local main with content the review server never saw.
+  # fast-forward the local landing branch with content the review server never saw.
   FM_HOME="$home" "$BRIEF" forge-agree-a4 proj --mode local-only >/dev/null \
     || fail "a local-only ship brief should scaffold without a forge"
   fill_brief_subsections "$home/data/forge-agree-a4/brief.md" "Land it locally." "Stop at a ready branch."

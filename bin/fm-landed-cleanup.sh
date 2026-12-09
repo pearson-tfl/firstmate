@@ -9,7 +9,7 @@
 # non-zero exit prints the retry warning; callers do not restate it.
 # --sweep retries that same ordinary teardown only for records whose landing is
 # already recorded: a merge-notification marker, a local-only done head that is
-# already on that project's default branch (bin/fm-tangle-lib.sh), or a scout
+# already on that project's landing branch (bin/fm-tangle-lib.sh), or a scout
 # whose last status line is done. It does not walk every live ship. A
 # successful release prints one line naming the task. An unexpected teardown
 # failure prints the warning and is retried by the next session start.
@@ -39,13 +39,13 @@ cleanup_one() {  # <task-id>
   return "$rc"
 }
 
-local_done_head_on_default() {  # <project> <head>
-  local proj=$1 head=$2 default
+local_done_head_on_landing_branch() {  # <project> <head>
+  local proj=$1 head=$2 landing
   [ -n "$head" ] && [ -n "$proj" ] && [ -d "$proj" ] || return 1
   git -C "$proj" rev-parse --verify --quiet "$head^{commit}" >/dev/null || return 1
-  default=$(fm_default_branch "$proj") || return 1
-  git -C "$proj" show-ref --verify --quiet "refs/heads/$default" || return 1
-  git -C "$proj" merge-base --is-ancestor "$head" "refs/heads/$default"
+  landing=$(fm_local_only_landing_branch "$proj") || return 1
+  git -C "$proj" show-ref --verify --quiet "refs/heads/$landing" || return 1
+  git -C "$proj" merge-base --is-ancestor "$head" "refs/heads/$landing"
 }
 
 scout_status_done() {  # <status-file>
@@ -71,7 +71,7 @@ sweep_landing_recorded() {  # <task-id> <meta>
   if [ "$mode" = local-only ]; then
     head=$(grep '^local_done_head=' "$meta" | tail -1 | cut -d= -f2- || true)
     proj=$(grep '^project=' "$meta" | tail -1 | cut -d= -f2- || true)
-    local_done_head_on_default "$proj" "$head"
+    local_done_head_on_landing_branch "$proj" "$head"
     return $?
   fi
   if [ "$kind" = scout ]; then

@@ -384,8 +384,9 @@
 #   resolves the current remote default branch (or uses --base-branch, described
 #   above), and resets to its tip. A home that creates the default-off
 #   config/spawn-base-primary-checkout flag (docs/configuration.md) instead
-#   resets a local-only ship or a scout without --base-branch to that same
-#   branch in the primary checkout when it strictly contains origin's tip: a
+#   resets a local-only ship or a scout without --base-branch to the branch the
+#   primary checkout has checked out (bin/fm-tangle-lib.sh
+#   fm_local_only_landing_branch) when it strictly contains origin's tip: a
 #   local-only project lands work there through bin/fm-merge-local.sh and never
 #   pushes, so origin stays frozen at the last push. A publishing mode
 #   (bin/fm-dod-lib.sh fm_mode_publishes) and a named base branch keep origin's
@@ -1087,6 +1088,8 @@ if [ -e "$STATE" ] || [ -L "$STATE" ]; then
 fi
 # shellcheck source=bin/fm-ff-lib.sh
 . "$SCRIPT_DIR/fm-ff-lib.sh"
+# shellcheck source=bin/fm-tangle-lib.sh
+. "$SCRIPT_DIR/fm-tangle-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
@@ -5279,18 +5282,22 @@ spawn_worktree_has_origin_config() { # <worktree>
 }
 
 # The opt-in half of the base rule the header owns: return 0 and set
-# SPAWN_PRIMARY_BASE_REV when <project>'s own <default> should be this fresh
+# SPAWN_PRIMARY_BASE_REV when <project>'s landing branch (bin/fm-tangle-lib.sh
+# fm_local_only_landing_branch, named in SPAWN_PRIMARY_BASE_BRANCH) should be this fresh
 # slot's base instead of origin's tip <origin-rev>. A pool slot shares the
 # primary checkout's object store, so reading that commit fetches nothing, and a
 # commit the slot cannot read keeps origin's tip.
 SPAWN_PRIMARY_BASE_REV=
+SPAWN_PRIMARY_BASE_BRANCH=
 spawn_base_from_primary_checkout() { # <worktree> <project> <default> <origin-rev> <mode>
-  local worktree=$1 project=$2 default=$3 origin_rev=$4 mode=$5 primary_rev ahead behind
+  local worktree=$1 project=$2 default=$3 origin_rev=$4 mode=$5 landing primary_rev ahead behind
   SPAWN_PRIMARY_BASE_REV=
   if [ -z "$project" ] || fm_mode_publishes "$mode"; then
     return 1
   fi
-  primary_rev=$(git -C "$project" rev-parse --verify --quiet "refs/heads/$default^{commit}" 2>/dev/null) || return 1
+  landing=$(fm_local_only_landing_branch "$project") || return 1
+  SPAWN_PRIMARY_BASE_BRANCH=$landing
+  primary_rev=$(git -C "$project" rev-parse --verify --quiet "refs/heads/$landing^{commit}" 2>/dev/null) || return 1
   ahead=$(git -C "$worktree" rev-list --count "$origin_rev..$primary_rev" 2>/dev/null) || return 1
   behind=$(git -C "$worktree" rev-list --count "$primary_rev..$origin_rev" 2>/dev/null) || return 1
   [ "$ahead" -gt 0 ] || return 1
@@ -5298,7 +5305,7 @@ spawn_base_from_primary_checkout() { # <worktree> <project> <default> <origin-re
     SPAWN_PRIMARY_BASE_REV=$primary_rev
     return 0
   fi
-  echo "note: pooled worktree '$worktree': $default in the primary checkout has diverged from origin/$default (ahead by $ahead, behind by $behind); starting from origin's tip" >&2
+  echo "note: pooled worktree '$worktree': $landing in the primary checkout has diverged from origin/$default (ahead by $ahead, behind by $behind); starting from origin's tip" >&2
   return 1
 }
 
@@ -5358,7 +5365,7 @@ freshen_spawn_worktree_base() { # <worktree> <base-branch> <project> <mode>; 2 w
   reset_ref=$target
   if [ -z "$base" ] && [ -e "$CONFIG/spawn-base-primary-checkout" ] \
     && spawn_base_from_primary_checkout "$worktree" "$project" "$default" "$expected" "$mode"; then
-    target="$default in the primary checkout"
+    target="$SPAWN_PRIMARY_BASE_BRANCH in the primary checkout"
     expected=$SPAWN_PRIMARY_BASE_REV
     reset_ref=$expected
   fi
