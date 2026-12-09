@@ -62,12 +62,9 @@
 #              `already-stopped`, because the endpoint this verb normally
 #              preserves did not survive; a pane that turns out to be there and
 #              idle is the ordinary `already-stopped`; one whose agent is back
-#              takes the ordinary interrupt-then-exit path. A tmux `missing`
-#              REFUSES unless the host rebooted after the window was created: a
-#              task record carries no socket identity for its endpoint, so
-#              otherwise this verb cannot tell a destroyed window from one on a
-#              tmux server it cannot address, and it will not claim a stop it
-#              cannot see.
+#              takes the ordinary interrupt-then-exit path. Tmux absence uses
+#              the recorded socket/stable window id or reboot proof owned by
+#              fm_control_endpoint_absence_verdict; an unproven read refuses.
 #              On Orca the agent ends its own terminal, so the stop is Orca
 #              reporting the terminal exited (`orca terminal wait --for exit`);
 #              a terminal still running once Orca lists no agent on it holds
@@ -89,9 +86,7 @@
 #              placement), and the task's record rebinds to it; that is how a task
 #              whose terminal was destroyed is reclaimed by the home that owns
 #              it, rather than being stranded with a parked approval nobody can
-#              answer. On tmux, reclaim is available only after a host reboot
-#              for the reason `exit` gives above; any other tmux `missing`
-#              refuses.
+#              answer. Tmux uses the same absence proof as `exit` above.
 #              An explicit `default` model or effort clears that
 #              axis for the replacement. With no explicit axis, a secondmate
 #              re-resolves its durable config/secondmate-harness pin (harness
@@ -138,10 +133,10 @@
 #              agent unless the returned PID/tty pass the kernel check.
 #              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
-#              Every Claude Code, Pi, and pi-signed spawn fixes that session id
-#              at launch and records it as agent_session_id=
-#              (bin/fm-control-lib.sh's fm_control_agent_session_flag owns the
-#              per-adapter flags). It is the same transaction as relaunch, in
+#              Fresh Claude Code, Pi, and pi-signed spawns mint and record
+#              agent_session_id= (fm_control_agent_session_flag owns the flags).
+#              Claude's native SessionStart refreshes it after /clear through
+#              bin/fm-claude-session-sync.sh. It is the same transaction as relaunch, in
 #              the same endpoint and worktree, with three differences: the
 #              harness, model, and effort stay as recorded (no axis flags);
 #              --note is optional and, with the inbox check, becomes the
@@ -354,6 +349,8 @@ MOVE_FROM=
 ACCOUNT_NUMBER=
 ACCOUNT_BACKUP=
 TARGET_ACCOUNT_ROOT=
+ACCOUNT_PRIOR_GEN=
+ACCOUNT_RECOVERED=0
 if [ "$VERB" = account ]; then
   ACCOUNT_NUMBER=${1:-}
   case "$ACCOUNT_NUMBER" in ''|0*|*[!0-9]*) die "account requires a positive cswap account number" ;; esac
@@ -1074,6 +1071,7 @@ BRIEF_PRIOR="$JOURNAL.brief-prior"
 NOTE_FILE="$JOURNAL.note"
 RELAUNCH_META_PUBLISHED=0
 RELAUNCH_AGENT_CONFIRMED=0
+RELAUNCH_POSTCONDITIONS_CONFIRMED=0
 RELAUNCH_MISMATCH_LIVE=0
 RELAUNCH_TX=
 RELAUNCH_BRIEF=
@@ -1106,6 +1104,13 @@ journal_write() {  # <phase> [extra-line]...
     echo "to_harness=$TARGET_HARNESS"
     echo "to_model=$TARGET_MODEL"
     echo "to_effort=$TARGET_EFFORT"
+    [ -z "$RELAUNCH_TX" ] || echo "relaunch_tx=$RELAUNCH_TX"
+    if [ -n "$ACCOUNT_NUMBER" ]; then
+      echo "account_number=$ACCOUNT_NUMBER"
+      echo "account_session=$RESUME_SESSION_ID"
+      echo "account_spawn_gen=$ACCOUNT_PRIOR_GEN"
+      echo "composer_backup=$ACCOUNT_BACKUP"
+    fi
     local line
     for line in "$@"; do
       echo "$line"
@@ -1168,7 +1173,11 @@ relaunch_rollback() {
         journal_write "failed:$RELAUNCH_PHASE" "rollback=mismatched-replacement-not-stopped" || true
       elif [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-agent-confirmed" || true
-        echo "error: $ID's replacement is running on $TARGET_HARNESS, but transaction completion could not be persisted; its published record was retained for reconciliation" >&2
+        if [ "$RELAUNCH_POSTCONDITIONS_CONFIRMED" = 1 ]; then
+          echo "error: $ID's replacement is running on $TARGET_HARNESS, but transaction completion could not be persisted; its published record was retained for reconciliation" >&2
+        else
+          echo "error: $ID's replacement is running on $TARGET_HARNESS, but relaunch postconditions did not complete; its published record and journal were retained for reconciliation" >&2
+        fi
       elif [ "$RELAUNCH_META_PUBLISHED" = 1 ] \
          || { [ -n "$RELAUNCH_TX" ] \
               && [ "$(fm_meta_get "$META" control_relaunch_tx)" = "$RELAUNCH_TX" ]; }; then
@@ -1443,6 +1452,13 @@ resume_preflight() {
     || die "task $ID was launched from the raw command '$RECORDED_HARNESS', whose session cannot be resumed; relaunch it with an explicit --harness instead"
   fm_control_agent_session_flag "$HARNESS" resume >/dev/null \
     || die "$HARNESS has no verified resume form for an exact agent session; relaunch $ID instead, which restarts it from its instructions"
+  # Older active wiring already writes a generation-bound SessionStart
+  # receipt, but not the rotated id. Reconcile it before reading the record.
+  if [ "$HARNESS" = claude ] && [ -f "$STATE/$ID.launch-readback.json" ] \
+     && [ -f "$STATE/$ID.busy-gen" ] && [ -n "$(fm_meta_get "$META" busy_gen)" ]; then
+    bash "$SCRIPT_DIR/fm-claude-session-sync.sh" "$STATE" "$ID" \
+      || die "Claude SessionStart receipt does not match the recorded incarnation; reconcile $META before resuming"
+  fi
   RESUME_SESSION_ID=$(fm_meta_get "$META" agent_session_id)
   [ -n "$RESUME_SESSION_ID" ] \
     || die "task $ID records no agent session id (it was spawned before spawns fixed one), so there is no exact session to resume; relaunch it instead, which restarts it from its instructions"
@@ -1551,8 +1567,69 @@ account_draft() {  # <take|restore|read>
   sleep "$POLL"
 }
 
+# Capture a legacy tmux task's endpoint identity before its account move can
+# close the window. The same proof licenses a retry or an ordinary relaunch.
+account_checkpoint_endpoint() {
+  [ "$BACKEND" = tmux ] || return 0
+  local identity lock tmp
+  fm_backend_source tmux || return 1
+  identity=$(fm_backend_tmux_endpoint_identity "$T") || return 1
+  # shellcheck source=bin/fm-tasks-axi-lib.sh
+  . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+  # shellcheck source=bin/fm-backlog-transition-lib.sh
+  . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  lock=$(fm_meta_lock_path "$META") || return 1
+  fm_lock_acquire_wait "$lock"
+  tmp=$(mktemp "$STATE/.$ID.meta.endpoint.XXXXXX") || { fm_lock_release "$lock"; return 1; }
+  if awk -F= '$1 != "tmux_socket" && $1 != "tmux_window_id"' "$META" > "$tmp" \
+     && printf '%s\n' "$identity" >> "$tmp" \
+     && fm_backlog_atomic_transition publish "$tmp" "$META" 'task record' "$STATE"; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  rm -f "$tmp"
+  fm_lock_release "$lock"
+  return 1
+}
+
+# A killed caller may leave no native process to inspect. Only this exact
+# source incarnation's unfinished journal can authorize reusing its draft;
+# endpoint absence is still proved by the ordinary control-plane mechanism.
+account_recovery_preflight() {
+  local pending session backup phase
+  pending=$(fm_control_pending_account_number "$JOURNAL") || return 1
+  [ "$pending" = "$ACCOUNT_NUMBER" ] \
+    || die "unfinished account move targets cswap:$pending; retry that destination before requesting another account"
+  phase=$(fm_meta_get "$JOURNAL" phase)
+  case "$phase" in checkpoint|noted|stopping|exited|launching|failed:*) ;; *) die "unfinished account move has an unknown phase; reconcile $JOURNAL" ;; esac
+  session=$(fm_meta_get "$JOURNAL" account_session)
+  [ -n "$session" ] || session=$(fm_meta_get "$JOURNAL" resume_session)
+  [ "$session" = "$RESUME_SESSION_ID" ] \
+    && grep -q '^account_spawn_gen=' "$JOURNAL" \
+    && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$JOURNAL" worktree)" "$WT" \
+    || die "unfinished account move belongs to a different session or launch; reconcile $JOURNAL rather than replacing its saved draft"
+  ACCOUNT_RECOVERED=1
+  if [ "$(fm_meta_get "$JOURNAL" account_spawn_gen)" != "$(fm_meta_get "$META" spawn_gen)" ]; then
+    local tx
+    tx=$(fm_meta_get "$JOURNAL" relaunch_tx)
+    [ -n "$tx" ] && [ "$tx" = "$(fm_meta_get "$META" control_relaunch_tx)" ] \
+      && [ "$(fm_meta_get "$META" account_override)" = "cswap:$ACCOUNT_NUMBER" ] \
+      && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$(fm_meta_get "$META" account_root)" "${TARGET_ACCOUNT_ROOT:-$HOME/.claude}" \
+      || die "unfinished account move belongs to a different launch; reconcile $JOURNAL rather than replacing its saved draft"
+    ACCOUNT_RECOVERED=2
+    RELAUNCH_TX=$tx
+  fi
+  backup=$(fm_meta_get "$JOURNAL" composer_backup)
+  case "$backup" in "$STATE/$ID.composer."*.txt) ;; *) die "unfinished account move has no task-owned draft path; reconcile $JOURNAL" ;; esac
+  [ -f "$backup" ] && [ ! -L "$backup" ] \
+    || die "unfinished account move's saved draft is unavailable at $backup; reconcile $JOURNAL"
+  ACCOUNT_BACKUP=$backup
+  ACCOUNT_PRIOR_GEN=$(fm_meta_get "$JOURNAL" account_spawn_gen)
+  return 0
+}
+
 account_preflight() {
-  local source_root source_account composer directory
+  local source_root source_account composer directory state absence stopped=0
   [ "$HARNESS" = claude ] || die "account moves require a canonical Claude session"
   fm_control_backend_supports_key "$BACKEND" C-g \
     || die "account moves require a backend with verified clean exit and editor-key delivery"
@@ -1569,8 +1646,26 @@ account_preflight() {
     # Migrate a legacy profile's local transcript into the shared store too.
     fm_account_rules_profile "${source_account#cswap:}" claude >/dev/null || return 1
   fi
-  python3 "$SCRIPT_DIR/fm-claude-session.py" "${source_root:-$HOME/.claude}" "$RESUME_SESSION_ID" "$WT" idle >/dev/null || return 1
-  composer=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL") || composer=unknown
+  account_recovery_preflight || true
+  if [ "$ACCOUNT_RECOVERED" = 1 ]; then
+    state=$(agent_state)
+    if [ "$state" = dead ]; then
+      stopped=1
+    elif fm_control_absence_recheck_applies "$BACKEND" "$state"; then
+      absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
+      case "${absence%%$'\t'*}" in gone|dead) stopped=1 ;; esac
+    fi
+  fi
+  if [ "$stopped" = 0 ]; then
+    if [ "$ACCOUNT_RECOVERED" = 2 ]; then
+      python3 "$SCRIPT_DIR/fm-claude-session.py" "${source_root:-$HOME/.claude}" "$RESUME_SESSION_ID" "$WT" >/dev/null || return 1
+    else
+      python3 "$SCRIPT_DIR/fm-claude-session.py" "${source_root:-$HOME/.claude}" "$RESUME_SESSION_ID" "$WT" idle >/dev/null || return 1
+    fi
+    composer=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL") || composer=unknown
+  else
+    composer=empty
+  fi
   directory=$(fm_meta_get "$META" claude_draft_dir)
   if [ -z "$directory" ]; then
     [ "$composer" = empty ] || die "move waits for an empty composer or the lane's next relaunch; existing text is untouched"
@@ -1580,6 +1675,15 @@ account_preflight() {
   # Require the shared transcript before stopping, not merely --resume argv.
   find "$HOME/.claude/projects" -name "$RESUME_SESSION_ID.jsonl" -type f -print -quit 2>/dev/null | grep -q . \
     || die "session $RESUME_SESSION_ID has no shared transcript; the session remains running"
+  [ "$ACCOUNT_RECOVERED" != 2 ] || return 0
+  if [ "$stopped" = 0 ]; then
+    account_checkpoint_endpoint || die "could not checkpoint the source tmux socket and stable window id; the session remains running"
+  fi
+  if [ "$ACCOUNT_RECOVERED" = 1 ]; then
+    [ "$composer" = empty ] || die "unfinished account move retains its draft at $ACCOUNT_BACKUP, but the source composer is not empty; nothing was stopped"
+    return 0
+  fi
+  ACCOUNT_PRIOR_GEN=$(fm_meta_get "$META" spawn_gen)
   ACCOUNT_BACKUP="$STATE/$ID.composer.$(date +%s).${BASHPID:-$$}.$RANDOM.txt"
   if [ -n "$directory" ] && [ "$composer" = pending ]; then
     account_draft take || die "could not save the composer; any saved text is retained at $ACCOUNT_BACKUP"
@@ -1590,7 +1694,9 @@ account_preflight() {
 
 account_verify() {
   local elapsed=0 root=${TARGET_ACCOUNT_ROOT:-$HOME/.claude} expected actual
-  while ! python3 "$SCRIPT_DIR/fm-claude-session.py" "$root" "$RESUME_SESSION_ID" "$WT" idle >/dev/null 2>&1; do
+  # Identity is independent of turn status. Resume hooks can already have
+  # started work; draft readiness is verified separately before restoration.
+  while ! python3 "$SCRIPT_DIR/fm-claude-session.py" "$root" "$RESUME_SESSION_ID" "$WT" >/dev/null 2>&1; do
     awk -v e="$elapsed" -v t="$LAUNCH_WAIT" 'BEGIN{exit !(e < t)}' || die "resumed Claude session identity could not be verified; draft retained at $ACCOUNT_BACKUP"
     sleep "$POLL"
     elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{print e+p}')
@@ -1601,7 +1707,11 @@ account_verify() {
   actual=$(fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" claude auth status --json | jq -cer 'select(.loggedIn == true and .authMethod == "claude.ai") | [.email, (.orgId | if . == null then "" else . end)]') || return 1
   [ "$actual" = "$expected" ] || die "resumed session's authenticated identity does not match cswap account $ACCOUNT_NUMBER; draft retained at $ACCOUNT_BACKUP"
   if [ -s "$ACCOUNT_BACKUP" ]; then
-    account_draft restore || die "could not restore the composer; saved text retained at $ACCOUNT_BACKUP"
+    # A retry after restoration must not clear or duplicate that draft. Read
+    # existing text byte-exact; restore only into a proven empty composer.
+    if [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL")" = empty ]; then
+      account_draft restore || die "could not restore the composer; saved text retained at $ACCOUNT_BACKUP"
+    fi
     account_draft read || die "could not verify restored composer; saved text retained at $ACCOUNT_BACKUP"
   else
     [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL")" = empty ] \
@@ -1716,7 +1826,16 @@ do_relaunch() {
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" --preflight-secondmate >/dev/null \
       || die "replacement preflight for secondmate $ID failed; its agent was not stopped"
   fi
-  [ -z "$ACCOUNT_NUMBER" ] || account_preflight
+  if [ -n "$ACCOUNT_NUMBER" ]; then
+    account_preflight
+    if [ "$ACCOUNT_RECOVERED" = 2 ]; then
+      account_verify
+      journal_write complete "${CHECKPOINT_LINES[@]}" "resume_session=$RESUME_SESSION_ID" "exit_result=previously-stopped" \
+        || die "account postconditions passed but transaction completion could not be persisted; retry the same account to reconcile $JOURNAL"
+      echo "account-moved $ID account=cswap:$ACCOUNT_NUMBER session=$RESUME_SESSION_ID composer_backup=$ACCOUNT_BACKUP"
+      return 0
+    fi
+  fi
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
   journal_write checkpoint "${CHECKPOINT_LINES[@]}" "$note_line"
@@ -1749,7 +1868,7 @@ do_relaunch() {
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
   # per-task harness wiring before arming the new one, so nothing to do here.
   RELAUNCH_TX="${BASHPID:-$$}.$(date -u +%Y%m%dT%H%M%SZ).$RANDOM"
-  journal_write launching "${CHECKPOINT_LINES[@]}" "$note_line" "relaunch_tx=$RELAUNCH_TX"
+  journal_write launching "${CHECKPOINT_LINES[@]}" "$note_line"
   [ "$RESUME" = 0 ] || spawn_args+=(--resume-session "$RESUME_PROMPT")
   if FM_CONTROL_LOCK_OWNER="$CONTROL_LOCK_DELEGATED" FM_CONTROL_ORCA_RESTORE="$ORCA_RESTORE_SHELL" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_ACCOUNT="${ACCOUNT_NUMBER:+cswap:$ACCOUNT_NUMBER}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
@@ -1819,6 +1938,7 @@ do_relaunch() {
   fi
   RELAUNCH_AGENT_CONFIRMED=1
   [ -z "$ACCOUNT_NUMBER" ] || account_verify
+  RELAUNCH_POSTCONDITIONS_CONFIRMED=1
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0

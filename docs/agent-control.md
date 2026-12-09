@@ -33,7 +33,7 @@ A recorded `harness=` is not always an exact adapter name: a task launched from 
 | Verb | Effect | Postcondition |
 | --- | --- | --- |
 | `interrupt` | Deliver the harness's verified interrupt sequence while leaving the agent running. | Delivery succeeds while the endpoint still exists and the agent is still alive where the backend can classify that; cancellation is confirmed only from an adapter-owned acknowledgement and otherwise reports `cancel=unconfirmed`. |
-| `exit` | Stop the agent, preserving the endpoint, the worktree, and every uncommitted change. | The backend's recovery-grade classifier reports the agent gone. Already-stopped is idempotent success. An endpoint reading `missing` (or, on Rex, `unreadable`) goes through the same [absence proof](#reclaiming-a-task-whose-endpoint-is-gone) the reclaim uses before anything is claimed about it, and only Herdr, Rex, and tmux after a host reboot can supply one (T3 Code refuses `exit` before reading anything): proven gone reports `endpoint-gone` (the agent went with it, and the endpoint this verb normally preserves did not survive), a pane that turns out to be there and idle is the ordinary `already-stopped`, one whose agent is back takes the ordinary interrupt-then-exit path. A tmux `missing` refuses rather than claim a stop it cannot see, unless the host rebooted after the window was created. |
+| `exit` | Stop the agent while preserving its worktree and surviving endpoint. | The backend proves the agent stopped, with already-stopped as idempotent success and `endpoint-gone` only after the shared [absence proof](#reclaiming-a-task-whose-endpoint-is-gone). |
 | `relaunch` | Replace the running agent with a new one in the same worktree - and the same endpoint whenever that endpoint still exists - on the exact recorded adapter or an explicitly chosen harness, model, and effort. | The new agent is alive on the endpoint the task's record now names, and that record names the harness that is actually running. |
 
 An exit that delivers lifecycle input but cannot prove the agent stopped fails with `exit=unconfirmed`, reports the observed agent state and any interrupt cancellation claim, and never claims that nothing changed.
@@ -63,8 +63,9 @@ T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` re
 `exit` stops an agent and preserves everything else.
 Removing a worktree, closing an endpoint, or discarding work stays with [`bin/fm-teardown.sh`](../bin/fm-teardown.sh), which owns the landed-work test.
 
-**`resume` acts only on a session the spawn fixed.**
-Every Claude Code, Pi, and pi-signed launch, fresh or relaunched, passes an exact session id it minted and records it as `agent_session_id=` in the task record ([`fm_control_agent_session_flag`](../bin/fm-control-lib.sh) owns the per-adapter flags).
+**`resume` acts only on an exact recorded session.**
+Fresh Claude Code, Pi, and pi-signed launches pass a minted session id and record it as `agent_session_id=` ([`fm_control_agent_session_flag`](../bin/fm-control-lib.sh) owns the per-adapter flags).
+Claude's generation-bound SessionStart receipt refreshes that record after native `/clear`; control preflight also reconciles receipts from older active wiring through [`fm-claude-session-sync.sh`](../bin/fm-claude-session-sync.sh).
 `resume` is the relaunch transaction below onto that recorded session: Claude Code reopens it with `--resume <id>` and Pi with `--session-id <id>`, in the same endpoint and worktree, keeping the recorded harness, model, and effort.
 The resumed session already holds its brief and conversation, so the brief is not rewritten; the inbox check and any `--note` become its first prompt instead.
 An agent already stopped with `exit` is simply launched again on its session.
@@ -85,7 +86,8 @@ FM_HOME=/path/to/home bin/fm-control.sh <task-id> account <cswap-number>
 ```
 
 `account` moves a local Claude worker or secondmate to that subscription without starting a new conversation or submitting a prompt.
-It requires an idle native Claude session, a recorded session ID, a shared transcript, and a backend with verified clean-exit and editor-key delivery (tmux, Herdr, Rex, or Orca).
+A new move requires an idle native Claude session, a recorded session ID, a shared transcript, and a backend with verified clean-exit and editor-key delivery (tmux, Herdr, Rex, or Orca).
+A busy source refuses explicitly without stopping it; the resumed destination's native identity is verified independently of turn status.
 The account number is a positive cswap slot number, not a login command.
 It preserves the recorded harness, model, and effort rather than re-resolving a secondmate's runtime pin.
 
@@ -106,6 +108,10 @@ Success records `account_override=cswap:<num>` in that lane's metadata for futur
 Malformed account rules still refuse, but an explicit move selects the requested account rather than ranking it against the rules' automatic candidates.
 A failure stops the operation, retains the resumable session and any saved text, and reports the named backup at `state/<id>.composer.<unique>.txt`.
 If failure occurs after clean exit, the session may be stopped or the replacement may already be running; the transaction record identifies which, and no successful move is claimed.
+Retry an interrupted move with the same `account <cswap-number>` command: the journal binds its original destination, session, source incarnation, and saved draft.
+A proven stopped or socket-bound missing source resumes that conversation using the original backup; a replacement already published by the transaction is verified in place without another stop.
+A different destination, unrelated replacement, unavailable backup, or unproven endpoint refuses without discarding the saved text.
+Secondmate liveness defers while an account journal remains unfinished, even after its caller and control lock are gone.
 Keep the backup until recovery is complete; it is not a prompt to submit.
 
 ## Transactional relaunch
@@ -131,7 +137,7 @@ Keep the backup until recovery is complete; it is not a prompt to submit.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Stop the old agent** through the `exit` verb, with its postcondition.
 5. **Launch the replacement** through its single owner, `bin/fm-spawn.sh --relaunch`, which reuses the recorded worktree instead of creating one, adopts the recorded endpoint when it still exists, clears the previous harness's per-task wiring, and arms a fresh busy generation.
-   When the recorded endpoint is proven gone rather than merely idle or unreachable - which only Herdr, Rex, and tmux after a host reboot can establish - the launch owner creates one fresh endpoint in that same worktree and the republished record rebinds the task to it - see [Reclaiming a task whose endpoint is gone](#reclaiming-a-task-whose-endpoint-is-gone).
+   When the recorded endpoint is [proven gone](#reclaiming-a-task-whose-endpoint-is-gone) rather than merely idle or unreachable, the launch owner creates one fresh endpoint in that same worktree and republishes the binding.
 6. **Preserve runtime-bound status authority where supported.**
    The endpoint's runtime may bind pane status to one session identity; the launch owner preserves it only when that runtime records a reference the replacement adapter can consume, and otherwise launches the ordinary fresh session.
    This reference is a launch input, never authority to send, close, or act on the pane.
@@ -144,7 +150,7 @@ Switching harness is therefore one ordinary relaunch rather than a separate mech
 A Herdr pane or workspace, or a Rex block, can be destroyed out from under a live task by churn, a session restart, or a stopped Rex server.
 The task's worktree, branch, commits, and uncommitted changes all survive that; only its terminal does not.
 
-**Reclaim is Herdr-, Rex-, and tmux-after-reboot-only.** On tmux, both verbs refuse a `missing` endpoint unless the host rebooted after the window was created - deliberately, and with the reason stated rather than guessed past.
+**Reclaim requires backend-specific proof, never a failed lookup alone.**
 
 Two endpoint verdicts are agent-free, and both license a relaunch:
 
@@ -163,10 +169,10 @@ An unreachable endpoint can still hold the live agent a rebind would duplicate, 
   The record carries that server's endpoint (`rex_server=`), and the recheck refuses unless the server this process reaches reports the same endpoint; it lets the CLI start a stopped personal server, whose fresh start then answers not-found with authority.
   A block that is still there is classified from its process view, so `dead` is adopted and `alive` refuses ([`docs/rex-backend.md`](rex-backend.md) "Cleanup and the absence proof").
   Rex's passive reads never start a server, so a stopped Rex server reads `unreadable` rather than `missing`; a Rex `unreadable` therefore goes through this recheck too, and still refuses unless the recheck settles it.
-- **tmux can only after a host reboot.** `list-windows -a` describes only the tmux server the *current process* addresses (its `TMUX_TMPDIR`/socket), and a task record carries no socket identity for its endpoint.
-  A different but running server would answer "not anywhere" about a window it was never able to see, so a server-wide read cannot tell a destroyed window from one on a server this process cannot address.
-  A reboot closes that gap: it ends every tmux server on every socket, so a task whose recorded `host_boot_id=` differs from the current boot's id is proven gone and reclaimed into one fresh window in its recorded worktree.
-  Short of that, tmux refuses - for a renamed session, a moved window, a foreign socket, and a dead server alike.
+- **tmux records its socket and stable window id.** New spawns and account preflight capture `tmux_socket=` and `tmux_window_id=` while the window exists.
+  A successful server-wide inventory on that same socket proves a missing stable id gone; a renamed or moved window retaining that id still refuses, as does a different or unreadable socket.
+  Without that proof, only a recorded `host_boot_id=` differing from the current boot proves absence, because a reboot ends every tmux server.
+  Legacy records without socket identity and unavailable servers therefore still fail closed unless the reboot proof applies.
 - **T3 Code refuses `exit` before this proof.** Its [native status table](t3code-backend.md#restart-and-liveness-behavior) owns absence and unreadability, including an archived thread whose active run is still draining.
   T3 Code still cannot reclaim the task because a thread keeps its conversation, so no fresh agent can replace it and `relaunch` refuses before this proof can authorize a replacement.
 

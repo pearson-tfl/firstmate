@@ -62,6 +62,8 @@ FM_SM_LIVE_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$FM_SM_LIVE_LIB_DIR/fm-remote-readiness-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$FM_SM_LIVE_LIB_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-control-lib.sh
+. "$FM_SM_LIVE_LIB_DIR/fm-control-lib.sh"
 
 # Per-task probe+kill+relaunch serialization. A busy lock means another
 # supervisor (the other sweep, or a racing tick) is mid-episode on this mate;
@@ -87,6 +89,12 @@ fm_secondmate_liveness_lock() {  # <id>
   fm_sm_live_require_locks || return 1
   if ! fm_lock_try_acquire "$STATE/.control-$1.lock"; then
     FM_SM_LIVE_LOCK_REASON='a lifecycle action holds its control lock'
+    return 1
+  fi
+  local pending_account
+  if pending_account=$(fm_control_pending_account_number "$STATE/$1.control-relaunch"); then
+    FM_SM_LIVE_LOCK_REASON="unfinished account move to cswap:$pending_account; retry fm-control $1 account $pending_account"
+    fm_lock_release "$STATE/.control-$1.lock" 2>/dev/null || true
     return 1
   fi
   fm_lock_try_acquire "$STATE/.secondmate-liveness-$1.lock" && return 0

@@ -30,8 +30,6 @@ def matching(root, session, worktree, idle=False):
                 continue
             if not same_folder(record.get("cwd"), worktree):
                 continue
-            if idle and record.get("status") != "idle":
-                continue
             start = record.get("procStart", "").strip()
             if not start:
                 continue
@@ -51,12 +49,16 @@ def matching(root, session, worktree, idle=False):
                                       capture_output=True, text=True, timeout=5, env=env)
                 if live.returncode or " ".join(live.stdout.split()) != " ".join(start.split()):
                     continue
-            found.append(pid)
+            found.append((pid, record.get("status")))
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             continue
     if len(found) != 1:
         raise ValueError(f"expected one live Claude record for session {session} in {root}; found {len(found)}")
-    return found[0]
+    pid, status = found[0]
+    if idle and status != "idle":
+        raise ValueError(f"Claude session {session} is {status or 'unknown'} (pid {pid}); "
+                         "wait until it is idle before moving accounts; nothing was stopped")
+    return pid
 
 
 def transcript_roots(session, roots):

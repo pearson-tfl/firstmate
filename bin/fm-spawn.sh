@@ -7204,7 +7204,7 @@ BUSY_GEN=
     # export, but sources CLAUDE_ENV_FILE after it, so SessionStart re-prepends.
     session_start_cmd=
     if [ "$BACKEND" != t3code ]; then
-      session_start_cmd="python3 $(shell_quote "$FM_ROOT/bin/fm-launch-verify.py") record-claude $(shell_quote "$STATE_REAL/$ID.launch-readback.json") $(shell_quote "$BUSY_GEN")"
+      session_start_cmd="python3 $(shell_quote "$FM_ROOT/bin/fm-launch-verify.py") record-claude $(shell_quote "$STATE_REAL/$ID.launch-readback.json") $(shell_quote "$BUSY_GEN") && bash $(shell_quote "$FM_ROOT/bin/fm-claude-session-sync.sh") $(shell_quote "$STATE_REAL") $(shell_quote "$ID")"
     fi
     if [ -n "$WORKER_TMUX_DIR" ]; then
       session_start_cmd="${session_start_cmd:+$session_start_cmd; }[ -z \"\${CLAUDE_ENV_FILE:-}\" ] || printf '%s\\n' $(shell_quote "$WORKER_TMUX_PATH_EXPORT") >> \"\$CLAUDE_ENV_FILE\""
@@ -7913,7 +7913,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id required_skills_window", keys, " ")
+      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id tmux_socket tmux_window_id required_skills_window", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7977,6 +7977,9 @@ preserve_relaunch_meta() {
   # (fm_control_endpoint_absence_verdict).
   HOST_BOOT_ID=$(fm_control_host_boot_id)
   [ -z "$HOST_BOOT_ID" ] || echo "host_boot_id=$HOST_BOOT_ID"
+  if [ "$BACKEND" = tmux ]; then
+    fm_backend_tmux_endpoint_identity "$T" || true
+  fi
   [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
   echo "spawn_gen=$SPAWN_GEN"
   # Default-off writes no traceparent= line.

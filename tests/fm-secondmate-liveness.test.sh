@@ -540,6 +540,23 @@ test_sweep_skips_mate_whose_control_lock_is_held() {
   pass "sweep: a mate under a lifecycle action's control lock is neither judged nor touched"
 }
 
+test_sweep_preserves_an_interrupted_account_move() {
+  local w fb tmuxfb log out
+  w=$(new_world sweep-account-journal)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+  printf 'v1\nphase=exited\naccount_number=5\n' > "$w/home/state/sm1.control-relaunch"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  assert_contains "$out" 'unfinished account move to cswap:5' 'liveness must name the interrupted move'
+  [ ! -s "$log" ] || fail 'liveness replaced the interrupted account move instead of retaining its session/draft'
+  printf 'v1\nphase=complete\naccount_number=5\n' > "$w/home/state/sm1.control-relaunch"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  assert_contains "$(cat "$log")" new-window 'a completed account move does not inhibit later liveness recovery'
+  pass 'sweep: an interrupted account move survives loss of its caller and control lock'
+}
+test_sweep_preserves_an_interrupted_account_move
+
 test_relaunch_waits_for_other_mates_relaunch_lock() {
   local w fb tmuxfb log out holder i=0 lock
   w=$(new_world sweep-relaunch-lock-held)

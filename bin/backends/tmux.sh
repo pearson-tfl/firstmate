@@ -38,6 +38,38 @@ fm_backend_tmux_resolve_bare_selector() {  # <name>
     || { echo "error: no window named $name" >&2; return 1; }
 }
 
+# Persist the exact socket and stable window id while the endpoint exists.
+# A later absent label is not proof: it could be on another server or renamed.
+fm_backend_tmux_endpoint_identity() {  # <target> -> metadata rows
+  local socket window
+  fm_backend_tmux_target_exists "$1" || return 1
+  socket=$(tmux display-message -p -t "$1" '#{socket_path}') || return 1
+  window=$(tmux display-message -p -t "$1" '#{window_id}') || return 1
+  case "$socket" in /*) ;; *) return 1 ;; esac
+  case "$socket" in *$'\n'*) return 1 ;; esac
+  case "$window" in @*) ;; *) return 1 ;; esac
+  case "${window#@}" in ''|*[!0-9]*) return 1 ;; esac
+  printf 'tmux_socket=%s\ntmux_window_id=%s\n' "$socket" "$window"
+}
+
+# Read only the server the record names. A missing server remains unproven;
+# a readable inventory on that socket proves a stable window id gone.
+fm_backend_tmux_recorded_window_absent() {  # <meta>
+  local socket window current windows
+  socket=$(fm_meta_get "$1" tmux_socket)
+  window=$(fm_meta_get "$1" tmux_window_id)
+  case "$socket" in /*) ;; *) return 1 ;; esac
+  case "$window" in @*) ;; *) return 1 ;; esac
+  case "${window#@}" in ''|*[!0-9]*) return 1 ;; esac
+  current=$(tmux display-message -p '#{socket_path}') || return 1
+  python3 - "$socket" "$current" <<'PY' || return 1
+import os, sys
+sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)
+PY
+  windows=$(tmux list-windows -a -F '#{window_id}') || return 1
+  ! printf '%s\n' "$windows" | grep -qxF "$window"
+}
+
 # fm_backend_tmux_capture: bounded plain-text pane capture. Mirrors
 # fm-peek.sh's and fm-watch.sh's `tmux capture-pane -p -t "$T" -S -"$N"`.
 fm_backend_tmux_capture() {  # <target> <lines>

@@ -111,6 +111,9 @@ case "${1:-}" in
             bash -c "$payload" > "$D/native-output" 2>&1 || exit 1
           fi
           cat "$D/becomes" > "$D/command"
+          if [ -n "${FM_FAKE_ACCOUNT_RETRY_NATIVE:-}" ] && [ -f "$FM_FAKE_ACCOUNT_RETRY_NATIVE.pending" ]; then
+            mv "$FM_FAKE_ACCOUNT_RETRY_NATIVE.pending" "$FM_FAKE_ACCOUNT_RETRY_NATIVE" || exit 1
+          fi
           : > "$D/launched"
           if [ -n "${FM_FAKE_RESTORE_PROMPT:-}" ]; then
             printf '%s' "$payload" | sed "s/'\\\\''/'/g" | grep -o ": Firstmate operational input waiting: read '[^']*' and handle its contents as Firstmate operational input\." \
@@ -166,6 +169,8 @@ case "${1:-}" in
   display-message)
     for a in "$@"; do
       case "$a" in
+        *socket_path*) [ ! -f "$D/socket" ] || cat "$D/socket"; exit 0 ;;
+        *window_id*) printf '@9\n'; exit 0 ;;
         *pane_id*) printf '%%901\n'; exit 0 ;;
         *pane_dead*) if [ -f "$D/pane-dead" ]; then echo 1; else echo 0; fi; exit 0 ;;
         *cursor_y*) printf '1\n'; exit 0 ;;
@@ -217,7 +222,12 @@ case "${1:-}" in
       echo 'lost server' >&2
       exit 1
     fi
-    [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
+    if [[ "$*" == *'#{window_id}'* ]]; then
+      if [ -f "$D/window-ids" ]; then cat "$D/window-ids"; elif [ -s "$D/windows" ]; then printf '@9\n'; fi
+    else
+      [ ! -f "$D/windows" ] || cat "$D/windows"
+    fi
+    exit 0 ;;
   show-options) printf '/bin/zsh\n'; exit 0 ;;
   set-option) printf '%s\n' "$*" >> "$D/set-options"; exit 0 ;;
   respawn-pane)
@@ -281,6 +291,7 @@ new_case() {
   printf 'claude' > "$dir/fake/becomes"
   printf '%s\n' "fm-$id" > "$dir/fake/windows"
   printf '%s' fmses > "$dir/fake/session-name"
+  printf '/private/fake-tmux-socket\n' > "$dir/fake/socket"
   make_tmux_stub "$dir"
   printf '%s\n' "$dir"
 }
@@ -2988,6 +2999,31 @@ test_tmux_refuses_when_the_server_is_gone() {
   pass "tmux: a dead server on this socket refuses both verbs rather than proving absence"
 }
 
+test_tmux_recovers_only_with_its_recorded_socket_and_window_id() {
+  local dir out rc id=rl-socket
+  dir=$(new_case tmux-socket "$id")
+  add_ship_task "$dir" "$id" claude
+  printf 'tmux_socket=/private/task-socket\ntmux_window_id=@9\n' >> "$dir/home/state/$id.meta"
+  strand_endpoint "$dir" "$id"
+  printf '/private/other-socket\n' > "$dir/fake/socket"
+  : > "$dir/fake/window-ids"
+  out=$(run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" 'a different socket cannot prove this endpoint gone'
+  printf '/private/task-socket\n' > "$dir/fake/socket"
+  printf '@9\n' > "$dir/fake/window-ids"
+  out=$(run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" 'a renamed window is still live on its stable id'
+  : > "$dir/fake/window-ids"
+  out=$(run_control "$dir" "$id" exit); rc=$?
+  expect_code 0 "$rc" "the recorded window is absent from its own server: $out"
+  assert_contains "$out" endpoint-gone 'socket-bound absence proves the stop'
+  out=$(run_control "$dir" "$id" relaunch --note 'recover the socket-bound missing endpoint'); rc=$?
+  expect_code 0 "$rc" "a proven-gone window can be recreated: $out"
+  assert_grep 'fm-rl-socket' "$dir/fake/created-windows" 'relaunch recreates the task window'
+  pass 'tmux: recorded socket plus stable window id recovers absence without guessing on another server or a renamed window'
+}
+test_tmux_recovers_only_with_its_recorded_socket_and_window_id
+
 # A host reboot ends every tmux server on every socket, so a window whose
 # record predates the last boot is proven gone and the task is reclaimed into
 # one fresh window in its recorded worktree. A record created after the boot
@@ -3978,6 +4014,9 @@ import json,pathlib,sys
 root,target,pid,sid,cwd=sys.argv[1:]
 record={'pid':int(pid),'sessionId':sid,'cwd':cwd,'status':'idle','procStart':'Fri Nov 6 10:00:00 2026'}
 for directory in (root,target):
+    # The resumed process can start a turn immediately; its identity is still
+    # the same session even while busy. Only the SOURCE must be idle to move.
+    record['status'] = 'idle' if directory == root else 'busy'
     pathlib.Path(directory,'sessions',pid+'.json').write_text(json.dumps(record))
 PY
   cat > "$dir/fakebin/ps" <<'SH'
@@ -4015,6 +4054,41 @@ SH
   local backup
   backup=$(find "$dir/home/state" -name "$id.composer.*.txt" -print -quit)
   cmp -s "$dir/expected-draft" "$backup" || fail "retained backup differs"
+  assert_equals complete "$(journal_field "$dir" "$id" phase)" 'a busy resumed session must complete the transaction'
+  assert_not_contains "$out" 'transaction completion could not be persisted' 'postcondition failures are not persistence failures'
+  python3 - "$dir/sessions/4/sessions/$$.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+record = json.loads(path.read_text())
+record['status'] = 'idle'
+path.write_text(json.dumps(record))
+PY
+  # Reproduce a killed caller between stop and replacement launch: the pane
+  # and native record are gone, but its journal still owns the saved draft.
+  printf 'zsh' > "$dir/fake/command"
+  strand_endpoint "$dir" "$id"
+  : > "$dir/fake/composer"
+  mv "$dir/sessions/4/sessions/$$.json" "$dir/sessions/4/sessions/$$.json.pending"
+  cat > "$dir/home/state/$id.control-relaunch" <<EOF
+v1
+phase=exited
+worktree=$dir/wt
+resume_session=$sid
+account_number=4
+account_spawn_gen=$(meta_field "$dir" "$id" spawn_gen)
+composer_backup=$backup
+EOF
+  out=$(run_control "$dir" "$id" account 1); rc=$?
+  expect_code 1 "$rc" 'retrying an interrupted account move with a different target must refuse'
+  assert_contains "$out" 'unfinished account move targets cswap:4' 'refusal names the original destination'
+  export FM_FAKE_ACCOUNT_RETRY_NATIVE="$dir/sessions/4/sessions/$$.json"
+  out=$(run_control "$dir" "$id" account 4); rc=$?
+  unset FM_FAKE_ACCOUNT_RETRY_NATIVE
+  expect_code 0 "$rc" "a stopped interrupted move resumes from its journal: $out"
+  assert_contains "$out" account-moved 'retry completes on the original account'
+  cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail 'retry lost the previously captured draft'
+  assert_equals complete "$(journal_field "$dir" "$id" phase)" 'retry completes the durable transaction'
+  assert_grep 'account_override=cswap:4' "$dir/home/state/$id.meta" 'retry persists the intended pin'
   # The shared verifier applies to every backend: only absent organization
   # representations are equivalent. Email and populated organizations stay exact.
   local identity_case expected_org actual_org auth_email expected_rc
@@ -4049,6 +4123,16 @@ SH
       assert_contains "$out" 'authenticated identity does not match' "strict identity refusal ($identity_case)"
       assert_contains "$out" 'draft retained' "identity refusal retains draft ($identity_case)"
       [ ! -s "$dir/fake/composer" ] || fail 'unverified identity must not receive the draft'
+      # Reconcile the already-launched replacement, rather than treating the
+      # next identity case as authority to discard this move's saved draft.
+      jq -n --arg org "$expected_org" '
+        {loggedIn:true,authMethod:"claude.ai",email:"a4@example.test"} |
+        if $org == "missing" then . else .orgId = ($org | fromjson) end' > "$dir/sessions/4/auth.json" || fail 'repair fixture identity'
+      : > "$dir/fake/literal"
+      out=$(run_control "$dir" "$id" account 4); rc=$?
+      expect_code 0 "$rc" "retry verifies the existing replacement ($identity_case): $out"
+      assert_not_contains "$(cat "$dir/fake/literal")" '/exit' 'reconciliation must not stop a verified replacement again'
+      cmp -s "$dir/expected-draft" "$dir/fake/composer" || fail 'identity retry lost saved draft'
     fi
   done
   rm "$dir/sessions/4/auth.json" || fail 'remove auth override'
@@ -4075,6 +4159,8 @@ SH
   for backup in "$dir/home/state/$id.composer."*.txt; do
     [ ! -s "$backup" ] || cmp -s "$dir/expected-draft" "$backup" || fail "failure lost saved text"
   done
+  out=$(run_control "$dir" "$id" account 4); rc=$?
+  expect_code 0 "$rc" "retry after repairing the authenticated identity must reconcile the running replacement: $out"
   # A non-shared source login is a known limitation: prove the refusal is
   # before stop/draft capture, rather than silently pretending the target can
   # see a conversation that exists only under the recorded private root.

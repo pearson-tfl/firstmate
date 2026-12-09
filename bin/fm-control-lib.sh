@@ -13,11 +13,10 @@
 # here rather than improvised per harness in agent prose.
 #
 # This file owns three capability tables plus their pure artifact-path tables,
-# and ONE named exception to that purity - fm_control_endpoint_absence_verdict,
-# the single owner of the per-backend endpoint-absence proof, which does run
-# backend reads. Everything else has no side effects, runs no backend command,
-# and reads no state, so sourcing this file is still free and the tables can be
-# read by a test as a pure contract:
+# plus the endpoint-absence proof (fm_control_endpoint_absence_verdict) and
+# pending account-transaction reader (fm_control_pending_account_number).
+# Those named readers inspect backend/task state; the capability tables remain
+# pure and sourcing this file runs no backend command or state read:
 #
 #   1. Verb allowlist. There is no arbitrary-text and no generic raw-key entry
 #      point on the control plane; a caller either names an allowlisted verb or
@@ -46,6 +45,20 @@
 # exception is fm_control_relaunch_resume_flag below: a reference the
 # endpoint's runtime bound as its status authority is returned to a
 # replacement with that adapter.
+
+# An unfinished account move retains authority over its conversation/draft
+# after its caller dies. Liveness must defer to an explicit account retry.
+# The durable journal is bin/fm-control.sh's transaction record; complete is
+# the only successful terminal phase. Old non-account journals have no number.
+fm_control_pending_account_number() {  # <journal> -> cswap number, or exit 1
+  local number phase
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  number=$(fm_meta_get "$1" account_number)
+  case "$number" in ''|0*|*[!0-9]*) return 1 ;; esac
+  phase=$(fm_meta_get "$1" phase)
+  [ "$phase" != complete ] || return 1
+  printf '%s' "$number"
+}
 
 # The complete control-plane verb allowlist, one per line.
 fm_control_verbs() {
@@ -494,19 +507,14 @@ fm_control_absence_recheck_applies() {  # <backend> <raw-state>
 #     on the verified server, while an unreachable server reads `unreadable`.
 #     The proof re-reads the thread, but exit and relaunch refuse before it:
 #     V2 has no session stop and a thread cannot host a replacement.
-#   tmux CAN prove it in ONE case: the host rebooted after the task's current
-#     endpoint was created. `list-windows -a` describes only the server the
-#     CURRENT process addresses (its TMUX_TMPDIR/socket), and a task's record
-#     does not carry the endpoint's socket identity - so a different but running
-#     server would answer "not anywhere" about a window it was never able to
-#     see. A reboot closes that gap: it ends every tmux server on every socket.
-#     Every spawn and relaunch records the kernel's per-boot id as
-#     host_boot_id= after the window exists, so a recorded id that differs from
-#     the current one proves the window predates this boot. Boot TIME is not
-#     used: it moves when the wall clock resyncs (WSL2 after a host sleep), which
-#     could make a live window look older than the boot. A record with no
-#     host_boot_id, or a host with no boot id, stays `unproven`, and both verbs
-#     refuse.
+#   tmux CAN prove it when the recorded stable window id is absent from a
+#     successful inventory on the recorded socket (bin/backends/tmux.sh owns
+#     that read). New spawns and account preflight capture both while the
+#     window exists. A different/unreachable socket or a renamed live window
+#     still refuses. A legacy record without that identity requires a reboot:
+#     every spawn and relaunch records the kernel's per-boot host_boot_id, so
+#     a recorded id differing from the current one proves the window predates
+#     this boot. Boot TIME is not used: wall-clock resyncs can move it.
 #   orca CAN prove it. Orca reporting the recorded terminal exited is its own
 #     answer about that terminal. A stale handle alone is not, because an Orca
 #     restart refuses every old handle while the desktop app re-attaches its
@@ -543,10 +551,11 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
     || { printf 'unproven\tbackend %s could not be loaded to prove anything about that endpoint' "'$backend'"; return 0; }
   case "$backend" in
     tmux)
-      if fm_control_tmux_endpoint_predates_boot "$meta"; then
+      if fm_control_tmux_endpoint_predates_boot "$meta" \
+         || { [ -n "$meta" ] && fm_backend_tmux_recorded_window_absent "$meta"; }; then
         printf 'gone\t'
       else
-        printf 'unproven\ttmux absence cannot be proven from a task record: the record does not carry the endpoint'"'"'s socket identity, and a server-wide window inventory only describes the tmux server this process addresses, so a window absent from it may still be alive on another (the host has not rebooted since the task'"'"'s endpoint was created)'
+        printf 'unproven\ttmux absence cannot be proven: no readable inventory on the recorded socket proves its stable window id gone, and the host has not rebooted since this endpoint was created; legacy records without socket identity require reconciliation'
       fi
       ;;
     herdr)

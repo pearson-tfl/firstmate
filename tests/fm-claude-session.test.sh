@@ -13,8 +13,12 @@ import subprocess
 import sys
 root, tmp = map(Path, sys.argv[1:])
 (tmp / 'sessions').mkdir(parents=True)
-(tmp / 'claude').symlink_to('/bin/sleep')
-process = subprocess.Popen([str(tmp / 'claude'), '60'])
+# A real named process, not a renamed multicall coreutils/sleep (which may
+# reject an argv[0] named claude before it ever sleeps).
+subprocess.run(['cc', '-x', 'c', '-', '-o', str(tmp / 'claude')],
+               input='#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n',
+               text=True, check=True)
+process = subprocess.Popen([str(tmp / 'claude')])
 try:
     env = dict(os.environ, LC_ALL='C')
     stat = Path('/proc') / str(process.pid) / 'stat'
@@ -32,6 +36,8 @@ try:
             assert result.stdout.strip() == str(process.pid)
     check(True)
     record['status']='busy'; check(False)
+    busy = subprocess.run(command, capture_output=True, text=True)
+    assert 'busy' in busy.stderr and 'wait' in busy.stderr, busy.stderr
     record['status']='idle'; record['sessionId']='different'; check(False)
     record['sessionId']=sid; record['cwd']='/wrong'; check(False)
     record['cwd']=str(tmp); record['procStart']='wrong-generation'; check(False)
@@ -123,3 +129,26 @@ PY
 rc=$?
 [ "$rc" -eq 0 ] || fail "transcript-root public CLI tests failed"
 pass "transcript-root names the unique config dir that holds the session jsonl, or names both paths"
+
+# SessionStart rotates the conversation without replacing the armed process.
+# Only that incarnation's receipt may refresh the public task record.
+mkdir -p "$TMP_ROOT/state" "$TMP_ROOT/wt"
+gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/state" rotated) || fail 'arm rotation fixture'
+printf 'harness=claude\nworktree=%s\nbusy_gen=%s\nagent_session_id=old\ncustom=keep\n' \
+  "$TMP_ROOT/wt" "$gen" > "$TMP_ROOT/state/rotated.meta"
+sid=2831da70-42a0-4dd1-bf45-2945f5415381
+printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s/%s.jsonl"}\n' \
+  "$sid" "$TMP_ROOT/wt" "$TMP_ROOT" "$sid" \
+  | python3 "$ROOT/bin/fm-launch-verify.py" record-claude "$TMP_ROOT/state/rotated.launch-readback.json" "$gen" \
+  || fail 'record rotated SessionStart'
+bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated || fail 'sync rotated session'
+assert_grep "agent_session_id=$sid" "$TMP_ROOT/state/rotated.meta" 'record follows current SessionStart'
+assert_grep 'custom=keep' "$TMP_ROOT/state/rotated.meta" 'sync preserves unrelated record fields'
+cp "$TMP_ROOT/state/rotated.meta" "$TMP_ROOT/expected-meta"
+# A late old hook still knows its generation, but cannot rewrite a new task.
+bash "$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/state" rotated >/dev/null || fail 'replace incarnation'
+bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] || fail 'old-generation SessionStart must refuse'
+cmp -s "$TMP_ROOT/expected-meta" "$TMP_ROOT/state/rotated.meta" || fail 'old hook rewrote current task'
+pass 'SessionStart refreshes the task conversation without letting an old incarnation rewrite it'

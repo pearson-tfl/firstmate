@@ -50,7 +50,7 @@ A target-existence check proves only that the pane exists.
 The deeper tmux agent-liveness probe first verifies exact window membership, then reads process identity, including interpreter-script arguments, to distinguish a running harness from a bare idle shell.
 It classifies recognized Claude, Codex, OpenCode, Pi, pi-signed, omp, Grok, Kimi, Cursor, Muse, Rovo, and AGY process identities as `alive`, common shells as `dead`, an authoritatively absent window as `missing`, unreadable state as `unreadable`, and every other process as `ambiguous`.
 The process-identity rules behind those verdicts is owned by `bin/fm-agent-process-lib.sh` and shared with the Herdr adapter, which proves a registered agent against the same names ([herdr-backend.md](herdr-backend.md) "Restart and liveness behavior").
-Only `dead` and `missing` authorize recovery because a false dead result could launch a duplicate agent.
+A `dead` pane can be adopted; a `missing` label requires the [control plane's socket-bound or reboot absence proof](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone) before replacement, because a false dead result could launch a duplicate agent.
 A pane tmux kept after its own process exited (`remain-on-exit`) reads `dead` from tmux's `#{pane_dead}` record before any name source is consulted, because its title still names the last command; a relaunch that adopts such a pane revives it with `respawn-pane` (never `-k`) as a login default shell in the worktree, clearing its `remain-on-exit`, before launching.
 
 For positive attribution, the probe combines two independent name sources rather than making either one load-bearing.
