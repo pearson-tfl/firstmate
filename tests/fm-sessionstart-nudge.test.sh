@@ -1064,9 +1064,14 @@ test_run_creates_missing_state_on_a_fresh_primary() {
   rmdir "$root/state"
   assert_absent "$root/state" "the fixture still had a state dir before the assertion began"
 
-  out=$(run_hook "$root" --source startup </dev/null) || status=$?
+  out=$(umask 002; run_hook "$root" --source startup </dev/null) || status=$?
   expect_code 0 "$status" "run wrapper startup on a fresh primary with no state dir"
   assert_present "$root/state" "a fresh primary root did not get its state dir created"
+  local mode
+  if [ "$(uname)" = Darwin ]; then mode=$(stat -f %Lp "$root/state"); else mode=$(stat -c %a "$root/state"); fi
+  [ "$mode" = 755 ] || fail "fresh primary state under umask 002 was mode $mode, not 755"
+  FM_HOME="$root" FM_ROOT_OVERRIDE="$ROOT" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+    || fail "quota arm refused a fresh primary's state under umask 002"
   assert_contains "$out" "$FULL_BANNER$root" \
     "creating the state dir did not let a fresh primary's session start run"
   assert_contains "$out" "lock acquired: holder pocock" \

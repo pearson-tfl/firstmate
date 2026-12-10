@@ -199,7 +199,7 @@ while IFS='|' read -r id home _window meta; do
     echo "  home: dirty working tree - local-material push continuing"
   fi
 
-  mkdir -p "$home_real/state" || {
+  fm_state_dir_create "$home_real/state" || {
     echo "  config-reread: error - could not create state directory"
     errors=1
     continue

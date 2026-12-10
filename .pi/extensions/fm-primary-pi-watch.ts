@@ -319,7 +319,7 @@ function markerNamesLiveAncestor(): boolean {
 
 function publishGenerationOwner(generation: SessionGeneration, phase: "active" | "handoff"): void {
   if (lockOwnership() === "other" || markerNamesLiveAncestor()) return;
-  mkdirSync(state, { recursive: true });
+  mkdirSync(state, { recursive: true, mode: 0o755 });
   const temporary = `${marker}.tmp-${process.pid}-${generation.id}`;
   writeFileSync(
     temporary,
@@ -396,7 +396,7 @@ function nodeErrorCode(error: unknown): string {
 function appendExtensionLog(detail: string): void {
   if (extensionLogMaxLines <= 0) return;
   try {
-    mkdirSync(state, { recursive: true });
+    mkdirSync(state, { recursive: true, mode: 0o755 });
     const cleaned = detail.replace(/[\r\n\t]+/g, " ").slice(0, 512);
     const line = `${new Date().toISOString()} pid=${process.pid} ${cleaned}`;
     let previous = "";
@@ -460,6 +460,7 @@ function validateReplacementHandoff(value: unknown): PendingActionableClose[] {
 
 function writeReplacementHandoff(pending: PendingActionableClose[]): void {
   replacementHandoff = [...pending];
+  mkdirSync(state, { recursive: true, mode: 0o755 });
   mkdirSync(handoffDir, { recursive: true });
   const temporary = `${actionableHandoff}.tmp-${process.pid}-${++nextHandoffId}`;
   const handoff: ReplacementActionableHandoff = { version: 2, pending };

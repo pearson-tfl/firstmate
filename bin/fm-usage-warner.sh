@@ -282,7 +282,7 @@ record_read() {
 
 record_write() {  # <reported-line> <notified-newline-list>
   local reported=$1 notified=$2 tmp
-  mkdir -p "$STATE" 2>/dev/null || return 1
+  fm_state_dir_create "$STATE" 2>/dev/null || return 1
   tmp=$(mktemp "$STATE/.fm-usage-warner.XXXXXX" 2>/dev/null) || return 1
   chmod 0600 "$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
   {
@@ -463,7 +463,7 @@ action_arm() {
     printf 'fm-usage-warner: no threshold configured at %s\n' "$CONFIG" >&2
     return 1
   fi
-  mkdir -p "$STATE" || return 1
+  fm_state_dir_create "$STATE" || return 1
   local home want
   case "$FM_HOME" in
     /*) home=$FM_HOME ;;

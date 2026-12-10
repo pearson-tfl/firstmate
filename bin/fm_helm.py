@@ -122,7 +122,7 @@ class Home:
     def fence(self, blocking=False, timeout=None):
         if timeout is not None and (blocking or not math.isfinite(timeout) or timeout <= 0):
             raise ValueError('fence timeout must be positive/finite and not combined with blocking')
-        self.state.mkdir(exist_ok=True)
+        self.state.mkdir(mode=0o755, exist_ok=True)
         path = self.state / '.main-launch-guard'
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'r+') as handle:

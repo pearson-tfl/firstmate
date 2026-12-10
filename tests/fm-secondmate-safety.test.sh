@@ -47,6 +47,47 @@ SH
   : > "$log"
 }
 
+test_home_seed_state_mode_under_group_umask() {
+  local home sub out
+  home="$TMP_ROOT/group-umask-parent"
+  sub="$TMP_ROOT/group-umask-child"
+  mkdir -p "$home"
+  (umask 002; FM_HOME="$home" FM_SECONDMATE_CHARTER='state permission regression' \
+    bash "$ROOT/bin/fm-home-seed.sh" mode "$sub" --no-projects >/dev/null) \
+    || fail "seed under umask 002 failed"
+  out=$(FM_HOME="$sub" bash "$ROOT/bin/fm-procevent-quota.sh" arm 2>&1) \
+    || fail "quota arm refused seeded state mode $(file_mode "$sub/state"): $out"
+  [ "$(file_mode "$sub/state")" = 755 ] || fail "seeded state was not explicitly mode 755"
+  printf '%s\n' "$out" | grep -F 'registered: quota (quota)' >/dev/null || fail "quota arm did not register"
+
+  # Re-seeding repairs an absent state root, but never silently blesses an
+  # existing unsafe root by changing its permissions before the watch check.
+  rm -rf "$sub/state"
+  (umask 002; FM_HOME="$home" bash "$ROOT/bin/fm-home-seed.sh" mode "$sub" --no-projects >/dev/null) \
+    || fail "seed repair under umask 002 failed"
+  [ "$(file_mode "$sub/state")" = 755 ] || fail "repaired state was not mode 755"
+  FM_HOME="$sub" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+    || fail "quota arm refused repaired state"
+  local mode
+  for mode in 775 777; do
+    chmod "$mode" "$sub/state"
+    (umask 002; FM_HOME="$home" bash "$ROOT/bin/fm-home-seed.sh" mode "$sub" --no-projects >/dev/null) \
+      || fail "seed repair with existing state failed"
+    if FM_HOME="$sub" bash "$ROOT/bin/fm-procevent-quota.sh" arm >"$TMP_ROOT/unsafe-state.out" 2>&1; then
+      fail "quota arm accepted an existing writable state mode $mode"
+    fi
+    assert_grep 'process-event state root is not a private directory' "$TMP_ROOT/unsafe-state.out" "unsafe state refusal changed"
+    [ "$(file_mode "$sub/state")" = "$mode" ] || fail "seed or watch arm silently changed existing state permissions"
+  done
+  chmod 700 "$sub/state"
+  (umask 002; FM_HOME="$home" bash "$ROOT/bin/fm-home-seed.sh" mode "$sub" --no-projects >/dev/null) \
+    || fail "seed repair with private state failed"
+  [ "$(file_mode "$sub/state")" = 700 ] || fail "seed loosened an existing private state root"
+  FM_HOME="$sub" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+    || fail "quota arm refused an existing private state"
+  pass "seeding and missing-state repair under umask 002 permit real quota arming without weakening unsafe-state refusal"
+}
+
 test_fm_home_parameterization() {
   local brief home_one home_two out
   home_one="$TMP_ROOT/home one"
@@ -3120,6 +3161,7 @@ EOF
   pass "fm-backlog-handoff refuses Done items under whitespace section headings and unsafe homes"
 }
 
+test_home_seed_state_mode_under_group_umask
 test_fm_home_parameterization
 test_lock_status_is_per_home
 test_seed_allows_overlapping_clones_and_drops_owner

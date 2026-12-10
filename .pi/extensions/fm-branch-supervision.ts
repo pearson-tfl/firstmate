@@ -496,7 +496,7 @@ function readMirrorCursor(): MirrorCursor {
 }
 
 function writeMirrorCursor(cursor: MirrorCursor): void {
-  mkdirSync(state, { recursive: true });
+  mkdirSync(state, { recursive: true, mode: 0o755 });
   writeFileSync(mirrorCursorFile, `${JSON.stringify(cursor)}\n`);
 }
 
@@ -938,7 +938,7 @@ export default function (pi: ExtensionAPI) {
 
   function markLoaded(): void {
     try {
-      mkdirSync(state, { recursive: true });
+      mkdirSync(state, { recursive: true, mode: 0o755 });
       writeFileSync(loadedMarker, `${process.pid}\n`);
     } catch {
       // Diagnostic marker only; never block activation on it.
@@ -1324,6 +1324,7 @@ export default function (pi: ExtensionAPI) {
       );
     }
     if (!(await actingAsOwner(branchGeneration))) throw new Error("supervision session was replaced or lost lock ownership");
+    mkdirSync(state, { recursive: true, mode: 0o755 });
     mkdirSync(sessionsDir, { recursive: true });
     let sessionManager: SessionManager | null = null;
     // Only this main session's own branch conversation is continued. The

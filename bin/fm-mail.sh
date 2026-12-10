@@ -142,8 +142,10 @@ if [ ! -f "$PY_BIN" ]; then
   exit 1
 fi
 
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 STATE_DIR="$FM_HOME/state"
-mkdir -p "$STATE_DIR"
+fm_state_dir_create "$STATE_DIR"
 CURSOR="$STATE_DIR/.mail-seen"
 # Durable emission journal: every successfully published poll wake records its
 # uid here under the queue lock, immediately after the wake row is appended and

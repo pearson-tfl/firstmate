@@ -84,6 +84,8 @@ LOCK_RECEIPT="$STATE/.lock-receipt"
 # Harness identity (FM_HARNESS_RE, holder liveness, trusted session id) is owned
 # by the shared session-lock lib so the Claude Stop auto-arm applies the exact
 # same identity contract.
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
@@ -160,7 +162,7 @@ case "$HOLDER_NAME" in
     ;;
 esac
 me="holder:$HOLDER_NAME"
-mkdir -p "$STATE" 2>/dev/null || {
+fm_state_dir_create "$STATE" 2>/dev/null || {
   echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
   exit 1
 }

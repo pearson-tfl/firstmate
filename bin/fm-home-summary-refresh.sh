@@ -58,6 +58,8 @@ HOME_SUMMARY_TMP=
 HOME_SUMMARY_ERR_TMP=
 HOME_SUMMARY_LOCK_HELD=0
 
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -122,7 +124,7 @@ home_summary_fail() {
 
 home_summary_refresh_once() {
   local producer_rc producer_error
-  if ! mkdir -p "$STATE" 2>/dev/null; then
+  if ! fm_state_dir_create "$STATE" 2>/dev/null; then
     home_summary_fail "state directory is unavailable: $STATE"
     return 1
   fi

@@ -41,6 +41,8 @@
 # its checked-out default branch under the same guard.
 
 SUB_HOME_MARKER="${SUB_HOME_MARKER:-.fm-secondmate-home}"
+# shellcheck source=bin/fm-path-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-path-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-secondmate-registry-lib.sh"
 
@@ -342,7 +344,7 @@ secondmate_update_reconcile_record() { # <state> <id> <local-commit> <target-com
   if [ -e "$state" ] || [ -L "$state" ]; then
     state=$(resolved_existing_dir "$state") || return 1
   else
-    mkdir -p "$state" || return 1
+    fm_state_dir_create "$state" || return 1
     state=$(resolved_existing_dir "$state") || return 1
   fi
   marker=$(secondmate_update_reconcile_marker_path "$state" "$id") || return 1

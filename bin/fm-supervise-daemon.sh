@@ -175,6 +175,8 @@
 set -u
 
 FM_DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-path-lib.sh
+. "$FM_DAEMON_DIR/fm-path-lib.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$FM_DAEMON_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 
@@ -301,7 +303,7 @@ afk_active() {  # <state>
 # skill (enter) and by firstmate on user return (exit). Durable: a plain file,
 # so recovery (§5) re-enters afk if it is present after a restart.
 afk_enter() {  # <state>
-  mkdir -p "$1"
+  fm_state_dir_create "$1"
   date '+%s' > "$1/$AFK_FLAG_NAME"
 }
 
@@ -2011,7 +2013,7 @@ trim_log() {
 fm_super_main() {
   local STATE
   STATE="$(_state_root)"
-  mkdir -p "$STATE"
+  fm_state_dir_create "$STATE"
 
   # Source the portable lock helpers (works on macOS where flock is absent).
   # Export FM_STATE_OVERRIDE so the lib resolves the same state dir.

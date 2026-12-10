@@ -57,6 +57,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 COMPLETION_FILE="$STATE/.session-start-complete"
 
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-primary-scope-lib.sh
@@ -114,7 +116,7 @@ if [ "${FM_LOCK_HOLDER:-}" = claude ] && { [ -e "$STATE/.helm" ] || [ -L "$STATE
   fi
 fi
 if [ ! -d "$STATE" ] && fm_primary_root_matches "$FM_ROOT"; then
-  if ! MKDIR_ERR=$(mkdir -p "$STATE" 2>&1); then
+  if ! MKDIR_ERR=$(fm_state_dir_create "$STATE" 2>&1); then
     printf 'fm-sessionstart-run: startup could not create the state directory %s: %s\n' \
       "$STATE" "${MKDIR_ERR##*: }" >&2
     stand_down

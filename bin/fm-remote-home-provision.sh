@@ -206,7 +206,11 @@ for operational_dir in data state config projects; do
     [ -d "$operational_path" ] && [ ! -L "$operational_path" ] \
       || die "remote home has unsafe operational directory: $operational_dir"
   else
-    mkdir "$operational_path" || die "cannot create remote operational directory: $operational_dir"
+    if [ "$operational_dir" = state ]; then
+      fm_state_dir_create "$operational_path" || die "cannot create remote state directory"
+    else
+      mkdir "$operational_path" || die "cannot create remote operational directory: $operational_dir"
+    fi
   fi
 done
 if [ -e "$FM_HOME/data/backlog.md" ] || [ -L "$FM_HOME/data/backlog.md" ]; then
