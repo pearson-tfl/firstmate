@@ -3998,11 +3998,17 @@ SH
   : > "$dir/ssh.log"
 
   run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
-  sleep 4
+  # A down host is asked once per pass; each later pass must ask it again.
+  local waited=0
+  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 2 ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
   is_live_non_zombie "$pid" \
     || fail "the watcher exited against an unreachable remote secondmate: $(cat "$dir/watch-unreachable.out" "$dir/watch-unreachable.err")"
   kill_liveness_leg "$pid"
-  [ -s "$dir/ssh.log" ] || fail "the remote endpoint was never probed"
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -ge 2 ] \
+    || fail "a later liveness pass did not ask the down host again: $(cat "$dir/ssh.log")"
   cmp -s "$dir/rsm1.meta.before" "$state/rsm1.meta" \
     || fail "an unreachable remote probe changed the route metadata"
   assert_grep '- rsm1 ' "$dir/data/secondmates.md" "an unreachable probe changed the registry route"
@@ -4010,7 +4016,7 @@ SH
   [ ! -e "$state/.secondmate-relaunch-rsm1" ] \
     || fail "an unreachable remote probe ledgered a relaunch attempt"
   [ ! -s "$dir/tmux.log" ] || fail "an unreachable remote probe touched a local endpoint"
-  pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
+  pass "watch liveness: an unreachable remote secondmate is probed each pass, preserved, and never failed over"
 }
 
 test_branch_grant_requires_lock_acquisition

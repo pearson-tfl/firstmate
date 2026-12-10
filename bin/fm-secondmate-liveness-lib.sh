@@ -39,7 +39,8 @@
 #          sequence before probing, and an alive remote route is revalidated
 #          (route readable, backend herdr) so the sweep reports drift.
 #   poll - watcher tick: remote routes take one read-only state probe per
-#          check; repair still happens, but inside fm-spawn's launch gate only
+#          check, except that a host whose probe already failed in transport
+#          (exit 255) this pass is not asked again until the next pass; repair still happens, but inside fm-spawn's launch gate only
 #          when a relaunch is actually authorized.
 #
 # Concurrency: fm_secondmate_liveness_lock serializes probe+kill+relaunch per
