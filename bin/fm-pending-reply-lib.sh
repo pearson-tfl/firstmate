@@ -1608,7 +1608,7 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # unchanged, only for the records that selection returns.
 fm_pending_reply_tick() {  # <state-dir>
   local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
-  local observation observation_task found i
+  local observation observation_task found i observe_rc down_hosts=' '
   local -a observation_tasks=() observation_values=() records=() selected=()
   dir=$(fm_pending_reply_dir "$state")
   [ -d "$dir" ] || return 0
@@ -1713,8 +1713,18 @@ fm_pending_reply_tick() {  # <state-dir>
         done
         if [ "$found" = 0 ]; then
           if [ -n "$remote_host" ]; then
-            observation=$("$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
-              fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null || printf 'unknown')
+            # One transport failure (255) answers for every mate on that host
+            # this tick, so a down host costs one connect timeout, not one per mate.
+            case "$down_hosts" in
+              *" $remote_host "*) observation=unknown ;;
+              *)
+                observe_rc=0
+                observation=$("$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
+                  fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null) || observe_rc=$?
+                [ "$observe_rc" -ne 255 ] || down_hosts+="$remote_host "
+                [ "$observe_rc" -eq 0 ] || observation=unknown
+                ;;
+            esac
             case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
           else
             observation=$(fm_pending_reply_backend_observation "$backend" "$target" "$label" "$harness")

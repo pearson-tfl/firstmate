@@ -1018,6 +1018,37 @@ test_remote_poll_probe_unreachable_preserves_route() {
   pass "poll probe: unreachable or inconclusive remote reads preserve the route"
 }
 
+# Nine homes on one down host used to cost nine connect timeouts in a row and
+# held the watcher past its beat grace. Within one pass, the first transport
+# failure answers for every other mate on that host; another host is still asked.
+test_remote_probe_asks_a_down_host_once_per_pass() {
+  local w out
+  w=$(make_remote_probe_world probe-down-host-once)
+  sed 's/rsm1/rsm2/g' "$w/home/state/rsm1.meta" > "$w/home/state/rsm2.meta"
+  sed 's/rsm1/rsm3/g; s/lab-host/other-host/g' "$w/home/state/rsm1.meta" > "$w/home/state/rsm3.meta"
+  cat >> "$w/home/data/secondmates.md" <<EOF
+- rsm2 - Remote mate (host: lab-host; root: /remote/root; home: /remote/rsm2-home; scope: remote work; projects: alpha; added 2026-01-01)
+- rsm3 - Remote mate (host: other-host; root: /remote/root; home: /remote/rsm3-home; scope: remote work; projects: alpha; added 2026-01-01)
+EOF
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_REMOTE_RC=255 \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      for id in rsm1 rsm2 rsm3; do
+        fm_secondmate_liveness_probe "$1/$id.meta" "$id" poll
+        printf "%s|%s|%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_REASON"
+      done
+    ' "$ROOT" "$w/home/state")
+  [ "$(grep -c 'lab-host' "$w/ssh.log")" -eq 1 ] \
+    || fail "a down host must be asked once per pass, got: $(cat "$w/ssh.log")"
+  [ "$(grep -c 'other-host' "$w/ssh.log")" -eq 1 ] \
+    || fail "a different host must still be asked, got: $(cat "$w/ssh.log")"
+  printf '%s\n' "$out" | grep -Fx 'rsm2|skipped|remote host unavailable earlier in this pass; route preserved on lab-host' >/dev/null \
+    || fail "the second mate on a down host must be skipped with its route preserved, got: $out"
+  pass "probe: a down host is asked once per pass, not once per mate"
+}
+
 # A stale Orca handle reads missing, but after an Orca desktop restart the seat
 # can live on under a new handle; only Orca listing no live terminal in the
 # home's entry lets the sweep relaunch it.
@@ -1089,6 +1120,7 @@ test_remote_poll_probe_maps_states
 test_remote_orca_poll_never_relaunches_onto_herdr
 test_remote_orca_full_probe_accepts_orca_route
 test_remote_poll_probe_unreachable_preserves_route
+test_remote_probe_asks_a_down_host_once_per_pass
 test_orca_missing_seat_relaunches_only_when_proven_gone
 
 echo "# all fm-secondmate-liveness tests passed"

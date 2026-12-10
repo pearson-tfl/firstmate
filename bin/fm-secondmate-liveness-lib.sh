@@ -176,10 +176,20 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   harness=$(fm_meta_get "$meta" harness)
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
+    # One transport failure answers for every other mate on that host in this
+    # pass, so a down host costs one connect timeout, not one per mate. A
+    # long-lived caller (the watcher tick) clears FM_SM_LIVE_DOWN_HOSTS per pass.
+    case " ${FM_SM_LIVE_DOWN_HOSTS:-} " in
+      *" $remote_host "*)
+        FM_SM_LIVE_REASON="remote host unavailable earlier in this pass; route preserved on $remote_host"
+        return 0
+        ;;
+    esac
     if [ "$mode" = full ]; then
       remote_rc=0
       fm_remote_readiness_ensure "$FM_SM_LIVE_LIB_DIR" "$id" || remote_rc=$?
       if [ "$remote_rc" -eq 255 ]; then
+        FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
         FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
         return 0
       fi
@@ -198,6 +208,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       remote_rc=$?
     fi
     if [ "$remote_rc" -eq 255 ]; then
+      FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
       FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
       return 0
     fi

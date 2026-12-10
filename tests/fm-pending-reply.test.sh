@@ -1701,6 +1701,35 @@ test_mirrored_remote_reply_never_triggers_a_repost() {
   pass "a mirrored correlated remote reply resolves without any repost"
 }
 
+# Nine mates on one down host used to cost nine connect timeouts in one tick and
+# held the watcher past its beat grace: the first transport failure answers for
+# every other mate on that host in the same tick, as unknown busy state.
+test_tick_asks_a_down_host_once() {
+  local home state fakebin ssh_log id
+  home=$(setup_parent remote-down-host)
+  state="$home/state"
+  fakebin="$home/fakebin"
+  ssh_log="$home/ssh.log"
+  mkdir -p "$home/data" "$fakebin"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 255\n' "$ssh_log" > "$fakebin/ssh"
+  chmod +x "$fakebin/ssh"
+  (
+    export FM_HOME="$home" FM_SSH_BIN="$fakebin/ssh" FM_PENDING_REPLY_NOW=6000
+    for id in m1 m2; do
+      printf -- '- %s - Remote mate (host: lab-host; root: /remote/root; home: /remote/%s-home; scope: remote work; projects: alpha; added 2026-01-01)\n' \
+        "$id" "$id" >> "$home/data/secondmates.md"
+      fm_write_meta "$state/$id.meta" \
+        "window=remote:$id" "harness=claude" "kind=secondmate" "mode=secondmate" \
+        "remote_host=lab-host" "remote_root=/remote/root" "remote_backend=herdr"
+      fm_pending_reply_mark_delivered "$state" "$(fm_pending_reply_create "$home" "$state" "$id" "status of $id")"
+    done
+    fm_pending_reply_tick "$state" || fail "tick should succeed with its host down"
+  )
+  [ "$(grep -c 'lab-host' "$ssh_log")" -eq 1 ] \
+    || fail "a down host must be asked once per tick, got: $(cat "$ssh_log")"
+  pass "pending-reply tick asks a down host once, not once per mate"
+}
+
 test_same_basename_self_home_corr_resolves_on_tick() {
   local home state sm_home corr rec parent_status hook_log fb out
   home=$(setup_parent same-basename-repair)
@@ -2360,6 +2389,7 @@ test_tick_end_to_end_missed_then_escalate
 test_failed_send_discards_undelivered_expectation
 test_remote_repost_waits_for_the_reply_channel
 test_mirrored_remote_reply_never_triggers_a_repost
+test_tick_asks_a_down_host_once
 test_same_basename_self_home_corr_resolves_on_tick
 test_same_basename_reply_resolves_after_recovery_failure
 test_child_status_wrong_home_is_not_copied
