@@ -680,6 +680,18 @@ import json, pathlib, subprocess, sys, time
 home = pathlib.Path(sys.argv[1])
 script = str(home / "bin/fm-turnend-guard-agy.sh")
 
+def dump_diagnostics():
+    for relative in ("state/hook.out", "state/hook.err", "host.out",
+                     "state/.supervision-host.log", "state/.supervision-host-health"):
+        print(f"\n--- {relative} ---", file=sys.stderr)
+        path = home / relative
+        print(path.read_text() if path.exists() else "(missing)", file=sys.stderr)
+    print("\n--- process tree ---", file=sys.stderr)
+    try:
+        subprocess.run(["ps", "-axo", "pid,ppid,pgid,etime,command"], stdout=sys.stderr, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"process diagnostics unavailable: {error}", file=sys.stderr)
+
 def wait_until_deadline(seconds, predicate):
     start = time.monotonic()
     while not predicate():
@@ -698,17 +710,24 @@ with (home / "state/hook.out").open("w") as out, (home / "state/hook.err").open(
         # Do not poll/wait the hook: this parent deliberately leaves it unreaped
         # until the separate release process has finished observing its exit.
         release = subprocess.run(["bash", script, "--release", claim, "10"], capture_output=True, text=True, timeout=60)
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(hook.pid)], capture_output=True, text=True, check=True).stdout
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(hook.pid)], capture_output=True, text=True, timeout=10, check=True).stdout
         assert "Z" in state, f"test did not leave the hook unreaped: {state}"
         assert release.returncode == 0, f"unreaped release failed: {release.returncode} {release.stdout} {release.stderr}"
         assert json.loads(release.stdout) == {"status": "released", "claim": claim}
         assert json.loads((home / "state/hook.out").read_text()) == {}
         assert not owner.exists(), "unreaped hook left a claim"
+    except Exception:
+        dump_diagnostics()
+        raise
     finally:
-        # An exited process is safe to kill before reaping; a failed test must
-        # not strand a still-running hook or its supervised child.
-        hook.kill()
-        hook.wait(timeout=60)
+        # Terminate through the hook's cleanup if a failed test left it running.
+        hook.terminate()
+        try:
+            hook.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            dump_diagnostics()
+            hook.kill()
+            raise
 PY
   pass "fm-turnend-guard-agy: an exited but unreaped hook can acknowledge release"
 }
