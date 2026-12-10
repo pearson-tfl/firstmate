@@ -1645,7 +1645,7 @@ A matching primary-side per-secondmate pin for a remote route refuses before rem
 ### Account rules (config/account-rules)
 
 A home whose Claude workers spread across several subscriptions held by the `cswap` account switcher can let a rules file choose each worker's account instead of pinning one.
-When `config/account-rules` exists, every fresh Claude spawn from that home picks its account from `cswap list --json`; relaunches do the same unless an explicit account move pinned that lane.
+When `config/account-rules` exists, a Claude spawn from that home picks its account from `cswap list --json` unless that lane's record already holds `account_override` from an account move.
 Backend compatibility is subject to the [launch scope limits](#launch-scope-and-sign-in-checks).
 Both profile preparation and the actual Claude launch use `cswap run <num> --share-history --`, including secondmates and resumed sessions.
 The global login is never switched, so other sessions and background jobs that use their own saved tokens are unaffected.
@@ -1653,6 +1653,7 @@ The global login is never switched, so other sessions and background jobs that u
 Other runners keep their own pins.
 
 Each line is blank, a `#` comment, `forbid <num>...`, `project <name> <num>...`, `limit <num> <pct>`, or `pool <num>...`, where the numbers are cswap account numbers and `<name>` is the project directory's own name (for a secondmate, its home directory's name), compared without regard to case.
+A secondmate also matches a `project secondmates` line when no line names that home folder.
 A `# limit` or `# pool` comment is still that directive, so an older file that only commented them still steers launches.
 For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and keep that project's workers on accounts 5 and 4.
 `limit 2 20` moves Andrew's login off at 20% instead of 95%.
@@ -1661,8 +1662,11 @@ A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.
 A login at or over its mark (95%, or its `limit`) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
-When live usage is unreadable, last-good usage from that same list skips those excluded logins; a listed login with no reading still counts, after any live reading of the same rank.
-An account with neither live nor last-good usage still ranks last among equals.
+Both the session and weekly windows must be numeric (live, or last-good when live is unreadable).
+A login missing either is not room.
+A matching `project` assignment is the exception: a missing reading does not move the launch onto another login.
+A login known to be past its mark is never chosen.
+If no allowed login can be shown to have room, the spawn refuses rather than picking one silently.
 
 Valid rules edits apply at the next launch without terminal approval.
 Malformed or unreadable rules still refuse the launch, even when the lane has an account-move override.

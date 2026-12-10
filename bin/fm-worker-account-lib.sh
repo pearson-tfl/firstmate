@@ -366,7 +366,7 @@ fm_worker_account_select() {
     setting="lane account $account"
   elif [ "$harness" = claude ] && { [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; }; then
     setting=config/account-rules
-    selection=$(fm_account_rules_resolve "$config" "$project" "$executable" "$selected_config") || return 1
+    selection=$(fm_account_rules_resolve "$config" "$project" "$executable" "$selected_config" "$mate") || return 1
   else
     selection=$(fm_worker_account_resolve "$harness" "$selected_config" "$setting") || return 1
   fi
@@ -481,12 +481,14 @@ fm_account_rules_parse() {
   ' -- "$1"
 }
 
-# fm_account_rules_pick <config-dir> <project-name> [<excluded-numbers>]
+# fm_account_rules_pick <config-dir> <project-name> [<excluded-numbers>] [<secondmate-id>]
 # Prints the cswap account number the valid rules choose for the project.
+# A non-empty fourth argument is a secondmate id: a `project secondmates`
+# line then matches unless a line names this project's own folder.
 # On refusal prints one error and returns 1.
 fm_account_rules_pick() {
-  local config=$1 project=$2 rules forbidden=${3:-} allowed='' pool='' list picked line name want pct
-  local limits='{}'
+  local config=$1 project=$2 rules forbidden=${3:-} mate=${4:-} allowed='' pool='' list picked line name want pct
+  local limits='{}' source=all alias_allowed='' name_lc
   rules=$(fm_account_rules_parse "$config/account-rules") || return 1
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
@@ -503,40 +505,58 @@ fm_account_rules_pick() {
     "project "*)
       name=${line#project }
       name=${name%% *}
-      [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" != "$want" ] ||
+      name_lc=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+      if [ "$name_lc" = "$want" ]; then
         allowed=${line#"project $name "}
+        source=project
+      elif [ -n "$mate" ] && [ "$name_lc" = "secondmates" ]; then
+        alias_allowed=${line#"project $name "}
+      fi
       ;;
     esac
   done <<<"$rules"
-  [ -n "$allowed" ] || allowed=$pool
+  if [ "$source" != project ] && [ -n "$alias_allowed" ]; then
+    allowed=$alias_allowed
+    source=project
+  fi
+  if [ -z "$allowed" ]; then
+    allowed=$pool
+    [ -z "$pool" ] || source=pool
+  fi
   list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
   picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" --argjson limits "$limits" '
+    --arg forbidden "$forbidden" --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" '
     if .schemaVersion != 1 then error("schema") else . end
     | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
     | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
+    | ($source == "project") as $assigned
     | [ .accounts[]
         | select((.number | IN($no[])) | not)
         | select(($only | length) == 0 or (.number | IN($only[])))
         | . as $a
         | (if $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
-        | ([ $src.fiveHour.pct?, $src.sevenDay.pct? ] | map(select(type == "number"))) as $windows
-        | ($windows | max) as $wmax
-        | (if ($src.spend.pct? | type) == "number" then $src.spend.pct else null end) as $spend
+        | (($src // {}) | .fiveHour.pct) as $five
+        | (($src // {}) | .sevenDay.pct) as $seven
+        | (($src // {}) | .spend.pct) as $spend
+        | (($five | type) == "number") as $has5
+        | (($seven | type) == "number") as $has7
         | ($limits[($a.number|tostring)] // 95) as $mark
+        | (
+            ($has5 and $five >= $mark)
+            or ($has7 and $seven >= $mark)
+            or (($spend | type) == "number" and $spend >= 100)
+          ) as $over
+        | (($has5 | not) or ($has7 | not)) as $unread
+        | select($over | not)
+        | select(($unread | not) or $assigned)
         | {
             n: $a.number,
             live: ($a.usageStatus == "ok"),
-            u: $wmax,
-            skip: (
-              ($wmax != null and $wmax >= $mark)
-              or ($spend != null and $spend >= 100)
-            )
+            u: (if $has5 and $has7 then ([$five, $seven] | max) else null end)
           }
-        | select(.skip | not)
         | .tier = (if .live then 0 elif .u != null then 1 else 2 end)
         | .ord = (if ($only | length) == 0 then 1000
                   else (($only | index($a.number)) // 2000) end) ]
@@ -584,19 +604,19 @@ fm_account_rules_profile() {
   rm -rf "$probe"
 }
 
-# fm_account_rules_resolve <config-dir> <project-name> <claude-executable> <pin-config-dir>
+# fm_account_rules_resolve <config-dir> <project-name> <claude-executable> <pin-config-dir> [<secondmate-id>]
 # The rules counterpart of fm_worker_account_resolve: prints
 # "cswap:<num><TAB>root<TAB>" or prints one error and returns 1. Refuses when
 # a Claude pin file is present in <pin-config-dir>, because the rules replace it.
 fm_account_rules_resolve() {
-  local config=$1 project=$2 executable=$3 pin_config=$4 num root excluded=''
+  local config=$1 project=$2 executable=$3 pin_config=$4 mate=${5:-} num root excluded=''
   if [ -e "$pin_config/claude-account" ] || [ -L "$pin_config/claude-account" ]; then
     echo "error: config/account-rules replaces the per-home Claude account setting, so $pin_config/claude-account must be removed" >&2
     return 1
   fi
   # Keep the existing headroom ranking, excluding each failed login for this
   # attempt only. Never change global credentials or retry a forbidden login.
-  while num=$(fm_account_rules_pick "$config" "$project" "$excluded"); do
+  while num=$(fm_account_rules_pick "$config" "$project" "$excluded" "$mate"); do
     if root=$(fm_account_rules_profile "$num" "$executable") \
       && fm_worker_account_check claude "cswap:$num" "$root" "$executable" '' config/account-rules; then
       printf 'cswap:%s\t%s\t\n' "$num" "$root"

@@ -356,19 +356,30 @@ test_the_default_login_account_launches_on_the_default_login() {
   pass "the default login's account launches with the Claude root unset, as cswap runs it"
 }
 
+spawn_rules_secondmate() {
+  local id=$1 sm=$2
+  shift 2
+  HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$sm" --secondmate "$@"
+}
+
+make_rules_secondmate_home() {
+  local sm=$1 id=${2:-signal}
+  mkdir -p "$sm/bin" "$sm/data" "$sm/config"
+  git init -q -b main "$sm"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf 'charter\n' > "$sm/data/charter.md"
+}
+
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn() {
   local out rc sm
   new_case mate-project
   fm_test_cswap_accounts "$CASE" 1 1:1:5 2:2:6 3:0:0 4:30:40 5:10:20
-  write_rules 'forbid 3' 'project signal 5 4'
+  write_rules 'forbid 3' 'project signal 5 4' 'project secondmates 11'
   sm="$CASE/homes/signal"
-  mkdir -p "$sm/bin" "$sm/data" "$sm/config"
-  git init -q -b main "$sm"
-  printf '# Firstmate\n' > "$sm/AGENTS.md"
-  printf 'signal\n' > "$sm/.fm-secondmate-home"
-  printf 'charter\n' > "$sm/data/charter.md"
-  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
-    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" signal "$sm" --secondmate); rc=$?
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm"); rc=$?
   expect_code 0 "$rc" "a secondmate spawn under a project rule should succeed: $out"
   assert_contains "$out" "account=cswap:5" "the project rule should match the secondmate's home folder on a fresh spawn"
   # Liveness respawn: the endpoint is gone and no home is passed, so the home
@@ -381,6 +392,65 @@ test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn()
   assert_contains "$out" "account=cswap:5" "the project rule should match the secondmate's home folder on a respawn"
   [ "$(tr '\n' ' ' < "$CASE/cswap-runs")" = "5 " ] || fail "the respawn should prepare only account 5: $(cat "$CASE/cswap-runs")"
   pass "a project rule binds a secondmate by its home folder on spawn and respawn"
+}
+
+# pearson-tfl/Agent-Harness-Reconfig#7083: cswap 429 with no lastGoodUsage still
+# counted, so pool order could send a secondmate to login 8 while login 11 was
+# the pin and the project secondmates assignment.
+test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
+  local out rc sm
+  new_case unread-assigned
+  fm_test_cswap_accounts "$CASE" 1 8:10:40 9:10:20 11:error
+  write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "an assigned secondmate spawn should succeed when cswap cannot read the pin: $out"
+  assert_contains "$out" "account=cswap:11" \
+    "a missing reading must not move a secondmate off project secondmates 11 onto the pool"
+  pass "a missing reading does not override a project secondmates assignment"
+}
+
+test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn() {
+  local out rc sm
+  new_case unread-pin
+  fm_test_cswap_accounts "$CASE" 1 8:10:40 11:10:20
+  write_rules 'forbid 3' 'project signal 11' 'pool 8 9'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm"); rc=$?
+  expect_code 0 "$rc" "the first spawn should land on the project assignment: $out"
+  assert_contains "$out" "account=cswap:11" "setup must pin the seat on login 11"
+  printf 'account_override=cswap:11\n' >> "$HOME_DIR/state/signal.meta"
+  fm_test_cswap_accounts "$CASE" 1 8:10:40 11:error
+  write_rules 'forbid 3' 'pool 8 11'
+  rm -f "$FAKEBIN/.spawn-window"
+  : > "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" signal --secondmate 2>&1); rc=$?
+  expect_code 0 "$rc" "a pinned respawn should keep login 11 when its reading is missing: $out"
+  assert_contains "$out" "account=cswap:11" \
+    "account_override must outrank pool order when the pinned login has no usage reading"
+  pass "a missing reading does not override a secondmate pin on respawn"
+}
+
+test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading() {
+  local out rc id=rules-unread-over
+  new_case unread-over
+  # Login 8 is first in the pool with no numeric windows (the live cswap 429
+  # shape). Login 9 is at 98% weekly. Neither has room.
+  fm_test_cswap_accounts "$CASE" 1 8:error 9:10:98
+  write_rules 'forbid 3' 'pool 8 9'
+  out=$(spawn_ship "$id" 2>&1); rc=$?
+  expect_code 1 "$rc" "a spawn with no login shown to have room should refuse: $out"
+  assert_refused_before_launch "$id" "$out" "allows no cswap account with headroom"
+
+  fm_test_cswap_accounts "$CASE" 1 8:error 9:10:40
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a measured login with room should launch: $out"
+  assert_contains "$out" "account=cswap:9" \
+    "an unreadable pool-first login must not win over a login shown to have room"
+  pass "a login past its mark, or with no reading, is not chosen from the pool"
 }
 
 test_launch_readback_rejects_the_served_root_not_the_requested_root() {
@@ -602,5 +672,8 @@ test_comment_limit_and_pool_directives_steer_the_pick
 test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower
 test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn
+test_a_missing_reading_does_not_override_a_project_secondmates_assignment
+test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn
+test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading
 
 echo "# all fm-account-rules tests passed"

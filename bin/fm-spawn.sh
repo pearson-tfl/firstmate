@@ -3924,8 +3924,12 @@ else
   WORKER_ACCOUNT_PROJECT=$(fm_worker_account_project "$PROJ")
 fi
 WORKER_ACCOUNT_OVERRIDE=${FM_CONTROL_ACCOUNT:-}
-if [ -z "$WORKER_ACCOUNT_OVERRIDE" ] && [ "$RELAUNCH" -eq 1 ]; then
-  WORKER_ACCOUNT_OVERRIDE=$(fm_meta_get "$RELAUNCH_META" account_override)
+if [ -z "$WORKER_ACCOUNT_OVERRIDE" ]; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    WORKER_ACCOUNT_OVERRIDE=$(fm_meta_get "$RELAUNCH_META" account_override)
+  elif [ -e "$STATE/$ID.meta" ] || [ -L "$STATE/$ID.meta" ]; then
+    WORKER_ACCOUNT_OVERRIDE=$(fm_meta_get "$STATE/$ID.meta" account_override)
+  fi
 fi
 WORKER_ACCOUNT=$(fm_worker_account_select "$HARNESS" "$CONFIG" "$MODEL" "${PI_BIN:-$HARNESS}" "$RAW_COMMAND" "$WORKER_ACCOUNT_MATE" "$WORKER_ACCOUNT_PROJECT" "$WORKER_ACCOUNT_OVERRIDE") || exit 1
 WORKER_ACCOUNT_FROM=
