@@ -10,7 +10,8 @@ session_start (not launch argv); Pi also records its agent root. Their effort
 and omp account identity are not verified. Other harnesses, raw commands and
 provider-owned backends without this wiring remain explicitly unverified.
 A missing/partial readback is never a pass or a mismatch. No model/account
-rules are encoded here. Folders (worktree, account root) match by identity
+rules are encoded here. A --model or --effort of `default` is unrequested,
+the same as an empty value. Folders (worktree, account root) match by identity
 (bin/fm_path_identity.py), never path text. Exit 0=verified, 1=mismatch, 2=unverified.
 Receipts are generation-bound, atomic, private, and local to the task.
 """
@@ -102,6 +103,10 @@ def inspect(args):
 
 
 def verify(args):
+    if args.model == "default":
+        args.model = ""
+    if args.effort == "default":
+        args.effort = ""
     supported = args.harness in ("claude", "pi", "pi-signed", "omp")
     deadline = time.monotonic() + max(0, args.timeout)
     record, model, effort = {}, None, None

@@ -549,8 +549,39 @@ PY
   pass 'readback verifies current native axes; mismatches model/effort; refuses stale, synthetic and unsupported evidence'
 }
 
+# A configured `claude default high` is served a concrete model. `default` is
+# an unrequested axis, not a literal pin; a real family pin still mismatches.
+test_readback_treats_default_model_and_effort_as_unrequested() {
+  local out rc
+  new_case readback-default-pin
+  python3 - "$CASE" "$WT" <<'PY'
+import datetime, json, pathlib, sys, time
+case, wt = pathlib.Path(sys.argv[1]), sys.argv[2]
+at = time.time()
+r = dict(generation='current', harness='claude', at=at, cwd=wt, session='current-session',
+         root=str(case / 'root'), transcript=str(case / 'native.jsonl'))
+row = dict(type='assistant', sessionId='current-session',
+           timestamp=datetime.datetime.fromtimestamp(at + 1, datetime.timezone.utc).isoformat(),
+           message={'model': 'claude-opus-5-5'}, effort='high')
+(case / 'readback.json').write_text(json.dumps(r))
+(case / 'native.jsonl').write_text(json.dumps(row) + '\n')
+PY
+  out=$(python3 "$ROOT_DIR/bin/fm-launch-verify.py" verify --receipt "$CASE/readback.json" --generation current \
+    --harness claude --worktree "$WT" --session current-session --task default-pin \
+    --expect-root "$CASE/root" --model default --effort default --timeout 0 2>&1); rc=$?
+  expect_code 0 "$rc" "a default model and effort pin must verify as unrequested: $out"
+  assert_contains "$out" 'LAUNCH VERIFIED' 'default pins must not mismatch a served concrete model and effort'
+  out=$(python3 "$ROOT_DIR/bin/fm-launch-verify.py" verify --receipt "$CASE/readback.json" --generation current \
+    --harness claude --worktree "$WT" --session current-session --task concrete-mismatch \
+    --expect-root "$CASE/root" --model sonnet --effort high --timeout 0 2>&1); rc=$?
+  expect_code 1 "$rc" "a concrete mismatching model pin must still mismatch: $out"
+  assert_contains "$out" 'LAUNCH MISMATCH' 'a real non-default pin still reports LAUNCH MISMATCH'
+  pass 'default model and effort pins are unrequested; a concrete mismatch still reports LAUNCH MISMATCH'
+}
+
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
+test_readback_treats_default_model_and_effort_as_unrequested
 test_launch_readback_matches_one_folder_under_two_names
 test_orca_launch_readback_stops_a_mismatched_worker
 
