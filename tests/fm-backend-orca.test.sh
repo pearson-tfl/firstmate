@@ -1814,6 +1814,93 @@ SH
   pass "fm_backend_agent_state: any non-shell child in the Orca-host tree stays unverified"
 }
 
+# Linux names the Orca terminal host orca-agents; that tree must still prove idle.
+test_agent_state_unlisted_linux_orca_agents_host_reads_dead() {
+  local out
+  orca_case unlisted-linux-host
+  orca_probe_responses 1 none
+  printf '{"ok":true,"result":{"terminal":{"worktreePath":"/orca/wt-a","executionHostId":"local"}}}\n' > "$RESP/4.out"
+  {
+    printf '50\t1\torca-agents\t/usr/lib/orca-agents\n'
+    printf '51\t50\tlogin\tlogin -fp me\n'
+    printf '52\t51\tzsh\t-zsh\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn/orca/wt-a\np52\nn/orca/wt-a\n' > "$CASE_DIR/lsof"
+  cat > "$FB/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o comm= -p "*) awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  "-ww -o args= -p "*) awk -F'\t' -v p="${5}" '$1 == p { print $4; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  cat > "$FB/lsof" <<'SH'
+#!/usr/bin/env bash
+awk -v ps=",${*: -1}," '/^p/ { on = index(ps, "," substr($0, 2) ",") } on' "$FM_FAKE_LSOF"
+SH
+  chmod +x "$FB/ps" "$FB/lsof"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_agent_state orca term-a' "$ROOT" )
+  assert_equals dead "$out" "a login shell under orca-agents must read dead"
+  pass "fm_backend_agent_state: Linux orca-agents host with only a login shell is agent-free"
+}
+
+# A non-login shell in the folder tree is not the idle login shell the policy names.
+test_agent_state_unlisted_non_login_shell_stays_unverified() {
+  local out
+  orca_case unlisted-non-login
+  orca_probe_responses 1 none
+  printf '{"ok":true,"result":{"terminal":{"worktreePath":"/orca/wt-a","executionHostId":"local"}}}\n' > "$RESP/4.out"
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents.app/Contents/MacOS/Orca Agents\n'
+    printf '52\t50\tzsh\tzsh -c sleep 120\n'
+  } > "$CASE_DIR/ps"
+  printf 'p52\nn/orca/wt-a\n' > "$CASE_DIR/lsof"
+  cat > "$FB/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o comm= -p "*) awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  "-ww -o args= -p "*) awk -F'\t' -v p="${5}" '$1 == p { print $4; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  cat > "$FB/lsof" <<'SH'
+#!/usr/bin/env bash
+awk -v ps=",${*: -1}," '/^p/ { on = index(ps, "," substr($0, 2) ",") } on' "$FM_FAKE_LSOF"
+SH
+  chmod +x "$FB/ps" "$FB/lsof"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_agent_state orca term-a' "$ROOT" )
+  assert_equals unverified "$out" "a non-login zsh must not count as an idle login shell"
+  pass "fm_backend_agent_state: a non-login shell in the Orca-host tree stays unverified"
+}
+
+# Disconnected leftovers are not live-agent candidates for absence proof.
+test_absence_recheck_treats_disconnected_only_listing_as_gone() {
+  local out
+  orca_case absence-disconnected
+  printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"terminal_handle_stale"}}\n' > "$RESP/1.out"
+  cp "$RESP/1.out" "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-a","path":"/orca/wt-a"}}}\n' > "$RESP/3.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term_27583cb0-restored","connected":false,"worktreeId":"wt-a"}]}}\n' > "$RESP/4.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a' "$ROOT" )
+  assert_equals gone "$out" "a stale handle beside only a disconnected leftover must be gone"
+  orca_case absence-connected-unproven
+  printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"terminal_handle_stale"}}\n' > "$RESP/1.out"
+  cp "$RESP/1.out" "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-a","path":"/orca/wt-a"}}}\n' > "$RESP/3.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term_connected_unproven","connected":true,"worktreeId":"wt-a"}]}}\n' > "$RESP/4.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a' "$ROOT" )
+  assert_equals unproven "$out" "a connected unproven pane must keep absence unproven"
+  pass "fm_backend_orca_endpoint_absence_recheck: disconnected leftovers are not live terminals"
+}
+
 # An Orca terminal that has exited is no longer a live endpoint.
 test_target_exists_rejects_exited_orca_terminal() {
   local status
@@ -2776,4 +2863,7 @@ test_secondmate_force_teardown_removes_orca_child_via_orca
 test_secondmate_force_teardown_refuses_orca_child_id_path_mismatch
 test_agent_state_unlisted_orca_agent_reads_local_process
 test_agent_state_unlisted_orca_other_child_stays_unverified
+test_agent_state_unlisted_linux_orca_agents_host_reads_dead
+test_agent_state_unlisted_non_login_shell_stays_unverified
+test_absence_recheck_treats_disconnected_only_listing_as_gone
 test_secondmate_force_teardown_refuses_partial_orca_child

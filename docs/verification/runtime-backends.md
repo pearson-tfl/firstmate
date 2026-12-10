@@ -3357,7 +3357,7 @@ The live Pi run's unknown-composer refusal through the typed `fm-control.sh exit
 On 2026-12-07, Orca 1.4.290 on Linux with Claude Code 2.1.337 (`claude-opus-5-5`) passed the typed path through the standard Claude adapter and its scrollback recorder.
 `fm-control.sh <id> exit` printed `stopped <id> harness=claude backend=orca endpoint=<handle> worktree=<worktree>`; the terminal still read `running`, its launch-recorded login shell kept its PID with no children, and the adapter read the endpoint `dead`.
 `fm-control.sh <id> relaunch --harness claude --model claude-opus-5-5 --note <probe-note>` printed `relaunched <id> harness=claude from=claude model=claude-opus-5-5 effort=default backend=orca endpoint=<handle> worktree=<worktree>`, and before/after `orca-ide terminal show --terminal <handle> --json` reads matched on handle, PTY, incarnation, tab, leaf, and worktree IDs.
-Refresh the token-free kernel/owner-control refusal cases with `bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh`: a missing record, changed birth, foreground/background job, and a descendant detached from the tty/session refuse, while an unrelated process whose environment is unreadable does not block the idle-shell proof.
+Refresh the token-free kernel/owner-control cases with `bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh`: a live idle login tree reads agent-free without a matching launch record; a foreground/background job and a descendant detached from the tty/session refuse; an unrelated process whose environment is unreadable does not block the idle-shell proof.
 The [Orca lifecycle policy](../orca-backend.md#exit-and-relaunch) owns the current reuse boundary.
 
 ### Orca forgotten-terminal inventory

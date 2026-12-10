@@ -194,6 +194,7 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 `fm-control.sh exit` types the harness's exit command only after its existing agent, busy, and composer checks pass, then waits for a proven stop (code).
 A running local terminal reads `dead` when Orca lists no agent and the process tree for that handle is a login shell with no non-shell child, or when the kernel validates the shell identity recorded by that terminal's own login shell before its first standard adapter launch (real PTY shell, synthetic Orca).
 The handle-named tree finds processes that carry `ORCA_TERMINAL_HANDLE`; when none do, the Orca-host process tree in the terminal's folder is the fallback, so a Mac login shell that hides its environment can still prove idle (code).
+That folder fallback still requires a login argv (a leading `-`) and refuses any non-shell sibling (code).
 The launch-record proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
 It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
 A missing or changed shell record does not block the live tree proof; remote terminals and terminals with live jobs stay unproven (real PTY shell, synthetic Orca for live jobs; code for remote terminals).

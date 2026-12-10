@@ -632,7 +632,9 @@ fm_backend_orca_terminal_status() {  # <terminal-id>
 #                                  runs on this machine (fails otherwise)
 #   state <pane-key> list JSON  -> the newest terminal agent's state on that
 #                                  pane, or none when Orca lists no agent there
-#   live-terminals  terminal list JSON -> how many live terminals Orca lists
+#   live-terminals  terminal list JSON -> how many live-agent candidates
+#                    Orca lists (connected other than false; a leftover
+#                    connected=false restored tab is not a live endpoint)
 #   listed-terminals terminal list JSON -> "<handle>\t<worktreeId>" per live
 #                    terminal that carries both fields; malformed rows skipped
 fm_backend_orca_agent_json() {  # <mode> [pane-key]
@@ -669,7 +671,8 @@ if (mode === "local-path") {
 }
 if (mode === "live-terminals") {
   if (!Array.isArray(r.terminals)) process.exit(1);
-  process.stdout.write(String(r.terminals.length));
+  const live = r.terminals.filter((t) => t && typeof t === "object" && t.connected !== false);
+  process.stdout.write(String(live.length));
   process.exit(0);
 }
 if (mode === "listed-terminals") {
@@ -779,7 +782,12 @@ fm_backend_orca_local_shell_only_in() {  # <dir>
     kind=$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")
     case "$kind" in
       agent) return 1 ;;
-      shell) saw_shell=1 ;;
+      shell)
+        case "${args%% *}" in
+          -*) saw_shell=1 ;;
+          *) return 1 ;;
+        esac
+        ;;
       *)
         case "${comm##*/}" in
           login) ;;
@@ -846,7 +854,8 @@ fm_backend_orca_wait_exit() {  # <terminal-id> <seconds>
 # about that terminal. A stale handle is not: an Orca restart refuses every
 # old handle, while the desktop app re-attaches its terminals under new ones,
 # so the terminal is gone only when this Orca still knows the recorded worktree
-# and lists no live terminal in it. Prints gone, alive, or unproven.
+# and lists no live-agent candidate in it (connected=false leftovers do not
+# count). Prints gone, alive, or unproven.
 fm_backend_orca_endpoint_absence_recheck() {  # <terminal-id> <worktree-id>
   local terminal=$1 worktree=${2:-} out
   case "$(fm_backend_orca_agent_probe "$terminal")" in
