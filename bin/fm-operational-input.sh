@@ -262,9 +262,6 @@ fm_operational_record_prune() {  # <record-dir>
   return 0
 }
 
-# Write one generic-kind record under <state-dir> and return its doorbell line.
-# Exits 2 for invalid input and 1 when the record cannot be published or its
-# physical path cannot be carried by a printable-ASCII doorbell.
 # Pure protocol readers do not need filesystem setup dependencies.
 _fm_operational_state_dir_create() {  # <state-dir>
   if ! declare -F fm_state_dir_create >/dev/null; then
@@ -274,6 +271,9 @@ _fm_operational_state_dir_create() {  # <state-dir>
   fm_state_dir_create "$1"
 }
 
+# Write one generic-kind record under <state-dir> and return its doorbell line.
+# Exits 2 for invalid input and 1 when the record cannot be published or its
+# physical path cannot be carried by a printable-ASCII doorbell.
 fm_operational_record_write() {  # <state-dir> <kind> <body> <doorbell-var>
   local state=${1-} kind=${2-} body=${3-} result_var=${4-} encoded dir abs nonce name tmp
   local LC_ALL=C

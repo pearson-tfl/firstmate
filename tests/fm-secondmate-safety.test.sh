@@ -51,6 +51,8 @@ test_home_seed_state_mode_under_group_umask() {
   local home sub out
   home="$TMP_ROOT/group-umask-parent"
   sub="$TMP_ROOT/group-umask-child"
+  local FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/group-umask-claims"
+  export FM_PROCEVENT_CLAIM_ROOT
   mkdir -p "$home"
   (umask 002; FM_HOME="$home" FM_SECONDMATE_CHARTER='state permission regression' \
     bash "$ROOT/bin/fm-home-seed.sh" mode "$sub" --no-projects >/dev/null) \

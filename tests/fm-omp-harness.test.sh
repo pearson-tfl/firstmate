@@ -857,6 +857,8 @@ EOF
 test_watch_extension_creates_safe_state_under_group_umask() {
   local repo home out status=0
   repo="$TMP_ROOT/watch-mode/repo"; home="$TMP_ROOT/watch-mode/home"
+  local FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/watch-mode/claims"
+  export FM_PROCEVENT_CLAIM_ROOT
   install_omp_extension_fixture "$repo"
   mkdir -p "$home"
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" \

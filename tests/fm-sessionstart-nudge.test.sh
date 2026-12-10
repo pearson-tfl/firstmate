@@ -1060,6 +1060,8 @@ test_run_gate_and_scope_are_silent() {
 test_run_creates_missing_state_on_a_fresh_primary() {
   local root="$TMP_ROOT/run-fresh-primary" base="$TMP_ROOT/run-fresh-linked-base"
   local linked="$TMP_ROOT/run-fresh-linked" out status=0
+  local FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/run-fresh-primary-claims"
+  export FM_PROCEVENT_CLAIM_ROOT
   make_run_primary "$root"
   rmdir "$root/state"
   assert_absent "$root/state" "the fixture still had a state dir before the assertion began"

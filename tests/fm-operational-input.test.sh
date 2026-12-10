@@ -161,6 +161,8 @@ test_record_backed_doorbell_carrier() {
   local tmp state other doorbell record kind body linked prefix_len old_record just_expired just_kept stray
   tmp=$(fm_test_tmproot fm-operational-input-record)
   state="$tmp/home/state"
+  local FM_PROCEVENT_CLAIM_ROOT="$tmp/claims"
+  export FM_PROCEVENT_CLAIM_ROOT
   other="$tmp/other/state"
   mkdir -p "$other"
   fm_operational_harness_needs_record claude \
@@ -238,6 +240,23 @@ test_record_backed_doorbell_carrier() {
   pass "record-backed carrier: Claude-only selection, an ASCII doorbell naming an exact envelope record, home-bound open, and no recognition without the record"
 }
 
+test_delivery_carriers_create_safe_state_under_group_umask() {
+  local tmp carrier state mode
+  tmp=$(fm_test_tmproot fm-operational-input-delivery-mode)
+  local FM_PROCEVENT_CLAIM_ROOT="$tmp/claims"
+  export FM_PROCEVENT_CLAIM_ROOT
+  for carrier in omp claude; do
+    state="$tmp/$carrier/state"
+    (umask 002; "fm_${carrier}_delivery_write" "$state" 'delivery mode regression') \
+      || fail "$carrier delivery could not create its spool"
+    if [ "$(uname)" = Darwin ]; then mode=$(stat -f %Lp "$state"); else mode=$(stat -c %a "$state"); fi
+    [ "$mode" = 755 ] || fail "$carrier delivery under umask 002 created unsafe state mode $mode"
+    FM_STATE_OVERRIDE="$state" FM_HOME="$tmp/$carrier" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+      || fail "quota arm refused $carrier-delivery-created state"
+  done
+  pass "OMP and Claude delivery carriers under umask 002 create state that permits real quota arming"
+}
+
 test_record_prune_outgrows_one_argument_list() {
   local tmp state pad left
   tmp=$(fm_test_tmproot fm-operational-input-flood)
@@ -260,4 +279,5 @@ test_genuine_near_misses_remain_unclassified
 test_cross_language_adapter_uses_the_owner
 test_invalid_current_encodings_are_rejected
 test_record_backed_doorbell_carrier
+test_delivery_carriers_create_safe_state_under_group_umask
 test_record_prune_outgrows_one_argument_list

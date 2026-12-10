@@ -383,6 +383,8 @@ test_model_selection_table() {
 test_thread_create_and_turn_start_payloads() {
   local id selection launch send
   t3_case thread-lifecycle
+  local FM_PROCEVENT_CLAIM_ROOT="$CASE_DIR/claims"
+  export FM_PROCEVENT_CLAIM_ROOT
   selection='{"instanceId":"claudeAgent","model":"claude-sonnet-5"}'
   id=$(t3_run 'fm_backend_t3code_thread_create proj-1 fm-task1 fm/task1 "$1" "$2"' "$REPO" "$selection") || fail "thread_create failed"
   case "$id" in mcp:*) ;; *) fail "thread_create must print the thread id T3 assigned, got '$id'" ;; esac
@@ -396,7 +398,13 @@ test_thread_create_and_turn_start_payloads() {
   [ "$(t3_request "$launch" 'r.arguments.modelSelection')" = "$selection" ] || fail "the launch must carry the model selection verbatim"
   [ "$(t3_request "$launch" 'r.arguments.message')" = undefined ] || fail "the launch creates an idle thread"
   [ -n "$(t3_request "$launch" 'r.auth')" ] || fail "the launch must carry the credential"
-  t3_run 'fm_backend_t3code_turn_start "$1" "$(printf "line one\nline two")" "$2"' "$id" "$selection" || fail "turn_start failed"
+  assert_absent "$CASE_DIR/state" "the direct-send regression must begin without a state root"
+  (umask 002; t3_run 'fm_backend_t3code_turn_start "$1" "$(printf "line one\nline two")" "$2"' "$id" "$selection") || fail "turn_start failed"
+  local mode
+  if [ "$(uname)" = Darwin ]; then mode=$(stat -f %Lp "$CASE_DIR/state"); else mode=$(stat -c %a "$CASE_DIR/state"); fi
+  [ "$mode" = 755 ] || fail "direct T3 send under umask 002 created unsafe state mode $mode"
+  FM_HOME="$CASE_DIR" FM_STATE_OVERRIDE="$CASE_DIR/state" FM_ROOT_OVERRIDE="$ROOT" \
+    bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null || fail "quota arm refused direct-send-created state"
   send=$(t3_log_line_of 'r.tool === "t3_thread_send"')
   [ "$(t3_request "$send" 'r.arguments.threadId')" = "$id" ] || fail "turn_start must target the thread"
   [ "$(t3_request "$send" 'r.arguments.message')" = $'line one\nline two' ] || fail "turn_start must carry the text verbatim"
