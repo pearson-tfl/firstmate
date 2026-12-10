@@ -2172,15 +2172,17 @@ Without the heading-free rule the same case printed `not ok - claude 2.1.337 (Cl
 The same strings quoted above a normal composer, as a diff, this note, or a test fixture shows them, are not a picker.
 Submit retries now stop after the Enter that opened the picker and report unknown.
 A typed submit to a pane that already shows the picker types nothing and sends no Enter.
-Exit reports that the worker is blocked on the Claude background-task exit picker and does not type another Enter.
-A submit can return before any read sees the picker, so exit reads the screen once more when its wait for the agent to stop times out, and names the picker there too.
-Exit does not report a stopped agent whose pane still shows the picker text as blocked on a prompt.
+Measured 2026-12-10 against Claude Code 2.1.345 in a throwaway Orca terminal: the footer is lowercase (`enter to confirm · esc to cancel`); both casings match.
+`fm-control.sh labexit exit` printed `stopped labexit harness=claude backend=orca` and `background-work=shell · ahrexitdlg live-proof hang`, and the agent was gone (zsh prompt) instead of waiting out the 60s stop timeout.
+The live guard's tall-picker case now expects that confirm-and-record outcome when re-run.
+Current `exit`/`relaunch` behaviour on this dialog is owned by [`docs/agent-control.md`](../agent-control.md).
+A submit can return before any read sees the picker, so exit keeps reading during the stop wait and confirms the picker when it appears rather than timing out.
+Exit does not treat a stopped agent whose pane still shows the picker text as blocked on a prompt.
 The watcher reads the picker with the same matcher on the stale-path capture it already takes for a worker.
 A worker pane parked on it keeps the ordinary stale triage and schedule, and its plain stale reason and its final wedge escalation reason name the picker after `blocked-on-prompt:`; the deferral, dead-record, and declared-wait recheck reasons do not.
 A second mate stays off that path, and a finished worker in away mode is handled as before.
 That watcher and away-daemon reporting is covered by fakes in `tests/fm-watch-triage.test.sh` and `tests/fm-daemon.test.sh`, not by a live measurement.
 No recorded screen was available for a model-downgrade confirmation, an MCP approval, or a Claude exit confirmation other than this picker, so those dialogs are not covered.
-Refusing an Enter that would confirm a dialog restores an existing safety path, so it is not gated behind a flag.
 
 ### Prune and respawn
 

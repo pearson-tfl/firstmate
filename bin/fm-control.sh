@@ -73,6 +73,9 @@
 #              Refused on t3code before anything is sent: T3's `/mcp` tools
 #              have no session stop (bin/fm-control-lib.sh
 #              fm_control_backend_exit_supported); interrupt ends its turn.
+#              Claude's background-task exit picker is confirmed (Enter on
+#              Exit and stop tasks); listed leftovers are recorded; any other
+#              recognised dialog still refuses as blocked on a prompt.
 #   relaunch   Transactionally replace the running agent with a new one, in the
 #              SAME worktree - and the same endpoint whenever that endpoint
 #              still exists - on the same or a newly chosen
@@ -277,6 +280,10 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-skill-opener.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# do_exit runs in a command substitution and inherits this; nested pane
+# captures source composer-lib only in those inner shells.
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -310,6 +317,9 @@ control_cleanup() {
   # the next lifecycle command for this task writes the same path.
   if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     rm -f "$FM_COMPOSER_DIALOG_SINK"
+  fi
+  if [ -n "${BACKGROUND_WORK_FILE:-}" ]; then
+    rm -f "$BACKGROUND_WORK_FILE"
   fi
   if [ "$CONTROL_LOCK_HELD" = 1 ]; then
     CONTROL_LOCK_HELD=0
@@ -462,6 +472,7 @@ fi
 # only once the lock is held: a process that loses the lock runs the same
 # trap, and would remove the file the lock holder is reading.
 FM_COMPOSER_DIALOG_SINK=$STATE/$ID.composer-dialog
+BACKGROUND_WORK_FILE=$STATE/$ID.exit-background-work
 META="$STATE/$ID.meta"
 if [ ! -f "$META" ]; then
   case "$RAW_ID" in
@@ -589,9 +600,118 @@ require_state_verified_backend() {  # <verb>
 
 # refuse_blocking_prompt: the screen is a dialog a confirming Enter would
 # answer. Name it and stop. Do not type Escape or an option: both dismiss
-# or choose.
+# or choose. Claude's background-task exit picker is confirmed instead
+# (confirm_claude_background_exit_picker); this refusal is every other
+# recognised dialog.
 refuse_blocking_prompt() {  # <dialog-name>
   die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it."
+}
+
+# record_background_exit_work: persist the picker's listed leftovers so a
+# restart does not drop them. Writes the task status and a sidecar the
+# control output reads after do_exit's command substitution.
+record_background_exit_work() {  # <screen>
+  local tasks line joined=
+  tasks=$(fm_composer_background_exit_tasks "$1" 2>/dev/null) || return 0
+  [ -n "$tasks" ] || return 0
+  if ! command -v status_stamp_line >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-classify-lib.sh
+    . "$SCRIPT_DIR/fm-classify-lib.sh" || true
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    joined="${joined:+$joined; }$line"
+    if command -v status_stamp_line >/dev/null 2>&1; then
+      printf '%s\n' "$(status_stamp_line "exit-background-work: $line")" >>"$STATE/$ID.status" || true
+    else
+      printf '%s\n' "exit-background-work: $line" >>"$STATE/$ID.status" || true
+    fi
+  done <<EOF
+$tasks
+EOF
+  [ -n "$joined" ] || return 0
+  printf '%s' "$joined" >"$BACKGROUND_WORK_FILE" || true
+}
+
+# confirm_claude_background_exit_picker: Enter confirms the selected
+# "Exit and stop tasks" row, records the listed work, and waits for the
+# agent to stop. Any other recognised dialog still refuses.
+confirm_claude_background_exit_picker() {
+  local screen wait dialog
+  agent_gone && return 0
+  screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || screen=
+  [ -n "$screen" ] || die "task $ID shows the Claude background-task exit picker, but its screen could not be read; refusing to confirm it blindly"
+  dialog=$(fm_composer_blocking_dialog "$screen" 2>/dev/null) || dialog=
+  case "$dialog" in
+    'Claude background-task exit picker')
+      record_background_exit_work "$screen"
+      ;;
+    '')
+      die "task $ID showed the Claude background-task exit picker, but the screen no longer matches it; refusing to confirm it blindly"
+      ;;
+    *)
+      refuse_blocking_prompt "$dialog"
+      ;;
+  esac
+  fm_backend_send_key "$BACKEND" "$T" Enter "$LABEL" \
+    || die "task $ID shows the Claude background-task exit picker, and the Enter that confirms Exit and stop tasks was not delivered"
+  wait=${EXIT_WAIT:-$(fm_control_exit_wait "$HARNESS")}
+  wait_agent_gone "$wait" || {
+    agent_gone && return 0
+    die "exit-delivered $ID interrupt=${interrupt_result:-not-needed} exit-command=delivered agent-state=$(agent_state) exit=unconfirmed; confirmed the background-task picker but the agent did not stop within ${wait}s"
+  }
+}
+
+handle_noted_dialog() {
+  local dialog
+  [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ] || return 1
+  dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
+  [ -n "$dialog" ] || return 1
+  case "$dialog" in
+    'Claude background-task exit picker')
+      confirm_claude_background_exit_picker
+      return 0
+      ;;
+    *)
+      refuse_blocking_prompt "$dialog"
+      ;;
+  esac
+}
+
+print_exit_result() {  # <kind>
+  printf '%s' "$1"
+  if [ -s "${BACKGROUND_WORK_FILE:-}" ]; then
+    printf ' background-work=%s' "$(cat "$BACKGROUND_WORK_FILE")"
+  fi
+}
+
+# split_exit_result: do_exit may print `stopped background-work=...`.
+# Sets EXIT_KIND and EXIT_BG_FIELD (leading space, or empty).
+split_exit_result() {  # <do_exit stdout>
+  EXIT_KIND=$1
+  EXIT_BG_FIELD=
+  case "$1" in
+    *' background-work='*)
+      EXIT_KIND=${1%% background-work=*}
+      EXIT_BG_FIELD=" background-work=${1#*" background-work="}"
+      ;;
+  esac
+}
+
+# wait_agent_gone_or_confirm_picker: the stop wait, but a Claude
+# background-task exit picker is confirmed as soon as it is on screen
+# instead of timing out with the restart half-done.
+wait_agent_gone_or_confirm_picker() {  # <timeout>
+  local elapsed=0
+  while :; do
+    agent_gone && return 0
+    : > "${FM_COMPOSER_DIALOG_SINK:-/dev/null}" || true
+    fm_backend_composer_state "$BACKEND" "$T" "$LABEL" >/dev/null 2>&1 || true
+    handle_noted_dialog && return 0
+    awk -v e="$elapsed" -v t="$1" 'BEGIN{exit !(e < t)}' || return 1
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
 }
 
 # rendered_matches <ere>: whether any row of the visible viewport matches.
@@ -776,7 +896,7 @@ verify_interrupt_running() {
     after=$(agent_state)
     [ "$after" = alive ] \
       || die "task $ID's agent is '$after' after its interrupt key; an interrupt must leave the agent running"
-    proof=agent-alive
+    proof="agent-alive"
   fi
   printf '%s' "$proof"
 }
@@ -904,7 +1024,7 @@ settle_composer() {
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
-  local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog exit_wait
+  local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed exit_wait
   # Scopes agy's and Pi's structural composer read to this stop (fm_composer_stop_scope).
   # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
   local FM_COMPOSER_STOP_STEP=1
@@ -914,7 +1034,7 @@ do_exit() {
   state=$(agent_state)
   case "$state" in
     dead)
-      printf 'already-stopped'
+      print_exit_result already-stopped
       return 0
       ;;
     alive) ;;
@@ -934,7 +1054,7 @@ do_exit() {
           # verb normally preserves did not survive. The worktree and every
           # uncommitted change are untouched, and `relaunch` re-creates the
           # endpoint from here.
-          printf 'endpoint-gone'
+          print_exit_result endpoint-gone
           return 0
           ;;
         dead)
@@ -942,7 +1062,7 @@ do_exit() {
           # no agent - a herdr pane whose session server was merely stopped is
           # the common case. Nothing is gone, so this is the ordinary
           # already-stopped outcome.
-          printf 'already-stopped'
+          print_exit_result already-stopped
           return 0
           ;;
         alive)
@@ -964,7 +1084,7 @@ do_exit() {
       case "$state" in
         dead)
           retire_busy_incarnation
-          printf 'stopped'
+          print_exit_result stopped
           return 0
           ;;
         alive)
@@ -987,10 +1107,12 @@ do_exit() {
   composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
     || composer_state=unknown
   # The classify that filled the sink ran in a subshell, so read the file
-  # rather than a function that subshell sourced.
-  if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
-    dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    refuse_blocking_prompt "$dialog"
+  # rather than a function that subshell sourced. The background-task picker
+  # is already the exit confirmation: Enter it, do not type /exit into it.
+  if handle_noted_dialog; then
+    retire_busy_incarnation
+    print_exit_result stopped
+    return 0
   fi
   [ "$composer_state" = empty ] || ! clear_leftover_doorbell || composer_state=empty
   case "$composer_state" in
@@ -1030,40 +1152,33 @@ do_exit() {
       [ "$verdict" != send-failed ] \
         || die "the exit command could not be sent to task $ID on $BACKEND"
       # The submitting Enter can open the picker. The agent is still alive, and
-      # another Enter would confirm the selected row. A dead agent may leave the
+      # another Enter confirms Exit and stop tasks. A dead agent may leave the
       # same text behind; that is not a prompt still waiting.
-      if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
-        dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-        if ! agent_gone; then
-          refuse_blocking_prompt "$dialog"
-        fi
+      if ! agent_gone; then
+        handle_noted_dialog && {
+          retire_busy_incarnation
+          print_exit_result stopped
+          return 0
+        }
       fi
       ;;
   esac
   exit_wait=${EXIT_WAIT:-$(fm_control_exit_wait "$HARNESS")}
-  wait_agent_gone "$exit_wait" || {
+  wait_agent_gone_or_confirm_picker "$exit_wait" || {
     state=$(agent_state)
     # Recheck once more before reporting unconfirmed: the agent can finish
     # leaving the pane during the last poll interval.
     agent_gone && {
       retire_busy_incarnation
-      printf 'stopped'
+      print_exit_result stopped
       return 0
     }
-    # A submit can return before any read sees the picker: a native busy
-    # verdict needs no composer read, and a cleared composer can be read
-    # before the picker renders. Read the screen once more here.
-    : > "$FM_COMPOSER_DIALOG_SINK" || true
-    fm_backend_composer_state "$BACKEND" "$T" "$LABEL" >/dev/null 2>&1 || true
-    if [ -s "$FM_COMPOSER_DIALOG_SINK" ]; then
-      refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
-    fi
     die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${exit_wait}s"
   }
   # The incarnation is over: retire its busy wiring so no stale record or
   # orphaned generation survives the agent that produced it.
   retire_busy_incarnation
-  printf 'stopped'
+  print_exit_result stopped
 }
 
 # --- transactional relaunch -------------------------------------------------
@@ -1807,6 +1922,7 @@ move_session_census() {
 
 do_relaunch() {
   local exit_result state note_line elapsed
+  local RELAUNCH_BG_FIELD=
   local -a spawn_args
 
   require_state_verified_backend relaunch
@@ -1897,6 +2013,9 @@ do_relaunch() {
     exit_result=restored-shell
   else
     exit_result=$(do_exit) || exit $?
+    split_exit_result "$exit_result"
+    exit_result=$EXIT_KIND
+    RELAUNCH_BG_FIELD=$EXIT_BG_FIELD
   fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   # The seat's own agent is proven stopped, so any copy still running is a
@@ -1992,7 +2111,7 @@ do_relaunch() {
     echo "resumed $ID harness=$TARGET_HARNESS session=$RESUME_SESSION_ID model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT"
     return 0
   fi
-  echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT"
+  echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT$RELAUNCH_BG_FIELD"
 }
 
 # --- verbs ------------------------------------------------------------------
@@ -2016,7 +2135,8 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit) || exit $?
-    echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
+    split_exit_result "$result"
+    echo "$EXIT_KIND $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT$EXIT_BG_FIELD"
     ;;
   relaunch)
     do_relaunch

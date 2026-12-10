@@ -128,8 +128,11 @@ case "${1:-}" in
     payload=${1:-}
     if [ "$literal" = 1 ]; then
       printf '%s\n' "$payload" >> "$D/literal"
+      # /exit leaves the agent alive when a background-task picker will open
+      # (after-enter) so the confirming Enter is what stops it, matching Claude.
       if [ -z "${FM_FAKE_NEVER_DIES:-}" ] \
-         && { [ "$payload" = /exit ] || [ "$payload" = /quit ]; }; then
+         && { [ "$payload" = /exit ] || [ "$payload" = /quit ]; } \
+         && [ ! -f "$D/after-enter" ]; then
         printf 'zsh' > "$D/command"
       fi
       case "$payload" in
@@ -138,6 +141,16 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
+      if [ -z "${FM_FAKE_NEVER_DIES:-}" ] && [ "$payload" = Enter ]; then
+        enters=$(grep -c '^Enter$' "$D/keys" || true)
+        if [ -f "$D/after-enter" ] && [ "$enters" -ge 2 ]; then
+          printf 'zsh' > "$D/command"
+          rm -f "$D/after-enter" "$D/after-enter-late"
+        elif [ -f "$D/pane" ] && grep -q 'Background work is running' "$D/pane" 2>/dev/null; then
+          printf 'zsh' > "$D/command"
+          rm -f "$D/pane"
+        fi
+      fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
           running) printf armed > "$D/devin" ;;
@@ -1138,83 +1151,89 @@ test_busy_agent_is_interrupted_before_the_exit_command() {
   pass "fm-control exit: a busy agent receives interrupt delivery before the exit command"
 }
 
+# Recorded 2026-12-10 on Claude Code 2.1.345 in a throwaway Orca terminal:
+# heading, the stop list, then the three options with selection on
+# "Exit and stop tasks", then a lowercase footer. Enter confirms that row.
 exit_picker_screen() {
   printf '%s\n' \
     'Background work is running' \
-    '❯ 1. Exit and stop tasks' \
     'The following will stop when you exit:' \
-    'shell · sleep 300' \
+    'shell · ahrexitdlg hung ntn stand-in' \
+    '❯ 1. Exit and stop tasks' \
     '  2. Move to background and exit' \
     '  3. Stay' \
-    'Enter to confirm · Esc to cancel'
+    'enter to confirm · esc to cancel'
 }
 
-test_exit_refuses_an_open_background_picker() {
-  local dir out rc
+test_exit_confirms_an_open_background_picker_and_records_its_work() {
+  local dir out rc enters
   dir=$(new_case open-picker)
   add_task "$dir" t1 claude
   alive_as "$dir" claude
   exit_picker_screen > "$dir/fake/pane"
   out=$(run_control "$dir" t1 exit); rc=$?
-  expect_code 1 "$rc" "an open exit picker should refuse"$'\n'"$out"
-  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
-    "the refusal should name the dialog"
-  assert_not_contains "$out" "Esc" "the refusal must not name a dismissal key"
-  [ ! -s "$dir/fake/literal" ] || fail "an open picker must not be typed into"
-  [ ! -s "$dir/fake/keys" ] || fail "an open picker must receive no keys"
-  pass "fm-control exit: an already-open background-task picker is not typed into"
+  expect_code 0 "$rc" "an open exit picker should be confirmed"$'\n'"$out"
+  assert_contains "$out" "stopped t1" "exit should report the agent stopped"
+  assert_contains "$out" "background-work=shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must appear in the control output"
+  assert_contains "$(cat "$dir/home/state/t1.status" 2>/dev/null)" \
+    "shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must be recorded in the task status"
+  [ ! -s "$dir/fake/literal" ] || fail "an open picker must not be typed into, got: $(literals "$dir")"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 1 ] || fail "an open picker should receive one confirming Enter, got $enters"
+  [ "$(cat "$dir/fake/command")" = zsh ] || fail "the confirming Enter should stop the agent"
+  pass "fm-control exit: an already-open background-task picker is confirmed and its work is recorded"
 }
 
-test_exit_refuses_the_confirming_enter() {
+test_exit_confirms_the_background_picker_opened_by_exit() {
   local dir out rc enters
   dir=$(new_case confirm-picker)
   add_task "$dir" t1 claude
   alive_as "$dir" claude
   exit_picker_screen > "$dir/fake/after-enter"
-  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
-    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
-    "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "the confirming Enter should refuse"$'\n'"$out"
-  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
-    "the refusal should name the dialog"
-  assert_not_contains "$out" "Esc" "the refusal must not name a dismissal key"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "the picker /exit opens should be confirmed"$'\n'"$out"
+  assert_contains "$out" "stopped t1" "exit should report the agent stopped"
+  assert_contains "$out" "background-work=shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must appear in the control output"
+  assert_contains "$(cat "$dir/home/state/t1.status" 2>/dev/null)" \
+    "shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must be recorded in the task status"
   [ "$(literals "$dir")" = /exit ] || fail "the exit command should still be typed, got '$(literals "$dir")'"
   enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
-  [ "$enters" -eq 1 ] || fail "only the submitting Enter should be sent, got $enters"
-  pass "fm-control exit: the Enter that opens the background-task picker is not followed by a confirming Enter"
+  [ "$enters" -eq 2 ] || fail "submit plus confirming Enter should be sent, got $enters"
+  [ "$(cat "$dir/fake/command")" = zsh ] || fail "the confirming Enter should stop the agent"
+  pass "fm-control exit: the Enter that opens the background-task picker is followed by a confirming Enter"
 }
 
 # The submit reads a cleared composer before the picker renders, so it reports
-# delivery and no read inside it sees the picker. Exit's own read after the
-# stop wait times out must still name the dialog.
-test_exit_names_a_picker_that_renders_after_the_submit() {
+# delivery and no read inside it sees the picker. Exit must still confirm once
+# the picker is on screen rather than time out with the restart half-done.
+test_exit_confirms_a_picker_that_renders_after_the_submit() {
   local dir out rc enters
   dir=$(new_case late-picker)
   add_task "$dir" t1 claude
   alive_as "$dir" claude
   exit_picker_screen > "$dir/fake/after-enter"
   printf '1' > "$dir/fake/after-enter-late"
-  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
-    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
-    "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "a picker that renders after the submit should refuse"$'\n'"$out"
-  [ "$(cat "$dir/fake/after-enter-late")" = 0 ] \
-    || fail "the submit should have read the ordinary pane once after Enter"
-  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
-    "the refusal should name the dialog"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "a picker that renders after the submit should be confirmed"$'\n'"$out"
+  assert_contains "$out" "stopped t1" "exit should report the agent stopped"
+  assert_contains "$out" "background-work=shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must appear in the control output"
   assert_not_contains "$out" "did not stop within" \
     "a recognised picker must not fall back to the generic timeout message"
   enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
-  [ "$enters" -eq 1 ] || fail "only the submitting Enter should be sent, got $enters"
-  pass "fm-control exit: a picker that renders after the submit returned is named when the stop wait times out"
+  [ "$enters" -eq 2 ] || fail "submit plus confirming Enter should be sent, got $enters"
+  pass "fm-control exit: a picker that renders after the submit returned is confirmed rather than reported as an unknown stop"
 }
 
-# The reported restart: a busy Claude seat with many background tasks is
-# interrupted, then /exit opens a picker taller than a bounded composer read
-# (Orca keeps the bottom 20 rows), so the read shows no heading. The stand-in
-# pane serves that window. Exit must name the picker, not time out claiming the
-# outcome is unknown while the agent sits in it.
-test_busy_exit_names_a_picker_taller_than_the_read() {
+# A busy Claude seat with many background tasks is interrupted, then /exit
+# opens a picker taller than a bounded composer read (Orca keeps the bottom
+# 20 rows), so the read shows no heading. Exit must still confirm it and
+# record the listed work that remains in that window.
+test_busy_exit_confirms_a_picker_taller_than_the_read() {
   local dir out rc gen i enters
   dir=$(new_case tall-picker)
   add_task "$dir" t1 claude
@@ -1226,21 +1245,20 @@ test_busy_exit_names_a_picker_taller_than_the_read() {
       printf '  shell · Watch lane %s\n' "$i"
     done
     printf '%s\n' '  ❯ 1. Exit and stop tasks' '    2. Move to background and exit' \
-      '    3. Stay' '  Enter to confirm · Esc to cancel'
+      '    3. Stay' '  enter to confirm · esc to cancel'
   } > "$dir/fake/after-enter"
   printf '1' > "$dir/fake/after-enter-late"
-  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
-    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
-    "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "a tall picker should refuse"$'\n'"$out"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "a tall picker should be confirmed"$'\n'"$out"
   [ "$(keys_sent "$dir" | head -1)" = Escape ] || fail "the busy seat should be interrupted first, got: $(keys_sent "$dir")"
-  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
-    "the refusal should name the dialog"
+  assert_contains "$out" "stopped t1" "exit should report the agent stopped"
+  assert_contains "$out" "background-work=shell · Watch lane 3; shell · Watch lane 4" \
+    "the listed background work still in the bounded window must be recorded"
   assert_not_contains "$out" "did not stop within" \
     "a recognised picker must not fall back to the generic timeout message"
   enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
-  [ "$enters" -eq 1 ] || fail "only the submitting Enter should be sent, got $enters"
-  pass "fm-control exit: a busy seat's picker taller than a bounded read is named, not reported as an unknown stop"
+  [ "$enters" -eq 2 ] || fail "submit plus confirming Enter should be sent, got $enters"
+  pass "fm-control exit: a busy seat's picker taller than a bounded read is confirmed, not reported as an unknown stop"
 }
 
 test_idle_agent_is_not_interrupted() {
@@ -1545,10 +1563,10 @@ test_ambiguous_endpoint_refuses
 test_busy_agent_is_interrupted_before_the_exit_command
 test_idle_agent_is_not_interrupted
 test_exit_drops_meta_busy_gen_with_the_sidecar
-test_exit_refuses_an_open_background_picker
-test_exit_refuses_the_confirming_enter
-test_exit_names_a_picker_that_renders_after_the_submit
-test_busy_exit_names_a_picker_taller_than_the_read
+test_exit_confirms_an_open_background_picker_and_records_its_work
+test_exit_confirms_the_background_picker_opened_by_exit
+test_exit_confirms_a_picker_that_renders_after_the_submit
+test_busy_exit_confirms_a_picker_taller_than_the_read
 test_interrupt_without_acknowledgement_preserves_busy_state
 test_muse_interrupt_confirms_adapter_acknowledgement
 test_interrupt_revalidates_agent_after_acknowledgement_wait

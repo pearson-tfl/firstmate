@@ -1793,15 +1793,28 @@ test_queued_enter_verdict_does_not_convert_other_states
 
 # The selected row sits on cursor row 1 so a tmux read whose cursor is that
 # row, and a cursorless read, both still see unsubmitted text.
+# Capital footer: recorded 2026-10-05 on Claude Code 2.1.289.
+# Lowercase footer: recorded 2026-12-10 on Claude Code 2.1.345 in Orca.
 exit_picker_screen() {
   printf '%s\n' \
     'Background work is running' \
-    '❯ 1. Exit and stop tasks' \
     'The following will stop when you exit:' \
     'shell · sleep 300' \
+    '❯ 1. Exit and stop tasks' \
     '  2. Move to background and exit' \
     '  3. Stay' \
     'Enter to confirm · Esc to cancel'
+}
+
+live_exit_picker_screen() {
+  printf '%s\n' \
+    'Background work is running' \
+    'The following will stop when you exit:' \
+    'shell · ahrexitdlg hung ntn stand-in' \
+    '❯ 1. Exit and stop tasks' \
+    '  2. Move to background and exit' \
+    '  3. Stay' \
+    'enter to confirm · esc to cancel'
 }
 
 fm_test_picker_send() {
@@ -1818,6 +1831,15 @@ test_background_exit_picker_stays_pending_and_blocks_retry() {
   out=$(fm_composer_blocking_dialog "$screen"); rc=$?
   [ "$rc" -eq 0 ] || fail "the recorded picker should match"
   [ "$out" = 'Claude background-task exit picker' ] || fail "dialog name was '$out'"
+  out=$(fm_composer_blocking_dialog "$(live_exit_picker_screen)"); rc=$?
+  [ "$rc" -eq 0 ] || fail "the 2.1.345 lowercase-footer picker should match"
+  [ "$out" = 'Claude background-task exit picker' ] || fail "live dialog name was '$out'"
+  out=$(fm_composer_background_exit_tasks "$(live_exit_picker_screen)"); rc=$?
+  [ "$rc" -eq 0 ] || fail "the live picker should list its background work"
+  [ "$out" = 'shell · ahrexitdlg hung ntn stand-in' ] || fail "live tasks were '$out'"
+  out=$(fm_composer_background_exit_tasks "$screen"); rc=$?
+  [ "$rc" -eq 0 ] || fail "the recorded picker should list its background work"
+  [ "$out" = 'shell · sleep 300' ] || fail "recorded tasks were '$out'"
   out=$(fm_composer_blocking_dialog 'Background work is running'); rc=$?
   [ "$rc" -eq 1 ] || fail "a heading alone must not match"
   [ -z "$out" ] || fail "a miss must print nothing, got '$out'"
@@ -1938,6 +1960,9 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
   out=$(fm_composer_blocking_dialog "$screen"); rc=$?
   [ "$rc" -eq 1 ] || fail "picker text quoted above a normal composer must not match"
   [ -z "$out" ] || fail "a miss must print nothing, got '$out'"
+  out=$(fm_composer_background_exit_tasks "$screen"); rc=$?
+  [ "$rc" -eq 1 ] || fail "quoted picker text must not list background work"
+  [ -z "$out" ] || fail "quoted picker text must print no tasks, got '$out'"
   out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
     'Background work is running' \
     "+    '❯ 1. Exit and stop tasks' \\" \
@@ -1987,6 +2012,12 @@ test_tall_exit_picker_is_named_without_its_heading() {
   out=$(fm_composer_blocking_dialog "$screen"); rc=$?
   [ "$rc" -eq 0 ] || fail "the picker's bottom window should match without its heading"
   [ "$out" = 'Claude background-task exit picker' ] || fail "dialog name was '$out'"
+  out=$(fm_composer_background_exit_tasks "$screen"); rc=$?
+  [ "$rc" -eq 0 ] || fail "the bounded window should still list the visible background work"
+  [ "$(printf '%s\n' "$out" | head -1)" = 'shell · Watch lane 3' ] \
+    || fail "tall tasks should start with the visible shell rows, got '$out'"
+  [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 16 ] \
+    || fail "tall tasks should list every visible shell row, got '$out'"
   out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '' '')"); rc=$?
   [ "$rc" -eq 0 ] || fail "blank rows below the footer should still match"
   out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '╭──────────────╮' '│ > next steer │' '╰──────────────╯')"); rc=$?

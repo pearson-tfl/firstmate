@@ -2322,6 +2322,8 @@ EOF
 # a bounded bottom read (Orca's 20 rows) loses the heading. Its option block
 # then stands in for it: the three recorded option rows, selection on the first,
 # as the last non-blank rows above the footer (Claude Code 2.1.337, Orca 1.4.290).
+# Recorded 2026-12-10 on Claude Code 2.1.345 in Orca: the footer is lowercase
+# (`enter to confirm · esc to cancel`); both casings are this dialog.
 fm_composer_blocking_dialog() {  # <screen> -> dialog name
   local screen=${1-}
   [ -n "$screen" ] || return 1
@@ -2330,7 +2332,9 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
     heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
     /[^ \t\r]/ { r1 = r2; r2 = r3; r3 = r4; r4 = $0 }
     END {
-      if (r4 !~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) exit 1
+      foot = r4
+      gsub(/^[ \t]+|[ \t\r]+$/, "", foot)
+      if (tolower(foot) != "enter to confirm · esc to cancel") exit 1
       if (selected) exit 0
       exit !(r1 ~ /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ \
         && r2 ~ /^[ \t]*2\. Move to background and exit[ \t\r]*$/ \
@@ -2341,6 +2345,28 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
     return 0
   fi
   return 1
+}
+
+# fm_composer_background_exit_tasks: the background-work rows a named Claude
+# background-task exit picker listed, one per line. Returns 1 and prints
+# nothing when the screen is not that picker or lists no `shell ·` rows.
+# Recorded 2026-12-10 on Claude Code 2.1.345: each leftover is `shell · <label>`.
+fm_composer_background_exit_tasks() {  # <screen> -> task lines
+  local screen=${1-}
+  [ -n "$screen" ] || return 1
+  fm_composer_blocking_dialog "$screen" >/dev/null || return 1
+  printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
+    /^[ \t]*shell · / {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      sub(/[ \t\r]+$/, "", line)
+      if (line ~ /^shell · ./) {
+        if (n++) printf "\n"
+        printf "%s", line
+      }
+    }
+    END { exit (n ? 0 : 1) }
+  '
 }
 
 # fm_composer_blocking_dialog_possible: a fork-free prefilter for a caller that

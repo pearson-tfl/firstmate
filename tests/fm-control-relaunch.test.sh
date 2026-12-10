@@ -84,6 +84,11 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
+          # A background-task picker (after-enter) stays alive until the
+          # confirming Enter, matching Claude Code 2.1.345.
+          if [ -f "$D/after-enter" ]; then
+            exit 0
+          fi
           # FM_FAKE_RESTORE_PROMPT=1: an exit typed onto a restored prompt
           # joins it and is sent as one chat message, so the agent runs on.
           if [ -n "${FM_FAKE_RESTORE_PROMPT:-}" ] && [ -s "$D/composer" ]; then
@@ -136,6 +141,13 @@ case "${1:-}" in
       esac
     else
       printf '%s\n' "$payload" >> "$D/keys"
+      if [ "$payload" = Enter ] && [ -f "$D/after-enter" ]; then
+        enters=$(grep -c '^Enter$' "$D/keys" || true)
+        if [ "$enters" -ge 2 ]; then
+          printf 'zsh' > "$D/command"
+          rm -f "$D/after-enter"
+        fi
+      fi
       case "$payload" in
         C-u)
           # FM_FAKE_CU_ROW=<n>: one press clears only the last <n> characters,
@@ -193,6 +205,10 @@ case "${1:-}" in
     done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    if [ -f "$D/after-enter" ] && [ -f "$D/keys" ] && grep -qx Enter "$D/keys"; then
+      cat "$D/after-enter"
+      exit 0
+    fi
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
     # FM_FAKE_COMPOSER_FLICKER=1: after an interrupt the composer changes on
     # every read, so it never settles.
@@ -669,6 +685,44 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
   pass "fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree"
+}
+
+# Claude Code 2.1.345: /exit while a background shell is running opens this
+# picker. Confirming "Exit and stop tasks" must finish the relaunch rather
+# than leaving the restart half-done on the dialog.
+relaunch_exit_picker_screen() {
+  printf '%s\n' \
+    'Background work is running' \
+    'The following will stop when you exit:' \
+    'shell · ahrexitdlg hung ntn stand-in' \
+    '❯ 1. Exit and stop tasks' \
+    '  2. Move to background and exit' \
+    '  3. Stay' \
+    'enter to confirm · esc to cancel'
+}
+
+test_relaunch_finishes_when_the_background_picker_opens() {
+  local dir out rc enters
+  dir=$(new_case picker-relaunch rlpicker)
+  add_ship_task "$dir" rlpicker claude
+  relaunch_exit_picker_screen > "$dir/fake/after-enter"
+  out=$(run_control "$dir" rlpicker relaunch --note "restart after hung background work"); rc=$?
+  expect_code 0 "$rc" "a relaunch that meets the background-task picker should finish"$'\n'"$out"
+  assert_contains "$out" "relaunched rlpicker harness=claude from=claude" \
+    "the outcome should name the completed transition"
+  assert_contains "$out" "background-work=shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must not be lost silently"
+  assert_contains "$(cat "$dir/home/state/rlpicker.status" 2>/dev/null)" \
+    "shell · ahrexitdlg hung ntn stand-in" \
+    "the listed background work must be recorded in the task status"
+  assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been sent /exit"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -ge 2 ] || fail "submit plus confirming Enter should be sent, got $enters"
+  [ "$(journal_field "$dir" rlpicker phase)" = complete ] \
+    || fail "the transaction journal should end complete, not half-done"
+  assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" \
+    "the replacement should have been launched"
+  pass "fm-control relaunch: a background-task exit picker is confirmed and the restart finishes"
 }
 
 # An update-restart can leave the pane itself dead once the agent exits: the
@@ -3664,6 +3718,7 @@ test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_relaunch_finishes_when_the_background_picker_opens
 test_relaunch_revives_a_pane_the_exit_left_dead
 test_relaunch_refuses_when_the_dead_pane_came_back
 test_relaunch_under_account_rules_reports_the_switch
