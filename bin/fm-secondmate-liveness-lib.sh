@@ -291,11 +291,13 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
   # An Orca restart turns every old handle stale while the desktop app
   # re-attaches its terminals under new ones, so a missing seat is gone only
-  # when Orca also lists no live terminal in the home's entry.
+  # when Orca also lists no live terminal in the home's entry but other seats'
+  # panes provably running another session.
   # fm_backend_agent_state loaded the adapter only in its own subshell.
   if [ "$backend" = orca ] && [ "$agent_state" = missing ] \
     && { ! fm_backend_source orca \
-      || [ "$(fm_backend_orca_endpoint_absence_recheck "$target" "$(fm_meta_get "$meta" orca_worktree_id)")" != gone ]; }; then
+      || [ "$(fm_backend_orca_endpoint_absence_recheck "$target" "$(fm_meta_get "$meta" orca_worktree_id)" \
+        "$harness" "$(fm_meta_get "$meta" agent_session_id)")" != gone ]; }; then
     agent_state=ambiguous
   fi
   case "$harness" in

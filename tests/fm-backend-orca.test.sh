@@ -1898,7 +1898,28 @@ test_absence_recheck_treats_disconnected_only_listing_as_gone() {
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a' "$ROOT" )
   assert_equals unproven "$out" "a connected unproven pane must keep absence unproven"
-  pass "fm_backend_orca_endpoint_absence_recheck: disconnected leftovers are not live terminals"
+  # #7081: the only connected pane is another seat's, whose live agent names a
+  # different valid session id. Given the recorded harness and session, that
+  # pane cannot hold the seat, so its endpoint is gone; without them it is not.
+  local pid
+  orca_case absence-other-session
+  make_native_resume_agent
+  ORCA_TERMINAL_HANDLE=term-other "$CASE_DIR/claude" --resume 33333333-3333-4333-8333-333333333333 &
+  pid=$!
+  sleep 0.2
+  printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"terminal_handle_stale"}}\n' > "$RESP/1.out"
+  cp "$RESP/1.out" "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-a","path":"%s"}}}\n' "$CASE_DIR" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term-other","connected":true,"orphaned":false,"worktreeId":"wt-a","worktreePath":"%s","executionHostId":"local"}]}}\n' "$CASE_DIR" > "$RESP/4.out"
+  for n in 1 2 3 4; do cp "$RESP/$n.out" "$RESP/$((n + 4)).out"; done
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a claude 22222222-2222-4222-8222-222222222222' "$ROOT" )
+  assert_equals gone "$out" "another seat's pane running a different session must not keep absence unproven"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a' "$ROOT" )
+  kill "$pid"; wait "$pid" 2>/dev/null
+  assert_equals unproven "$out" "without the recorded session a connected pane stays unproven"
+  pass "fm_backend_orca_endpoint_absence_recheck: disconnected leftovers and other seats' sessions are not live terminals"
 }
 
 # An Orca terminal that has exited is no longer a live endpoint.
@@ -2762,7 +2783,14 @@ SH
         ;;
       *)
         expect_code 1 "$rc" "foreign $mode must not become the seat: $out"
-        assert_contains "$out" 'term-seat' 'refusal must name unverified panes'
+        if [ "$mode" = wrong-session ]; then
+          # Another valid session id places term-seat elsewhere (#7081); the
+          # idle term-audit pane still leaves the restore ambiguous.
+          assert_contains "$out" 'term-audit' 'refusal must name the remaining unproven pane'
+          assert_not_contains "$out" 'unverified agent process' 'another seat is not an unverified agent'
+        else
+          assert_contains "$out" 'term-seat' 'refusal must name unverified panes'
+        fi
         assert_grep 'terminal=term-old' "$state/$id.meta" 'must preserve identity after failed proof'
         ;;
     esac

@@ -271,7 +271,8 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
 # Orca lists a live PTY as orphaned when its renderer tab/leaf is not
 # mounted (typical after an app restart). connected still means the PTY
 # accepts input; terminal switch remounts that unique pane, then the
-# listing must show orphaned false. Exit 3 means there are no terminals;
+# listing must show orphaned false. Exit 3 means no live candidate is left
+# (none listed, or only other seats' panes running another session);
 # every ambiguous/incomplete answer refuses (1), never authorizing a
 # fresh terminal beside a restored one.
 fm_backend_orca_restore_pick() {  # <worktree-id> <path> <recorded-handle> [harness session] -> handle<TAB>true|false
@@ -855,9 +856,12 @@ fm_backend_orca_wait_exit() {  # <terminal-id> <seconds>
 # old handle, while the desktop app re-attaches its terminals under new ones,
 # so the terminal is gone only when this Orca still knows the recorded worktree
 # and lists no live-agent candidate in it (connected=false leftovers do not
-# count). Prints gone, alive, or unproven.
-fm_backend_orca_endpoint_absence_recheck() {  # <terminal-id> <worktree-id>
-  local terminal=$1 worktree=${2:-} out
+# count). Given the recorded harness and session, a pane whose agents all run
+# another valid session id is another seat's and does not count either: the
+# restore picker owns that proof and exits 3 when no candidate remains.
+# Prints gone, alive, or unproven.
+fm_backend_orca_endpoint_absence_recheck() {  # <terminal-id> <worktree-id> [harness session]
+  local terminal=$1 worktree=${2:-} out path
   case "$(fm_backend_orca_agent_probe "$terminal")" in
     missing) ;;
     none|unreadable) printf 'unproven'; return 0 ;;
@@ -870,13 +874,13 @@ fm_backend_orca_endpoint_absence_recheck() {  # <terminal-id> <worktree-id>
   esac
   [ -n "$worktree" ] || { printf 'unproven'; return 0; }
   if ! out=$(fm_backend_orca_cli worktree show --worktree "id:$worktree" --json 2>/dev/null) \
-    || ! printf '%s' "$out" | fm_backend_orca_json_get worktree-path >/dev/null 2>&1 \
-    || ! out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree" --json 2>/dev/null) \
-    || [ "$(printf '%s' "$out" | fm_backend_orca_agent_json live-terminals 2>/dev/null)" != 0 ]; then
+    || ! path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path 2>/dev/null) \
+    || ! out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree" --json 2>/dev/null); then
     printf 'unproven'
     return 0
   fi
-  printf 'gone'
+  printf '%s' "$out" | fm_backend_orca_restore_pick "$worktree" "$path" "$terminal" "${3:-}" "${4:-}" >/dev/null 2>&1
+  if [ $? = 3 ]; then printf 'gone'; else printf 'unproven'; fi
 }
 
 fm_backend_orca_json_text() {  # <json> [logical|draft-state]

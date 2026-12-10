@@ -2764,7 +2764,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           reads as unreachable to a read that never starts it
   #           (fm_control_absence_recheck_applies owns that rule).
   #   orca  - Orca reports the recorded terminal exited, or refuses its handle as
-  #           stale while listing the recorded worktree with no live terminal.
+  #           stale while listing the recorded worktree with no live terminal
+  #           but other seats' panes provably running another session.
   #           An idle Orca login shell is adopted as `dead`; a gone terminal
   #           rebinds to a fresh terminal in that worktree.
   #   tmux  - REFUSES unless the host rebooted after the recorded window was
@@ -5585,7 +5586,8 @@ EOF
   elif [ "$BACKEND" = orca ]; then
     # Orca reaches here only on a PROVEN-gone terminal: Orca reports it exited
     # (its agent ended it), or an Orca restart refused its handle and Orca lists
-    # no live terminal in the recorded worktree (fm_control_endpoint_absence_verdict
+    # no live terminal in the recorded worktree but other seats' panes running
+    # another session (fm_control_endpoint_absence_verdict
     # owns that argument). Open ONE fresh terminal in that worktree; the record
     # published below rebinds terminal= to it.
     ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1

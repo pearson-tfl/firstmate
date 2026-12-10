@@ -96,6 +96,9 @@ case "$1 $2" in
   "terminal list")
     if [ "${FM_TEST_ORCA_LIVE_TERMINALS:-0}" = 1 ]; then
       printf '{"ok":true,"result":{"terminals":[{"handle":"term-new","connected":true}]}}\n'
+    elif [ "${FM_TEST_ORCA_OTHER_SEAT:-0}" = 1 ]; then
+      # Another seat's pane, placed in the recorded worktree (#7081).
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term-other","connected":true,"orphaned":false,"worktreeId":"wt-%s","worktreePath":"/orca/wt-1","executionHostId":"local"}]}}\n' "$(cat "$DIR/worktree-name")"
     else
       printf '{"ok":true,"result":{"terminals":[]}}\n'
     fi
@@ -351,6 +354,26 @@ test_orca_relaunch_refuses_while_the_worktree_has_a_live_terminal() {
   [ ! -e "$case_dir/terminal-created" ] || fail "a refused relaunch opened a terminal"
   assert_contains "$(cat "$case_dir/home/state/$id.meta")" "terminal=term-old" "a refused relaunch rewrote the record"
   pass "an Orca relaunch refuses when the worktree still has a live terminal the old agent may run in"
+}
+
+# #7081: after an Orca restart the only connected pane in the recorded worktree
+# is another seat's, whose live agent resumes a different session id. It
+# cannot hold this task's session, so the endpoint is proven gone.
+test_orca_relaunch_rebinds_beside_another_seats_session() {
+  local id=orca-relaunch-a6 case_dir out status agent
+  case_dir=$(orca_relaunch_case relaunch-other-seat "$id")
+  echo 'agent_session_id=22222222-2222-4222-8222-222222222222' >> "$case_dir/home/state/$id.meta"
+  printf '#include <unistd.h>\nint main(void){sleep(120);return 0;}\n' > "$case_dir/agent.c"
+  cc "$case_dir/agent.c" -o "$case_dir/codex" || fail 'compile agent fixture'
+  ORCA_TERMINAL_HANDLE=term-other "$case_dir/codex" resume 33333333-3333-4333-8333-333333333333 &
+  agent=$!
+  sleep 0.2
+  out=$(run_orca_relaunch "$case_dir" "$id" FM_TEST_ORCA_STALE=1 FM_TEST_ORCA_OTHER_SEAT=1); status=$?
+  kill "$agent"; wait "$agent" 2>/dev/null
+  expect_code 0 "$status" "another seat's session must not keep the recorded terminal unproven"$'\n'"$out"
+  [ -e "$case_dir/terminal-created" ] || fail "the relaunch did not open a fresh Orca terminal"
+  assert_contains "$(cat "$case_dir/home/state/$id.meta")" "terminal=term-1" "the record was not rebound to the fresh terminal"
+  pass "an Orca relaunch rebinds when the worktree's only live pane runs another seat's session"
 }
 
 test_orca_relaunch_refuses_a_terminal_orca_does_not_vouch_for() {
@@ -1451,6 +1474,7 @@ test_orca_fresh_spawn_enters_the_worktree_it_created
 test_orca_launch_ends_the_terminal_with_the_worker
 test_orca_relaunch_rebinds_a_terminal_gone_in_an_orca_restart
 test_orca_relaunch_refuses_while_the_worktree_has_a_live_terminal
+test_orca_relaunch_rebinds_beside_another_seats_session
 test_orca_relaunch_refuses_a_terminal_orca_does_not_vouch_for
 
 echo "# all fm-spawn-orca-worktree tests passed"

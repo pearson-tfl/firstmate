@@ -240,9 +240,63 @@ listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-ex
 out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
 expect_code 0 "$rc" "the pane running the recorded session must be picked: $out"
 [ "$out" = $'term-exact\tfalse' ] || fail "a listed recorded shell must not outrank the live session: $out"
+# An agent naming another valid session id cannot hold the recorded one, so
+# the recorded pane stays the target rather than refusing.
 out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude other-session 2>&1); rc=$?
-expect_code 1 "$rc" "an unverified agent in the workspace must refuse rather than fall back: $out"
-assert_contains "$out" 'term-exact' 'the refusal must name the unverified pane'
+expect_code 0 "$rc" "an agent running another named session must not block the recorded pane: $out"
+[ "$out" = $'term-stale\tfalse' ] || fail "recorded pane expected beside another seat's session: $out"
+out=$(check term-exact claude 22222222-2222-4222-8222-222222222222); rc=$?
+expect_code 2 "$rc" "another session's pane is never adoptable: $out"
+[ "$out" = elsewhere ] || fail "a pane running another valid session id reads elsewhere, got '$out'"
+# Issue 7081: the recorded pane is gone and the only listed pane belongs to
+# another seat whose live agent names a different, valid session id. That
+# pane cannot hold the recorded session, so the seat gets a fresh terminal.
+listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-exact)]}}"
+out=$(printf '%s' "$listing" | check restore-pick wt /ws term-gone claude 22222222-2222-4222-8222-222222222222 2>&1); rc=$?
+expect_code 3 "$rc" "a pane whose agent runs another named session must not block a restore: $out"
+# Every agent the check cannot positively place elsewhere still refuses.
+cp "$T/claude" "$T/codex"
+other=33333333-3333-4333-8333-333333333333
+refuses() {  # <handle> <why> <command...>: that pane alone must block a restore
+  local handle=$1 why=$2 fixture
+  shift 2
+  ORCA_TERMINAL_HANDLE=$handle "$@" &
+  fixture=$!
+  sleep 0.2
+  [ "$why" != stopped ] || kill -STOP "$fixture"
+  out=$(printf '{"ok":true,"result":{"terminals":[%s]}}' "$(row "$handle")" \
+    | check restore-pick wt /ws term-gone claude 22222222-2222-4222-8222-222222222222 2>&1); rc=$?
+  kill -KILL "$fixture"; wait "$fixture" 2>/dev/null
+  expect_code 1 "$rc" "a $why agent must refuse: $out"
+  assert_contains "$out" "$handle" "the $why refusal must name its pane"
+}
+refuses term-stopped stopped "$T/claude" --resume "$other"
+refuses term-unnamed unnamed "$T/claude" --resume
+refuses term-by-name named-by-conversation "$T/claude" --resume seat-conversation
+refuses term-codex wrong-harness "$T/codex" resume "$other"
+# An agent whose facts cannot be read could be running the session anywhere.
+# The OS-read boundary is replaced for that one process only.
+cat > "$T/unreadable.py" <<'PY'
+import os, runpy, sys
+sys.path.insert(0, sys.argv[1])
+import fm_helm_process
+read = fm_helm_process.process
+def process(pid):
+    if int(pid) == int(os.environ['FIXTURE_PID']):
+        raise OSError('unreadable fixture')
+    return read(pid)
+fm_helm_process.process = process
+sys.argv = [sys.argv[1] + '/fm-orca-agent-check.py', 'restore-pick'] + sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+PY
+ORCA_TERMINAL_HANDLE=term-unreadable "$T/claude" --resume "$other" &
+fixture=$!
+sleep 0.2
+out=$(printf '{"ok":true,"result":{"terminals":[%s]}}' "$(row term-unreadable)" \
+  | FIXTURE_PID=$fixture python3 "$T/unreadable.py" "$ROOT/bin" wt /ws term-gone claude 22222222-2222-4222-8222-222222222222 2>&1); rc=$?
+kill -KILL "$fixture"; wait "$fixture" 2>/dev/null
+expect_code 1 "$rc" "an unreadable agent must refuse: $out"
+assert_contains "$out" 'term-unreadable' 'the unreadable refusal must name its pane'
 listing="{\"ok\":true,\"result\":{\"terminals\":[$(row term-stale),$(row term-idle)]}}"
 out=$(printf '%s' "$listing" | check restore-pick wt /ws term-stale claude "$session"); rc=$?
 expect_code 0 "$rc" "with the session proven absent the recorded pane stays the target: $out"

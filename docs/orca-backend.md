@@ -160,6 +160,7 @@ Retiring the second mate closes its terminal and never asks Orca to remove the h
 `fm-control.sh <seat> resume --backend orca` moves a seat onto Orca on its recorded session through this same seat-terminal path ([`agent-control.md`](agent-control.md) `resume`); a [real-Orca move](verification/runtime-backends.md#orca-second-mate-backend-move) from tmux kept the conversation (real Orca).
 Steering doorbells reach the seat through the recorded terminal with the same agent-state, busy, and composer checks as any Orca worker (code).
 The recovery sweep relaunches a seat that reads missing only when Orca reports its terminal exited, or still lists the home's entry with no live terminal in it, because the desktop app re-attaches terminals under new handles after a restart (code).
+A pane whose agents all name another valid session id is another seat's: it neither blocks that proof nor a restore, which opens a fresh terminal when no other candidate is left (real kernel process, synthetic Orca).
 When the recorded session already runs in another terminal of the home, that relaunch hands it to owner `resume` under the sweep's own control lock, which rebinds the record and starts nothing (real kernel process, synthetic Orca).
 
 Away mode accepts a seat running in an Orca terminal; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns endpoint discovery and its nested-multiplexer precedence (fake Orca).

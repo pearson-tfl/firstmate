@@ -530,7 +530,8 @@ fm_control_absence_recheck_applies() {  # <backend> <raw-state>
 #     answer about that terminal. A stale handle alone is not, because an Orca
 #     restart refuses every old handle while the desktop app re-attaches its
 #     terminals under new ones; it proves absence only when this Orca knows the
-#     recorded worktree (orca_worktree_id) and lists no live terminal in it
+#     recorded worktree (orca_worktree_id) and lists no live terminal in it but
+#     other seats' panes provably running another session
 #     (bin/backends/orca.sh fm_backend_orca_endpoint_absence_recheck).
 #
 # Both control-plane callers share this one implementation so the proof cannot
@@ -600,7 +601,8 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
       esac
       ;;
     orca)
-      case "$(fm_backend_orca_endpoint_absence_recheck "$target" "$(fm_meta_get "$meta" orca_worktree_id)")" in
+      case "$(fm_backend_orca_endpoint_absence_recheck "$target" "$(fm_meta_get "$meta" orca_worktree_id)" \
+        "$(fm_meta_get "$meta" harness)" "$(fm_meta_get "$meta" agent_session_id)")" in
         gone) printf 'gone\t' ;;
         alive) printf 'alive\t' ;;
         *) printf 'unproven\tOrca neither reports terminal %s exited nor lists the recorded worktree free of live terminals, so the agent may still run there under another handle' "$target" ;;

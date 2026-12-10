@@ -11,7 +11,9 @@ candidates and do not make proof ambiguous; a listing that is empty after
 dropping them is the same as an empty list. A pane that omits connected still
 refuses. <path> matches the listed folder by identity, not spelling. A pane carrying the exact live native session is picked over
 the recorded handle, and any pane with an unverified agent process refuses;
-a changed handle requires that identity.
+a changed handle requires that identity. A pane other than the recorded one
+whose agents all run a different valid session id (verdict elsewhere, exit 2)
+is another seat's and is no candidate; exit 3 when no candidate remains.
 Tree: tree <handle> <workspace>; print shell (exit 0) when that handle's process
 tree is a login shell with no non-shell child, empty (exit 1) when no process
 names the handle, or unverified (exit 2).
@@ -273,7 +275,7 @@ def check(handle, harness, session=''):
     if not handle or harness not in ('claude', 'codex'):
         return 'unverified'
     matches = []
-    unreadable = False
+    unreadable = elsewhere = False
     for item, actual in agents(harness):
         if item is None:
             unreadable = True
@@ -284,11 +286,18 @@ def check(handle, harness, session=''):
         if actual != harness or item['stopped']:
             return 'unverified'
         if session and not carries(item, harness, session):
-            return 'unverified'
+            # Only a valid session id positively places it elsewhere; a name
+            # or picker query could still select <session>.
+            if not SESSION_ID.fullmatch(named_session(item, harness) or ''):
+                return 'unverified'
+            elsewhere = True
+            continue
         matches.append(item['pid'])
-    if len(matches) == 1 and not unreadable:
-        return 'alive'
-    return 'unverified' if matches or unreadable else 'empty'
+    if unreadable or (matches and elsewhere):
+        return 'unverified'
+    if elsewhere:
+        return 'elsewhere'
+    return 'alive' if len(matches) == 1 else 'unverified' if matches else 'empty'
 
 
 # A resume argument that is not a session id is a conversation name or picker
@@ -425,6 +434,12 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
             raise ValueError('unverified agent process in Orca terminal(s) ' + ', '.join(unproven)
                              + f'; cannot prove session {session} is not live elsewhere')
         matches = [t for t, verdict in verdicts if verdict == 'alive']
+        # Another seat's pane, provably running a different session, is no
+        # restore candidate. The recorded pane stays for the caller to refuse.
+        elsewhere = {t['handle'] for t, verdict in verdicts if verdict == 'elsewhere'} - {recorded}
+        live = [t for t in live if t.get('handle') not in elsewhere]
+        if not live:
+            return 3
     matches = matches or [t for t in live if t.get('handle') == recorded]
     if len(matches) != 1 or not placed(matches[0]):
         names = ', '.join(str(t.get('handle', '<unknown>')) for t in live)
@@ -478,4 +493,4 @@ if __name__ == '__main__':
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         verdict = 'unverified'
     print(verdict)
-    raise SystemExit({'alive': 0, 'shell': 0, 'empty': 1, 'unverified': 2}[verdict])
+    raise SystemExit({'alive': 0, 'shell': 0, 'empty': 1, 'unverified': 2, 'elsewhere': 2}[verdict])

@@ -98,6 +98,17 @@ for harness in claude codex; do
       ''|*[!0-9]*) fail "$harness $version census did not find its named session: '$out'" ;;
     esac
     printf 'ok - %s %s session census finds a named session and refuses an unnamed one in its seat home\n' "$harness" "$version"
+    # #7081: its pane provably runs another session, so a restore of a
+    # different seat's session reads it elsewhere rather than unverified.
+    # Startup children name no session and refuse, so poll as the alive check does.
+    other=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    for _ in $(seq 1 100); do
+      out=$(python3 "$ROOT/bin/fm-orca-agent-check.py" "term-$harness-$$" "$harness" "$other") || true
+      [ "$out" != elsewhere ] || break
+      sleep 0.1
+    done
+    [ "$out" = elsewhere ] || fail "$harness $version pane naming another session read '$out', not elsewhere"
+    printf 'ok - %s %s pane naming another session id reads elsewhere\n' "$harness" "$version"
     tmux -L "$socket" kill-session -t "$harness-named" || fail "stop named $harness fixture"
   fi
 done
