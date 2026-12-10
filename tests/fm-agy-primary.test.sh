@@ -53,24 +53,11 @@ run_under_agy() {
 }
 
 install_scripts() {
-  local dir=$1 f
+  local dir=$1
   mkdir -p "$dir/bin" "$dir/docs" "$dir/.agents"
-  for f in fm-sessionstart-agy.sh fm-turnend-guard-agy.sh \
-           fm-turnend-guard.sh fm-sessionstart-run.sh fm-sessionstart-nudge.sh \
-           fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-subagent-pretool-check.sh \
-           fm-claude-stop-autoarm.sh fm-hook-host-lib.sh \
-           fm-primary-scope-lib.sh fm-supervision-lib.sh fm-wake-lib.sh fm-path-lib.sh \
-           fm-session-lock-lib.sh fm-cursor-lib.sh fm-gemini-lib.sh fm-operational-input.sh fm-skill-opener.sh \
-           fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
-           fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
-           fm-supervision-engine-lib.sh fm-lease-lib.sh; do
-    if [ -f "$ROOT/bin/$f" ]; then
-      cp "$ROOT/bin/$f" "$dir/bin/$f"
-      chmod +x "$dir/bin/$f"
-    fi
-  done
-  cp "$ROOT/bin/fm-arm-command-policy.mjs" "$dir/bin/fm-arm-command-policy.mjs"
-  cp "$ROOT/bin/fm-cd-command-policy.mjs" "$dir/bin/fm-cd-command-policy.mjs"
+  # Keep the real hook's transitive libraries available; individual cases
+  # replace only the external arm/host boundary below.
+  cp -R "$ROOT/bin/." "$dir/bin/"
   cp -R "$ROOT/docs/supervision-protocols" "$dir/docs/supervision-protocols"
   if [ -f "$ROOT/.agents/hooks.json" ]; then
     cp "$ROOT/.agents/hooks.json" "$dir/.agents/hooks.json"
@@ -595,13 +582,110 @@ SH
 start_slow_park() {  # <dir> <payload>
   local dir=$1 payload=$2 waited=0
   write_arm_fixture "$dir" slow
-  ( run_agy_stop "$dir" "$payload" >/dev/null ) &
+  ( run_agy_stop "$dir" "$payload" >"$dir/state/hook.out" ) &
+  PARK_JOB=$!
   while [ ! -s "$dir/state/.agy-park-owner" ] || [ ! -e "$dir/state/arm-ran" ]; do
     sleep 0.05
     waited=$((waited + 1))
     [ "$waited" -lt 200 ] || fail "the park never parked"
   done
   PARK_HOOK=$(sed -n '1s/:.*//p' "$dir/state/.agy-park-owner")
+}
+
+test_turnend_guard_agy_owned_release() {
+  local dir payload claim out rc
+  dir=$(make_primary_dir "$TMP_ROOT/stop-release")
+  : > "$dir/state/task1.meta"
+  payload='{"executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  start_slow_park "$dir" "$payload"
+  claim=$(cat "$dir/state/.agy-park-owner")
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release "$claim" 10 </dev/null)
+  rc=$?
+  expect_code 0 "$rc" "owned release must succeed"
+  assert_equals released "$(printf '%s' "$out" | jq -r '.status')" "owned release must acknowledge"
+  assert_equals "$claim" "$(printf '%s' "$out" | jq -r '.claim')" "ack must bind the exact claim"
+  ! kill -0 "$PARK_HOOK" 2>/dev/null || fail "release acknowledged before hook exit"
+  wait "$PARK_JOB" || fail "released Stop hook failed"
+  assert_equals '{}' "$(cat "$dir/state/hook.out")" "release must allow Stop"
+  [ ! -e "$dir/state/.agy-park-owner" ] || fail "released park left an owner claim"
+  ! kill -0 "$(cat "$dir/state/arm-ran")" 2>/dev/null || fail "released park left its child"
+  pass "fm-turnend-guard-agy: owned release acknowledges only after Stop is allowed and the hook exits"
+}
+
+test_turnend_guard_agy_release_refusals() {
+  local dir payload claim out rc dead_claim
+  dir=$(make_primary_dir "$TMP_ROOT/stop-release-refusals")
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release 1:2:3:4 10 </dev/null)
+  rc=$?
+  expect_code 3 "$rc" "no park must not acknowledge"
+  assert_equals no-park "$(printf '%s' "$out" | jq -r '.status')" "no park must be distinct"
+  : > "$dir/state/task1.meta"
+  payload='{"executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  start_slow_park "$dir" "$payload"
+  claim=$(cat "$dir/state/.agy-park-owner")
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release 1:2:3:4 10 </dev/null)
+  rc=$?
+  expect_code 5 "$rc" "foreign claim must not acknowledge"
+  assert_equals foreign "$(printf '%s' "$out" | jq -r '.status')" "foreign claim must be distinct"
+  assert_equals "$claim" "$(cat "$dir/state/.agy-park-owner")" "foreign request must preserve the live claim"
+  kill -0 "$PARK_HOOK" 2>/dev/null || fail "foreign request ended the current park"
+  kill -KILL "$PARK_HOOK" || fail "could not kill hook for stale-claim test"
+  wait "$PARK_JOB" 2>/dev/null || true
+  kill "$(cat "$dir/state/arm-ran")" 2>/dev/null || true
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release "$claim" 10 </dev/null)
+  rc=$?
+  expect_code 4 "$rc" "dead owner must not acknowledge"
+  assert_equals stale "$(printf '%s' "$out" | jq -r '.status')" "dead owner must be distinct"
+  # A claim pointing at an unrelated live pid is not proof of a live hook.
+  dead_claim="$$:${claim#*:}"
+  printf '%s\n' "$dead_claim" > "$dir/state/.agy-park-owner"
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release "$dead_claim" 10 </dev/null)
+  rc=$?
+  expect_code 4 "$rc" "reused/mismatched identity must not acknowledge"
+  assert_equals stale "$(printf '%s' "$out" | jq -r '.status')" "identity mismatch must be stale"
+  pass "fm-turnend-guard-agy: no park, foreign, dead and mismatched-owner claims cannot acknowledge release"
+}
+
+test_turnend_guard_agy_pending_wake_beats_release() {
+  local dir payload claim out rc queued
+  dir=$(make_primary_dir "$TMP_ROOT/stop-release-wake")
+  : > "$dir/state/task1.meta"
+  payload='{"executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  start_slow_park "$dir" "$payload"
+  claim=$(cat "$dir/state/.agy-park-owner")
+  FM_HOME="$dir" bash -c '. "$FM_HOME/bin/fm-wake-lib.sh"; fm_wake_append signal task1 "signal: state/task1.status"' \
+    || fail "could not enqueue a wake"
+  queued=$(cat "$dir/state/.wake-queue")
+  out=$(FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard-agy.sh" --release "$claim" 10 </dev/null)
+  rc=$?
+  expect_code 6 "$rc" "pending wake must refuse idle release"
+  assert_equals wake-pending "$(printf '%s' "$out" | jq -r '.status')" "pending wake is not a release acknowledgement"
+  wait "$PARK_JOB" || fail "wake handling Stop failed"
+  assert_equals continue "$(jq -r '.decision' "$dir/state/hook.out")" "wake must win over release"
+  assert_contains "$(jq -r '.reason' "$dir/state/hook.out")" 'fm-wake-drain.sh' "wake must retain drain instructions"
+  assert_equals "$queued" "$(cat "$dir/state/.wake-queue")" "release must not consume any wake"
+  [ ! -e "$dir/state/.agy-park-owner" ] || fail "wake continuation left an owner claim"
+  pass "fm-turnend-guard-agy: a pending wake beats release, continues the turn and stays durable"
+}
+
+test_turnend_guard_agy_wake_during_park_and_signal_cleanup() {
+  local dir payload
+  dir=$(make_primary_dir "$TMP_ROOT/stop-wake-during-park")
+  : > "$dir/state/task1.meta"
+  payload='{"executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  start_slow_park "$dir" "$payload"
+  : > "$dir/state/arm-release"
+  wait "$PARK_JOB" || fail "ordinary wake hook failed"
+  assert_equals continue "$(jq -r '.decision' "$dir/state/hook.out")" "ordinary wake during park must continue"
+  assert_contains "$(jq -r '.reason' "$dir/state/hook.out")" 'signal: state/task1.status' "ordinary wake must be preserved"
+  [ ! -e "$dir/state/.agy-park-owner" ] || fail "ordinary wake left an owner claim"
+  rm -f "$dir/state/arm-ran" "$dir/state/arm-release"
+  start_slow_park "$dir" "$payload"
+  kill -TERM "$PARK_HOOK" || fail "could not terminate parked hook"
+  wait "$PARK_JOB" 2>/dev/null || true
+  [ ! -e "$dir/state/.agy-park-owner" ] || fail "terminated hook left an owner claim"
+  ! kill -0 "$(cat "$dir/state/arm-ran")" 2>/dev/null || fail "terminated hook left its child"
+  pass "fm-turnend-guard-agy: ordinary wake still continues; wake and signal exits clear the claim"
 }
 
 park_outputs() {  # <dir>
@@ -833,6 +917,10 @@ test_session_lock_agy_holder_and_supervision_model() {
 fm_test_run \
   test_agents_hooks_json_registration_and_cwd_contract \
   test_sessionstart_agy_primary_secondmate_and_worktree_scope \
+  test_turnend_guard_agy_owned_release \
+  test_turnend_guard_agy_release_refusals \
+  test_turnend_guard_agy_pending_wake_beats_release \
+  test_turnend_guard_agy_wake_during_park_and_signal_cleanup \
   test_turnend_guard_agy_actionable_wake_followup \
   test_turnend_guard_agy_supervision_host_park \
   test_turnend_guard_agy_park_timeout_rearms \

@@ -43,6 +43,27 @@
 #     loud ceiling notice; past the ceiling, pass through with {}.
 #   - Record a unique claim in state/.agy-park-owner before parking and yield
 #     cleanly with {} if a newer Stop hook superseded this park while waiting.
+#     Catchable exits remove only this hook's claim; SIGKILL leaves a stale claim.
+#
+# Outside-process release (no model involvement):
+#   FM_HOME=<home> bash bin/fm-turnend-guard-agy.sh --release CLAIM [SECONDS]
+# Read CLAIM verbatim from state/.agy-park-owner; treat it as opaque. It binds
+# pid, epoch, nonce and a checksum of fm_pid_identity (including process birth).
+# FM_STATE_OVERRIDE is honored. SECONDS is a positive wait budget (default 15).
+# --release never reads stdin and only requests this exact, live current park.
+# It creates state/.agy-park-release.CLAIM/; the hook writes ack there only after
+# stopping/reaping its child and choosing its Stop response. The caller removes
+# that directory and prints one JSON object {"status":"...","claim":"CLAIM"}.
+# Status / exit code: released / 0, invalid-arguments / 2, no-park / 3,
+# stale / 4 (dead/reused pid, legacy claim or exit without ack), foreign / 5 (different current
+# claim), wake-pending / 6, timeout / 7, busy / 8 (another requester), error / 9.
+# Only released is an acknowledgement: it requires the hook's ack AND observed
+# process exit, with no successor claim. Every other result forbids idle typing.
+# Pending durable wakes, actionable child output and due steers win: Stop returns
+# continue, the caller gets wake-pending (not a release ack), and no wake is
+# consumed. A later wake remains durable; released is point-in-time proof that
+# this Stop allowed idle, not a lease preventing a new turn or incoming input.
+# Signals and supersession never manufacture release acknowledgements.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,6 +109,76 @@ continue_turn() {  # <reason>
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 
+PARK_OWNER_FILE="$STATE/.agy-park-owner"
+PARK_OWNER_LOCK="$STATE/.agy-park-owner.lock"
+
+park_identity_checksum() {  # <pid>
+  local identity
+  identity=$(fm_pid_identity "$1" 2>/dev/null) || return 1
+  printf '%s' "$identity" | cksum | awk '{print $1}'
+}
+
+claim_alive() {  # <claim>
+  local claim=$1 pid
+  [[ "$claim" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+$ ]] || return 1
+  pid=${claim%%:*}
+  [ "$(park_identity_checksum "$pid")" = "${claim##*:}" ]
+}
+
+release_reply() {  # <status> <exit-code>
+  jq -cn --arg s "$1" --arg c "$RELEASE_CLAIM" '{status:$s,claim:$c}' || exit 9
+  exit "$2"
+}
+
+release_request() {  # <claim> <seconds>
+  RELEASE_CLAIM=$1
+  local budget=$2 current request ack start=$SECONDS
+  case "$budget" in ''|*[!0-9]*|0) release_reply invalid-arguments 2 ;; esac
+  current=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
+  [ -n "$current" ] || release_reply no-park 3
+  [ "$current" = "$RELEASE_CLAIM" ] || release_reply foreign 5
+  claim_alive "$RELEASE_CLAIM" || release_reply stale 4
+  request="$STATE/.agy-park-release.$RELEASE_CLAIM"
+  mkdir "$request" 2>/dev/null || release_reply busy 8
+  trap 'rm -f "$request/ack"; rmdir "$request" 2>/dev/null || true' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+  while [ $((SECONDS - start)) -lt "$budget" ]; do
+    current=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
+    [ -z "$current" ] || [ "$current" = "$RELEASE_CLAIM" ] || release_reply foreign 5
+    if ! claim_alive "$RELEASE_CLAIM"; then
+      ack=$(cat "$request/ack" 2>/dev/null || true)
+      current=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
+      [ -z "$current" ] || [ "$current" = "$RELEASE_CLAIM" ] || release_reply foreign 5
+      case "$ack" in
+        released|wake-pending)
+          # An identity probe can fail transiently; it alone is not exit proof.
+          if ! fm_pid_alive "${RELEASE_CLAIM%%:*}"; then
+            [ "$ack" != released ] || release_reply released 0
+            release_reply wake-pending 6
+          fi ;;
+        *) release_reply stale 4 ;;
+      esac
+    fi
+    sleep 0.1
+  done
+  release_reply timeout 7
+}
+
+case "${1:-}" in
+  --help|-h)
+    # The header is the sole protocol owner, also used verbatim for --help.
+    awk 'NR == 1 {next} /^#/ {sub(/^# ?/, ""); print; next} {exit}' "${BASH_SOURCE[0]}"
+    exit 0 ;;
+  --release)
+    RELEASE_CLAIM=${2:-}
+    [ "$#" -ge 2 ] && [ "$#" -le 3 ] || release_reply invalid-arguments 2
+    release_request "$RELEASE_CLAIM" "${3:-15}" ;;
+  '') ;;
+  *) RELEASE_CLAIM=; release_reply invalid-arguments 2 ;;
+esac
+
 PAYLOAD=$(cat 2>/dev/null || true)
 [ -n "$PAYLOAD" ] || allow_stop
 command -v jq >/dev/null 2>&1 || allow_stop
@@ -126,15 +217,53 @@ if ! fm_supervision_needed "$STATE" "$GRACE"; then
 fi
 
 mkdir -p "$STATE" 2>/dev/null || true
-PARK_OWNER_FILE="$STATE/.agy-park-owner"
-PRIOR_OWNER=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
-fm_park_output_sweep "$STATE" agy "${PRIOR_OWNER%%:*}"
-PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
-printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"
+ARM_OUT=
+ARM_PID=
+PARK_OWNER=
+RELEASE_RESULT=
+OWNER_LOCKED=0
 
 park_still_ours() {
-  [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
+  [ -n "$PARK_OWNER" ] && [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
 }
+
+stop_park_child() {
+  if [ -n "$ARM_PID" ]; then
+    kill "$ARM_PID" 2>/dev/null || true
+    wait "$ARM_PID" 2>/dev/null || true
+    ARM_PID=
+  fi
+}
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+cleanup_park() {
+  stop_park_child
+  [ -z "$ARM_OUT" ] || rm -f "$ARM_OUT" 2>/dev/null
+  if [ "$OWNER_LOCKED" -eq 1 ] || fm_lock_acquire_wait_max "$PARK_OWNER_LOCK" 5; then
+    if park_still_ours; then
+      rm -f "$PARK_OWNER_FILE"
+      if [ -n "$RELEASE_RESULT" ] && [ -d "$STATE/.agy-park-release.$PARK_OWNER" ]; then
+        printf '%s\n' "$RELEASE_RESULT" > "$STATE/.agy-park-release.$PARK_OWNER/ack"
+      fi
+    fi
+    fm_lock_release "$PARK_OWNER_LOCK"
+  fi
+  :
+}
+trap cleanup_park EXIT
+trap 'RELEASE_RESULT=; exit 143' TERM
+trap 'RELEASE_RESULT=; exit 130' INT
+trap 'RELEASE_RESULT=; exit 129' HUP
+
+IDENTITY=$(park_identity_checksum "$$") || allow_stop
+fm_lock_acquire_wait_max "$PARK_OWNER_LOCK" 5 || allow_stop
+OWNER_LOCKED=1
+PRIOR_OWNER=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
+fm_park_output_sweep "$STATE" agy "${PRIOR_OWNER%%:*}"
+PARK_OWNER="$$:$(date +%s):${RANDOM:-0}:$IDENTITY"
+printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"
+fm_lock_release "$PARK_OWNER_LOCK"
+OWNER_LOCKED=0
 
 # A main home has no steering inbox, so it never takes the steer path.
 STEER_INBOX=$(fm_pending_reply_mate_inbox_dir "$FM_HOME" "$STATE" 2>/dev/null) || STEER_INBOX=
@@ -186,8 +315,6 @@ record_steers_surfaced() {
   mv -f "$tmp" "$STEERS_SURFACED" 2>/dev/null || rm -f "$tmp"
 }
 
-ARM_OUT=
-ARM_PID=
 ACTIONABLE=0
 HEALTHY=0
 HOST_MODE=0
@@ -197,8 +324,21 @@ if fm_supervision_host_enabled "$CONFIG" agy; then
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
 
-# Never leave a park child or its capture file behind, on any exit path.
-trap '[ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null; [ -n "$ARM_OUT" ] && rm -f "$ARM_OUT" 2>/dev/null; :' EXIT
+release_park_if_requested() {
+  [ -d "$STATE/.agy-park-release.$PARK_OWNER" ] || return 0
+  stop_park_child
+  park_still_ours || allow_stop
+  fm_session_lock_owned_by_self "$STATE" || allow_stop
+  [ ! -e "$STATE/.afk" ] || allow_stop
+  if [ -s "$FM_WAKE_QUEUE" ] || grep -Eq "$ACTIONABLE_RE" "$ARM_OUT" 2>/dev/null; then
+    RELEASE_RESULT=wake-pending
+    continue_turn "firstmate watcher wake - release deferred because supervision work is pending.
+$(grep -E "$ACTIONABLE_RE" "$ARM_OUT" 2>/dev/null | head -8)
+Run $(fm_wake_drain_cmd) first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Queued wakes remain durable. The next needed cycle parks automatically."
+  fi
+  RELEASE_RESULT=released
+  allow_stop
+}
 
 waited=0
 attempt=0
@@ -219,17 +359,17 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
       allow_stop
     fi
     if STEER=$(due_steer); then
-      kill "$ARM_PID" 2>/dev/null
-      ARM_PID=
+      [ ! -d "$STATE/.agy-park-release.$PARK_OWNER" ] || RELEASE_RESULT=wake-pending
+      stop_park_child
       record_steers_surfaced
       rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
       continue_turn "firstmate steer waiting - your parent's steering inbox $STEER_INBOX holds an unacknowledged record, and the doorbell typed for it stays queued until this turn.
 $(fm_task_inbox_doorbell_line "$STEER")
 This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle parks automatically."
     fi
+    release_park_if_requested
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
-      kill "$ARM_PID" 2>/dev/null
-      ARM_PID=
+      stop_park_child
       continue_turn "[supervision-park] No actionable wake arrived within ${PARK_TIMEOUT}s while supervision is still needed. End your turn briefly so the Antigravity Stop hook can re-park on the next turn boundary."
     fi
     sleep "$POLL"
