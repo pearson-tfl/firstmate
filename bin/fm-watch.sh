@@ -1891,6 +1891,7 @@ secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
   [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
   touch "$tick_marker" || return 1
+  # shellcheck disable=SC2034 # read by fm_secondmate_liveness_probe: one down-host memo per pass
   FM_SM_LIVE_DOWN_HOSTS=
   local now=$(( $(date +%s) )) meta id kind
   local bound_marker attempts notify_key reason queued err first_reason='' failed=0 noted escalate_once

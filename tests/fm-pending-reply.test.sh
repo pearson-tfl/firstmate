@@ -1714,7 +1714,7 @@ test_tick_asks_a_down_host_once() {
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 255\n' "$ssh_log" > "$fakebin/ssh"
   chmod +x "$fakebin/ssh"
   (
-    export FM_HOME="$home" FM_SSH_BIN="$fakebin/ssh" FM_PENDING_REPLY_NOW=6000
+    export FM_HOME="$home" FM_SSH_BIN="$fakebin/ssh"
     for id in m1 m2; do
       printf -- '- %s - Remote mate (host: lab-host; root: /remote/root; home: /remote/%s-home; scope: remote work; projects: alpha; added 2026-01-01)\n' \
         "$id" "$id" >> "$home/data/secondmates.md"
