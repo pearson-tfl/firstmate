@@ -49,6 +49,17 @@
 #     line 1 and clear the trusted sidecar. stdout is exactly one receipt:
 #     v1:<32 lowercase hex digits>.
 #     Reserve never waits for the mutex: exit 75 means busy, retry.
+#   FM_LOCK_HOLDER=<name> fm-lock.sh handoff-legacy --expect-file <identity>
+#     Non-waiting conditional reservation of a pre-receipt named claim, under
+#     the same claim mutex. <identity> is dev:ino:ctime_ns:mtime_ns:size from
+#     the caller's observed file stat (Python os.stat_result fields st_dev,
+#     st_ino, st_ctime_ns, st_mtime_ns, st_size). The caller must have observed
+#     exactly the bytes "holder:<name>\n" and no .lock-receipt pathname.
+#     Require that exact identity and content, no receipt pathname, and regular
+#     non-symlink, single-link lock/session files (session may be absent).
+#     On a match, keep the holder claimed, clear the old trusted session and
+#     print a fresh v1 receipt exactly as reserve does, without a free gap.
+#     Exit 74 on any claim/path mismatch; 75 on a busy mutex; 64 on bad input.
 #   FM_LOCK_RECEIPT=<receipt> on ordinary acquisition or release
 #     Wait for the claim mutex exactly as ordinary acquisition does, then, only
 #     while holding it, require the holder AND receipt to match. Acquisition
@@ -56,7 +67,7 @@
 #     ordering and keeps the receipt through startup and re-checks; release
 #     removes the claim only on a match. No missing claim is reclaimed.
 # Exit 64 means invalid arguments/holder/receipt; 73 means reserve found an
-# existing lock pathname; 74 means a receipt operation found a missing,
+# existing lock pathname; 74 means a receipt/legacy operation found a missing,
 # changed, unsafe or foreign claim; 1 means publication/I/O failure. Refusals
 # (64/73/74/75) leave lock and sidecar untouched.
 # The receipt is a cooperative claim identity, not authentication or process
@@ -108,11 +119,25 @@ fi
 
 OP=${1:-}
 RECEIPT_API=0
+RESERVATION=0
+LEGACY_IDENTITY=
 HELM_CLAIM_VALUE=
 RECEIPT=
 case "$OP" in
+  handoff-legacy)
+    RECEIPT_API=1
+    RESERVATION=1
+    if [ "$#" -ne 3 ] || [ "$2" != --expect-file ] ||
+       [[ ! "$3" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+$ ]] ||
+       [ -n "${FM_LOCK_RECEIPT:-}" ]; then
+      echo "error: usage: fm-lock.sh handoff-legacy --expect-file dev:ino:ctime_ns:mtime_ns:size (without FM_LOCK_RECEIPT)" >&2
+      exit 64
+    fi
+    LEGACY_IDENTITY=$3
+    ;;
   reserve)
     RECEIPT_API=1
+    RESERVATION=1
     if [ "$#" -ne 2 ] || [ "$2" != --absent-only ]; then
       echo "error: usage: fm-lock.sh reserve --absent-only" >&2
       exit 64
@@ -130,7 +155,7 @@ case "$OP" in
     ;;
 esac
 if [ "$RECEIPT_API" -eq 1 ]; then
-  if [ "$OP" != reserve ] && [[ ! "$RECEIPT" =~ ^v1:[0-9a-f]{32}$ ]]; then
+  if [ "$RESERVATION" -eq 0 ] && [[ ! "$RECEIPT" =~ ^v1:[0-9a-f]{32}$ ]]; then
     echo "error: receipt must be v1: followed by 32 lowercase hexadecimal digits" >&2
     exit 64
   fi
@@ -250,7 +275,7 @@ remember_lock_session() {
 publish_lock_session() {
   local trusted recorded tmp
   trusted=
-  if [ "$OP" != reserve ]; then
+  if [ "$RESERVATION" -eq 0 ]; then
     if [ -n "$HELM_CLAIM_VALUE" ]; then
       # Validated under the claim mutex from the owned native event journal;
       # never synthesize vendor identity environment for the legacy resolver.
@@ -289,16 +314,16 @@ publish_lock_session_or_die() {
 # receipt before line 1, with the same rollback boundary as the trusted sidecar.
 publish_lock_receipt() {
   local tmp
-  [ "$OP" = reserve ] || [ "$RECEIPT_API" -eq 0 ] || return 0
+  [ "$RESERVATION" -eq 1 ] || [ "$RECEIPT_API" -eq 0 ] || return 0
   if [ -e "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ]; then
     cp -P "$LOCK_RECEIPT" "$RECEIPT_PREV" 2>/dev/null || return 1
     RECEIPT_KIND=1
   else
-    [ "$OP" = reserve ] || return 0
+    [ "$RESERVATION" -eq 1 ] || return 0
     RECEIPT_KIND=2
   fi
   RECEIPT_PHASE=1
-  if [ "$OP" = reserve ]; then
+  if [ "$RESERVATION" -eq 1 ]; then
     tmp=$(mktemp "$STATE/.lock-receipt.XXXXXX" 2>/dev/null) || return 1
     if ! { printf '%s\n' "$RECEIPT" > "$tmp" && mv -f "$tmp" "$LOCK_RECEIPT"; } 2>/dev/null; then
       rm -f "$tmp" 2>/dev/null || true
@@ -315,7 +340,7 @@ publish_lock_receipt() {
 take_claim_lock() {
   local sweep_pid
   if ! fm_lock_try_acquire "$CLAIM_LOCK"; then
-    if [ "$OP" = reserve ]; then
+    if [ "$RESERVATION" -eq 1 ]; then
       echo "error: session claim mutex is busy; retry the reservation" >&2
       exit 75
     fi
@@ -376,12 +401,48 @@ refuse_live_owner() {  # <recorded-pid>
   exit 1
 }
 
+# Only called while holding the ordinary claim mutex. O_NOFOLLOW and the fd
+# stat bind the read to the observed regular file, not a symlink target. The
+# timestamps also reject in-place rewrites and immediate inode reuse.
+legacy_claim_check() {
+  python3 - "$LOCK" "$LOCK_SESSION" "$LOCK_RECEIPT" "$LEGACY_IDENTITY" "$me" <<'PY'
+import os
+import stat
+import sys
+
+lock, session, receipt, identity, holder = sys.argv[1:]
+try:
+    if os.path.lexists(receipt):
+        raise ValueError("receipt present")
+    for path in (lock, session):
+        if path == session and not os.path.lexists(path):
+            continue
+        s = os.lstat(path)
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
+            raise ValueError("unsafe claim pathname")
+    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as claim:
+        s = os.fstat(claim.fileno())
+        current = f"{s.st_dev}:{s.st_ino}:{s.st_ctime_ns}:{s.st_mtime_ns}:{s.st_size}"
+        expected = (holder + "\n").encode("ascii")
+        if current != identity or claim.read(len(expected) + 1) != expected:
+            raise ValueError("legacy claim changed")
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+}
+
 # Receipt checks belong inside the same mutex as ordinary claims. In
 # particular, never check a receipt before a potentially waiting acquisition.
 if [ "$RECEIPT_API" -eq 1 ]; then
   take_claim_lock
-  if [ "$OP" = reserve ]; then
-    if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
+  if [ "$RESERVATION" -eq 1 ]; then
+    if [ "$OP" = handoff-legacy ]; then
+      if ! legacy_claim_check; then
+        echo "error: legacy session claim no longer matches the observation; nothing changed" >&2
+        exit 74
+      fi
+    elif [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
       echo "error: session lock pathname already exists; nothing reserved" >&2
       exit 73
     fi
@@ -487,7 +548,7 @@ commit_lock_session
 RECEIPT_PHASE=0
 [ "$RECEIPT_KIND" -eq 0 ] || rm -f "$RECEIPT_PREV" 2>/dev/null || true
 release_claim_lock
-if [ "$OP" = reserve ]; then
+if [ "$RESERVATION" -eq 1 ]; then
   printf '%s\n' "$RECEIPT"
   exit 0
 fi

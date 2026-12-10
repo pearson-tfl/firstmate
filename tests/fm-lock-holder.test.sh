@@ -584,7 +584,160 @@ EOF
   pass "failed reservation restores both sidecars; trusted launcher is never credited as adopted session"
 }
 
+# Observe a legacy claim before invoking the conditional CLI. Keep the public
+# file identity, not a holder-only observation that a new claim can reuse.
+legacy_identity() {  # <home> -> dev:ino:ctime_ns:mtime_ns:size
+  python3 - "$1/state/.lock" <<'PY'
+import os
+import sys
+s = os.lstat(sys.argv[1])
+print(f"{s.st_dev}:{s.st_ino}:{s.st_ctime_ns}:{s.st_mtime_ns}:{s.st_size}")
+PY
+}
+
+legacy_handoff() {  # <home> <observed identity> [holder] -> output plus rc=N
+  in_home "$1" '"$LOCK_SH" handoff-legacy --expect-file "$IDENTITY"; printf "rc=%s\n" "$?"' \
+    FM_LOCK_HOLDER="${3:-pocock}" IDENTITY="$2" 2>&1
+}
+
+test_legacy_handoff_reserves_the_unchanged_claim_for_receipt_adoption() {
+  local home identity out receipt
+  home=$(new_home legacy-handoff)
+  out=$(in_claude_session "$home" old-session '"$LOCK_SH"' FM_LOCK_HOLDER=pocock 2>&1)
+  assert_contains "$out" "rc=0" "legacy setup must succeed"
+  identity=$(legacy_identity "$home")
+  out=$(legacy_handoff "$home" "$identity")
+  assert_contains "$out" "rc=0" "unchanged legacy claim must hand off"
+  receipt=${out%$'\nrc=0'}
+  [[ "$receipt" =~ ^v1:[0-9a-f]{32}$ ]] || fail "handoff stdout must be exactly one receipt: $out"
+  [ ! -e "$home/state/.lock-session" ] || fail "handoff retained old session identity"
+  assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "handoff stores its receipt"
+  assert_equals "lock: held by pocock" "$(status_of "$home")" "handoff never frees the holder"
+  out=$(in_claude_session "$home" replacement-session '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=0" "replacement can adopt the returned receipt"
+  assert_equals replacement-session "$(cat "$home/state/.lock-session")" "replacement owns the trusted sidecar"
+  out=$(receipt_env_op "$home" release "$receipt")
+  assert_contains "$out" "rc=0" "replacement can release with the returned receipt"
+  pass "unchanged legacy claim hands off without a release/reserve gap and supports receipt adoption"
+}
+
+test_legacy_handoff_refuses_intervening_release_and_reserve() {
+  local home identity fresh before out
+  home=$(new_home legacy-release-race)
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "legacy setup must succeed"
+  identity=$(legacy_identity "$home")
+  out=$(release "$home" pocock)
+  assert_contains "$out" "rc=0" "cooperative intervening release must succeed"
+  fresh=$(reserve "$home")
+  printf 'new-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(legacy_handoff "$home" "$identity")
+  assert_contains "$out" "rc=74" "stale observation must not hand off the fresh reservation"
+  assert_equals "$before" "$(snapshot "$home")" "the intervening claim and sidecars must survive unchanged"
+  out=$(receipt_env_op "$home" '' "$fresh")
+  assert_contains "$out" "rc=0" "fresh claim remains adoptable by its original receipt"
+  pass "release plus reserve between observation and legacy handoff is refused without deleting the new claim"
+}
+
+test_legacy_handoff_refuses_changed_identity_content_and_unsafe_paths() {
+  local home kind identity before out
+  for kind in receipt dangling-receipt receipt-directory missing foreign content newline rewrite inode symlink dangling directory fifo hardlink session-symlink session-directory; do
+    home=$(new_home "legacy-refuse-$kind")
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "legacy setup must succeed"
+    identity=$(legacy_identity "$home")
+    case "$kind" in
+      receipt) printf 'v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$home/state/.lock-receipt" ;;
+      dangling-receipt) ln -s "$home/missing" "$home/state/.lock-receipt" ;;
+      receipt-directory) mkdir "$home/state/.lock-receipt" ;;
+      missing) rm "$home/state/.lock" ;;
+      foreign) printf 'holder:foreign\n' > "$home/state/.lock" ;;
+      content) printf 'holder:pocock\nextra\n' > "$home/state/.lock" ;;
+      newline) printf 'holder:pocock\n\n' > "$home/state/.lock" ;;
+      rewrite) out=$(claim "$home" pocock); assert_contains "$out" "rc=0" "same-name rewrite must succeed" ;;
+      inode)
+        # Keep the observed inode allocated so the replacement cannot reuse it.
+        mv "$home/state/.lock" "$home/observed"
+        printf 'holder:pocock\n' > "$home/state/.lock"
+        ;;
+      symlink|dangling|directory|fifo)
+        rm "$home/state/.lock"
+        case "$kind" in
+          symlink) printf 'holder:pocock\n' > "$home/target"; ln -s "$home/target" "$home/state/.lock" ;;
+          dangling) ln -s "$home/missing" "$home/state/.lock" ;;
+          directory) mkdir "$home/state/.lock" ;;
+          fifo) mkfifo "$home/state/.lock" ;;
+        esac
+        ;;
+      hardlink) ln "$home/state/.lock" "$home/alias" ;;
+      session-symlink) printf 'protected\n' > "$home/target"; ln -s "$home/target" "$home/state/.lock-session" ;;
+      session-directory) mkdir "$home/state/.lock-session" ;;
+    esac
+    # For content/path cases supply the current stat: the refusal must not be
+    # attributable only to stale metadata. Rewrite/inode retain the old stat.
+    case "$kind" in
+      missing|rewrite|inode) ;;
+      *) identity=$(legacy_identity "$home") ;;
+    esac
+    if [ "$kind" = fifo ]; then
+      before=fifo
+    else
+      before=$(snapshot "$home")
+    fi
+    out=$(legacy_handoff "$home" "$identity")
+    assert_contains "$out" "rc=74" "legacy handoff must refuse $kind"
+    if [ "$kind" = fifo ]; then
+      [ -p "$home/state/.lock" ] || fail "refusal removed fifo"
+    else
+      assert_equals "$before" "$(snapshot "$home")" "$kind refusal changes nothing"
+    fi
+    case "$kind" in
+      symlink|dangling) [ -L "$home/state/.lock" ] || fail "refusal removed symlink" ;;
+      directory) [ -d "$home/state/.lock" ] || fail "refusal removed directory" ;;
+      hardlink) [ "$home/state/.lock" -ef "$home/alias" ] || fail "refusal replaced hardlink" ;;
+    esac
+  done
+  pass "legacy handoff refuses receipts, changed identity/content and unsafe claim pathnames"
+}
+
+test_legacy_handoff_uses_existing_mutex_and_rejects_bad_arguments() {
+  local home identity before out form
+  home=$(new_home legacy-mutex)
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "legacy setup must succeed"
+  identity=$(legacy_identity "$home")
+  before=$(snapshot "$home")
+  hold_claim_mutex "$home" 0
+  out=$(legacy_handoff "$home" "$identity")
+  : > "$home/state/release-mutex"
+  wait "$MUTEX_HOLDER" || fail "mutex fixture failed"
+  assert_contains "$out" "rc=75" "legacy handoff must refuse the ordinary claim mutex without waiting"
+  assert_equals "$before" "$(snapshot "$home")" "busy handoff changes nothing"
+  out=$(legacy_handoff "$home" "$identity" foreign)
+  assert_contains "$out" "rc=74" "foreign holder must refuse"
+  for form in '' '--expect-file' '--expect-file bad' "--wrong $identity" "--expect-file $identity extra"; do
+    out=$(in_home "$home" '"$LOCK_SH" handoff-legacy $FORM; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FORM="$form" 2>&1)
+    assert_contains "$out" "rc=64" "bad handoff arguments must refuse"
+  done
+  out=$(legacy_handoff "$home" "$identity" 'bad/name')
+  assert_contains "$out" "rc=64" "invalid holder must refuse"
+  out=$(in_home "$home" '"$LOCK_SH" handoff-legacy --expect-file "$IDENTITY"; printf "rc=%s\n" "$?"' IDENTITY="$identity" 2>&1)
+  assert_contains "$out" "rc=64" "missing holder must refuse"
+  out=$(in_home "$home" '"$LOCK_SH" handoff-legacy --expect-file "$IDENTITY"; printf "rc=%s\n" "$?"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT=v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa IDENTITY="$identity" 2>&1)
+  assert_contains "$out" "rc=64" "legacy operation must not accept receipt environment"
+  assert_equals "$before" "$(snapshot "$home")" "argument and holder refusals change nothing"
+  out=$(legacy_handoff "$home" "$identity")
+  assert_contains "$out" "rc=0" "unchanged observation still hands off after mutex release"
+  pass "legacy handoff shares the ordinary mutex and distinguishes busy, mismatch and usage errors"
+}
+
 fm_test_run \
+  test_legacy_handoff_uses_existing_mutex_and_rejects_bad_arguments \
+  test_legacy_handoff_refuses_changed_identity_content_and_unsafe_paths \
+  test_legacy_handoff_refuses_intervening_release_and_reserve \
+  test_legacy_handoff_reserves_the_unchanged_claim_for_receipt_adoption \
   test_receipt_publication_failure_restores_both_sidecars \
   test_reserve_refuses_every_existing_path \
   test_receipt_environment_preserves_claim_across_startup_and_release \
