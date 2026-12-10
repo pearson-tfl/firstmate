@@ -162,7 +162,7 @@ test_record_backed_doorbell_carrier() {
   tmp=$(fm_test_tmproot fm-operational-input-record)
   state="$tmp/home/state"
   other="$tmp/other/state"
-  mkdir -p "$state" "$other"
+  mkdir -p "$other"
   fm_operational_harness_needs_record claude \
     || fail "the Claude Code harness does not select the record-backed carrier"
   for kind in pi pi-signed codex opencode grok cursor omp unknown ''; do
@@ -170,8 +170,13 @@ test_record_backed_doorbell_carrier() {
       && fail "marker-preserving harness '$kind' was switched to the record-backed carrier"
   done
 
-  doorbell=$(printf 'digest body\nsecond line' | FM_STATE_OVERRIDE="$state" "$OWNER" record away-supervisor) \
+  doorbell=$(umask 002; printf 'digest body\nsecond line' | FM_STATE_OVERRIDE="$state" "$OWNER" record away-supervisor) \
     || fail "the CLI could not publish an away-supervisor record"
+  local mode
+  if [ "$(uname)" = Darwin ]; then mode=$(stat -f %Lp "$state"); else mode=$(stat -c %a "$state"); fi
+  [ "$mode" = 755 ] || fail "operational record under umask 002 created unsafe state mode $mode"
+  FM_STATE_OVERRIDE="$state" FM_HOME="$tmp/home" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+    || fail "quota arm refused the operational-record-created state root"
   case "$doorbell" in
     *"$FM_OPERATIONAL_MARK"*) fail "the doorbell carries the invisible marker it exists to avoid" ;;
   esac

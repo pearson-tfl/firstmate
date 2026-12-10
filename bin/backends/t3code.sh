@@ -29,6 +29,8 @@
 # T3 has no composer, but the shared submit dispatcher in bin/fm-backend.sh
 # prepares and reads the composer dialog sink around every adapter, so this
 # adapter loads the same library every other backend does.
+# shellcheck source=bin/fm-path-lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../fm-path-lib.sh"
 # shellcheck source=bin/fm-composer-lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../fm-composer-lib.sh"
 
@@ -202,7 +204,7 @@ fm_backend_t3code_turn_start() {  # <thread-id> <text> [model-selection-json]
     id=$FM_T3CODE_CLIENT_REQUEST_ID
     held=1
   fi
-  if mkdir -p "$dir"; then
+  if fm_state_dir_create "${dir%/*}" && mkdir -p "$dir"; then
     find "$dir" -maxdepth 1 -name '*.accepted' -mmin +1440 -delete 2>/dev/null
   else
     rc=1

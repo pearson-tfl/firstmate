@@ -82,6 +82,8 @@ REGISTER_BIN="$SCRIPT_DIR/fm-check-register.sh"
 PROVIDER=claude
 MAX_LINE=1000
 
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh

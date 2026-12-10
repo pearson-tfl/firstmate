@@ -265,12 +265,22 @@ fm_operational_record_prune() {  # <record-dir>
 # Write one generic-kind record under <state-dir> and return its doorbell line.
 # Exits 2 for invalid input and 1 when the record cannot be published or its
 # physical path cannot be carried by a printable-ASCII doorbell.
+# Pure protocol readers do not need filesystem setup dependencies.
+_fm_operational_state_dir_create() {  # <state-dir>
+  if ! declare -F fm_state_dir_create >/dev/null; then
+    # shellcheck source=bin/fm-path-lib.sh
+    . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-path-lib.sh"
+  fi
+  fm_state_dir_create "$1"
+}
+
 fm_operational_record_write() {  # <state-dir> <kind> <body> <doorbell-var>
   local state=${1-} kind=${2-} body=${3-} result_var=${4-} encoded dir abs nonce name tmp
   local LC_ALL=C
   [ -n "$state" ] && [ -n "$result_var" ] || return 2
   fm_operational_input_encode "$kind" "$body" encoded || return 2
   dir="$state/$FM_OPERATIONAL_RECORD_DIRNAME"
+  _fm_operational_state_dir_create "$state" 2>/dev/null || return 1
   mkdir -p "$dir" 2>/dev/null || return 1
   abs=$(cd -P "$dir" 2>/dev/null && pwd -P) || return 1
   case "$abs" in
@@ -453,12 +463,14 @@ fm_operational_main() {
 # state/extensions/omp-primary-watch/deliveries/ as a follow-up turn in name
 # order and then removes it, so a producer never types into a pane.
 fm_omp_delivery_write() {
+  _fm_operational_state_dir_create "${1-}" || return 1
   fm_operational_delivery_write "${1-}/extensions/omp-primary-watch/deliveries" "${2-}"
 }
 
 # The Claude async Stop hook consumes the same atomic spool format, in its own
 # directory so an omp extension can never consume a Claude delivery.
 fm_claude_delivery_write() {
+  _fm_operational_state_dir_create "${1-}" || return 1
   fm_operational_delivery_write "${1-}/extensions/claude-primary-watch/deliveries" "${2-}"
 }
 

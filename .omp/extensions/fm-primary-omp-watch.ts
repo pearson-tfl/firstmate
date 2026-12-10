@@ -303,7 +303,7 @@ function lockOwnership(): LockOwnership {
 
 function markLoaded(): void {
   if (lockOwnership() === "other") return;
-  mkdirSync(state, { recursive: true });
+  mkdirSync(state, { recursive: true, mode: 0o755 });
   writeFileSync(marker, `${extensionVersion}\n${process.pid}\n`);
 }
 
@@ -426,6 +426,7 @@ function validateReplacementHandoff(value: unknown): PendingActionableClose[] {
 
 function writeReplacementHandoff(pending: PendingActionableClose[]): void {
   replacementHandoff = [...pending];
+  mkdirSync(state, { recursive: true, mode: 0o755 });
   mkdirSync(handoffDir, { recursive: true });
   const temporary = `${actionableHandoff}.tmp-${process.pid}-${++nextHandoffId}`;
   const handoff: ReplacementActionableHandoff = { version: 2, pending };

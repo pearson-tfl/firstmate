@@ -23,8 +23,6 @@
 # lets a restart finish fixed-path removal without executing state-file bytes.
 
 _FM_PR_LIB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=bin/fm-path-lib.sh
-. "$_FM_PR_LIB_ROOT/bin/fm-path-lib.sh"
 
 FM_PR_PROVIDER=
 FM_PR_URL=
@@ -625,6 +623,9 @@ fm_pr_poll_prepare() {
   [ -f "$template" ] || return 1
 
   [ ! -L "$state" ] || return 1
+  # Keep read-only PR library callers independent of state setup helpers.
+  # shellcheck source=bin/fm-path-lib.sh
+  . "$_FM_PR_LIB_ROOT/bin/fm-path-lib.sh"
   fm_state_dir_create "$state" || return 1
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
   umask 077

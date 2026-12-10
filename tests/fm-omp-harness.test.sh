@@ -787,7 +787,7 @@ install_omp_extension_fixture() {  # <repo>
   mkdir -p "$repo/.omp/extensions" "$repo/.pi/extensions/lib" "$repo/bin" "$repo/node_modules/typebox"
   cp "$ROOT/.omp/extensions/fm-primary-turnend-guard.ts" "$ROOT/.omp/extensions/fm-primary-omp-watch.ts" "$repo/.omp/extensions/"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$repo/.pi/extensions/lib/"
-  cp "$ROOT/bin/fm-operational-input.sh" "$ROOT/bin/fm-skill-opener.sh" "$ROOT/bin/fm-supervision-engine-lib.sh" "$repo/bin/"
+  cp "$ROOT/bin/fm-operational-input.sh" "$ROOT/bin/fm-path-lib.sh" "$ROOT/bin/fm-skill-opener.sh" "$ROOT/bin/fm-supervision-engine-lib.sh" "$repo/bin/"
   chmod +x "$repo/bin/fm-operational-input.sh"
   printf '{"name":"typebox","type":"module","exports":"./index.js"}\n' > "$repo/node_modules/typebox/package.json"
   printf 'export const Type = { Object(p) { return { type: "object", properties: p }; } };\n' > "$repo/node_modules/typebox/index.js"
@@ -852,6 +852,30 @@ EOF
   expect_code 0 "$status" "omp turn-end guard extension contract: $out"
   [ -z "$out" ] || fail "omp guard extension test printed output: $out"
   pass ".omp turn-end guard: digest delivery, seatbelt block, one compelled continuation, flagged stop stands down"
+}
+
+test_watch_extension_creates_safe_state_under_group_umask() {
+  local repo home out status=0
+  repo="$TMP_ROOT/watch-mode/repo"; home="$TMP_ROOT/watch-mode/home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { statSync } from "node:fs";
+process.umask(0o002);
+const handlers = new Map();
+const api = { on(e, h) { handlers.set(e, h); }, registerCommand() {}, registerTool() {}, sendUserMessage() {} };
+(await import(pathToFileURL(process.env.EXT).href)).default(api);
+const mode = statSync(`${process.env.FM_HOME}/state`).mode & 0o777;
+if (mode !== 0o755) throw new Error(`OMP initialized state mode ${mode.toString(8)}, not 755`);
+await handlers.get("session_shutdown")?.({}, {});
+EOF
+) || status=$?
+  expect_code 0 "$status" "OMP initialization under umask 002: $out"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" bash "$ROOT/bin/fm-procevent-quota.sh" arm >/dev/null \
+    || fail "quota arm refused OMP-initialized state"
+  pass "OMP extension initialization under umask 002 creates state that permits real quota arming"
 }
 
 test_named_holder_extensions() {
@@ -1334,6 +1358,7 @@ test_handoff_retry_queues_an_omp_delivery() {
 
 test_secondmate_omp_launch_survives_a_minimal_terminal_path
 test_secondmate_omp_launch_survives_a_minimal_terminal_path default
+test_watch_extension_creates_safe_state_under_group_umask
 test_detection_anchored_name_and_marker_precedence
 test_lock_identity_and_liveness_classification
 test_spawn_launch_line_and_worker_wiring
