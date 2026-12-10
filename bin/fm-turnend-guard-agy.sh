@@ -58,7 +58,8 @@
 # stale / 4 (dead/reused pid, legacy claim or exit without ack), foreign / 5 (different current
 # claim), wake-pending / 6, timeout / 7, busy / 8 (another requester), error / 9.
 # Only released is an acknowledgement: it requires the hook's ack AND observed
-# process exit, with no successor claim. Every other result forbids idle typing.
+# process exit (including a zombie awaiting its parent's reap), with no
+# successor claim. Every other result forbids idle typing.
 # Pending durable wakes, actionable child output and due steers win: Stop returns
 # continue, the caller gets wake-pending (not a release ack), and no wake is
 # consumed. A later wake remains durable; released is point-in-time proof that
@@ -118,10 +119,21 @@ park_identity_checksum() {  # <pid>
   printf '%s' "$identity" | cksum | awk '{print $1}'
 }
 
+park_process_exited() {  # <pid>
+  local state
+  fm_pid_alive "$1" || return 0
+  # A synchronous parent can defer waitpid until its release caller returns.
+  # Zombies have exited too; an unavailable kernel state is not exit proof.
+  state=$(LC_ALL=C ps -p "$1" -o stat= 2>/dev/null) || return 1
+  case "$state" in *Z*) return 0 ;; esac
+  return 1
+}
+
 claim_alive() {  # <claim>
   local claim=$1 pid
   [[ "$claim" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+$ ]] || return 1
   pid=${claim%%:*}
+  park_process_exited "$pid" && return 1
   [ "$(park_identity_checksum "$pid")" = "${claim##*:}" ]
 }
 
@@ -147,19 +159,20 @@ release_request() {  # <claim> <seconds>
   while [ $((SECONDS - start)) -lt "$budget" ]; do
     current=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
     [ -z "$current" ] || [ "$current" = "$RELEASE_CLAIM" ] || release_reply foreign 5
-    if ! claim_alive "$RELEASE_CLAIM"; then
+    if park_process_exited "${RELEASE_CLAIM%%:*}"; then
       ack=$(cat "$request/ack" 2>/dev/null || true)
       current=$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)
       [ -z "$current" ] || [ "$current" = "$RELEASE_CLAIM" ] || release_reply foreign 5
       case "$ack" in
-        released|wake-pending)
-          # An identity probe can fail transiently; it alone is not exit proof.
-          if ! fm_pid_alive "${RELEASE_CLAIM%%:*}"; then
-            [ "$ack" != released ] || release_reply released 0
-            release_reply wake-pending 6
-          fi ;;
+        released) release_reply released 0 ;;
+        wake-pending) release_reply wake-pending 6 ;;
         *) release_reply stale 4 ;;
       esac
+    fi
+    if ! claim_alive "$RELEASE_CLAIM"; then
+      # Exit may have landed between the two probes; read its ack next pass.
+      park_process_exited "${RELEASE_CLAIM%%:*}" && continue
+      release_reply stale 4
     fi
     sleep 0.1
   done
@@ -324,14 +337,29 @@ if fm_supervision_host_enabled "$CONFIG" agy; then
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
 
+continue_for_due_steer() {
+  local steer
+  steer=$(due_steer) || return 0
+  [ ! -d "$STATE/.agy-park-release.$PARK_OWNER" ] || RELEASE_RESULT=wake-pending
+  stop_park_child
+  record_steers_surfaced
+  rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
+  continue_turn "firstmate steer waiting - your parent's steering inbox $STEER_INBOX holds an unacknowledged record, and the doorbell typed for it stays queued until this turn.
+$(fm_task_inbox_doorbell_line "$steer")
+This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle parks automatically."
+}
+
 release_park_if_requested() {
   [ -d "$STATE/.agy-park-release.$PARK_OWNER" ] || return 0
   stop_park_child
   park_still_ours || allow_stop
   fm_session_lock_owned_by_self "$STATE" || allow_stop
   [ ! -e "$STATE/.afk" ] || allow_stop
+  # Stopping the child can take time; a steer arriving during shutdown wins too.
+  continue_for_due_steer
   if [ -s "$FM_WAKE_QUEUE" ] || grep -Eq "$ACTIONABLE_RE" "$ARM_OUT" 2>/dev/null; then
     RELEASE_RESULT=wake-pending
+    rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
     continue_turn "firstmate watcher wake - release deferred because supervision work is pending.
 $(grep -E "$ACTIONABLE_RE" "$ARM_OUT" 2>/dev/null | head -8)
 Run $(fm_wake_drain_cmd) first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Queued wakes remain durable. The next needed cycle parks automatically."
@@ -358,15 +386,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
     if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
       allow_stop
     fi
-    if STEER=$(due_steer); then
-      [ ! -d "$STATE/.agy-park-release.$PARK_OWNER" ] || RELEASE_RESULT=wake-pending
-      stop_park_child
-      record_steers_surfaced
-      rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
-      continue_turn "firstmate steer waiting - your parent's steering inbox $STEER_INBOX holds an unacknowledged record, and the doorbell typed for it stays queued until this turn.
-$(fm_task_inbox_doorbell_line "$STEER")
-This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle parks automatically."
-    fi
+    continue_for_due_steer
     release_park_if_requested
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
       stop_park_child
