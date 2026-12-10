@@ -737,23 +737,58 @@ fm_backend_orca_busy_state() {  # <terminal-id> -> busy|idle|blocked|unknown
   esac
 }
 
+# fm_backend_orca_host_descendant_pids: comma-separated PIDs whose ancestor is
+# an Orca terminal host on this machine. macOS names that host `Orca Agents`
+# (Orca 1.4); Linux names it `orca-agents`.
+fm_backend_orca_host_descendant_pids() {
+  ps -axo pid=,ppid=,comm= 2>/dev/null | awk '
+    { p = $1; pp[p] = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); host[p] = ($0 ~ /(^|\/)(Orca Agents|orca-agents)$/) }
+    END { for (p in pp) { q = pp[p]; for (n = 0; q > 1 && n < 64; n++) { if (host[q]) { printf "%s%s", sep, p; sep = ","; break } q = pp[q] } } }'
+}
+
+# PIDs under an Orca terminal host whose working folder is <dir>.
+fm_backend_orca_folder_pids() {  # <dir>
+  local dir=$1 pids
+  pids=$(fm_backend_orca_host_descendant_pids)
+  [ -n "$pids" ] || return 1
+  lsof -a -d cwd -Fpn -p "$pids" 2>/dev/null \
+    | awk -v d="$dir" '/^p/ { p = substr($0, 2) } /^n/ && substr($0, 2) == d { print p }'
+}
+
 # fm_backend_orca_local_agent_in: whether a harness process whose working
 # folder is <dir> runs under an Orca terminal host on this machine.
-# shortcut: the host is matched by its macOS process name `Orca Agents` (Orca
-# 1.4, Nov 2026); elsewhere nothing matches and the seat stays unverified.
 fm_backend_orca_local_agent_in() {  # <dir>
-  local dir=$1 pids pid comm args
-  pids=$(ps -axo pid=,ppid=,comm= 2>/dev/null | awk '
-    { p = $1; pp[p] = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); host[p] = ($0 ~ /(^|\/)Orca Agents$/) }
-    END { for (p in pp) { q = pp[p]; for (n = 0; q > 1 && n < 64; n++) { if (host[q]) { printf "%s%s", sep, p; sep = ","; break } q = pp[q] } } }')
-  [ -n "$pids" ] || return 1
-  for pid in $(lsof -a -d cwd -Fpn -p "$pids" 2>/dev/null \
-    | awk -v d="$dir" '/^p/ { p = substr($0, 2) } /^n/ && substr($0, 2) == d { print p }'); do
+  local dir=$1 pid comm args
+  for pid in $(fm_backend_orca_folder_pids "$dir"); do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || continue
     args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || continue
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] && return 0
   done
   return 1
+}
+
+# fm_backend_orca_local_shell_only_in: whether every Orca-host process working
+# in <dir> is a login shell (or the /usr/bin/login wrapper). A non-shell child
+# or an empty/unreadable tree is not agent-free.
+fm_backend_orca_local_shell_only_in() {  # <dir>
+  local dir=$1 pid comm args kind saw_shell=0 saw_pid=0
+  for pid in $(fm_backend_orca_folder_pids "$dir"); do
+    saw_pid=1
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || return 1
+    kind=$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")
+    case "$kind" in
+      agent) return 1 ;;
+      shell) saw_shell=1 ;;
+      *)
+        case "${comm##*/}" in
+          login) ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  done
+  [ "$saw_pid" -eq 1 ] && [ "$saw_shell" -eq 1 ]
 }
 
 # fm_backend_orca_agent_state: the recovery-grade contract in bin/fm-backend.sh.
@@ -762,12 +797,14 @@ fm_backend_orca_local_agent_in() {  # <dir>
 # that has not reported yet, one whose pane Orca orphaned, or one that ended and
 # left its shell - is alive only when the terminal runs on this machine and a
 # harness process under an Orca terminal host works in the terminal's folder
-# (fm_backend_orca_local_agent_in). A local terminal reads dead only when the
-# kernel revalidates the launch-recorded shell's PID, birth and tty, with no
-# tty/session peers or descendants. Missing or unreadable shell
-# identity stays unverified; absence from the agent listing alone is no proof.
+# (fm_backend_orca_local_agent_in). A local terminal reads dead when its process
+# tree is a login shell with no non-shell child (handle-named kernel tree, or
+# the Orca-host folder tree when no process names the handle), or when the
+# kernel revalidates the launch-recorded shell. Any non-shell child or
+# unreadable tree stays unverified; absence from the agent listing alone is no
+# proof.
 fm_backend_orca_agent_state() {  # <terminal-id>
-  local out dir
+  local out dir tree
   case "$(fm_backend_orca_agent_probe "$1")" in
     missing) printf 'missing' ;;
     unreadable) printf 'unreadable' ;;
@@ -778,6 +815,12 @@ fm_backend_orca_agent_state() {  # <terminal-id>
         printf 'alive'
       elif [ -n "${dir:-}" ] && [ -n "${FM_BACKEND_ORCA_SHELL_RECORD:-}" ] \
         && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" idle-shell "$1" "$dir" "$FM_BACKEND_ORCA_SHELL_RECORD" >/dev/null 2>&1; then
+        printf 'dead'
+      elif [ -n "${dir:-}" ] \
+        && tree=$(python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" tree "$1" "$dir" 2>/dev/null); then
+        printf 'dead'
+      elif [ -n "${dir:-}" ] && [ "${tree:-}" = empty ] \
+        && fm_backend_orca_local_shell_only_in "$dir"; then
         printf 'dead'
       else
         printf 'unverified'

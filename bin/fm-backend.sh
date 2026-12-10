@@ -1419,10 +1419,9 @@ fm_backend_remote_endpoint_state() {  # <id>
 # empirically validated. Cmux, paseo, and tern do not support secondmate
 # spawns. The Orca adapter answers from Orca's own agent listing, which Orca's
 # status hooks feed and clear when the agent ends, and reads a running terminal
-# Orca lists no agent on as alive only from a local harness process in the
-# terminal's folder under an Orca terminal host (bin/backends/orca.sh); it never
-# reads `dead`, because its agent ends its
-# terminal. The t3code adapter maps the thread's V2 status through its one status
+# Orca lists no agent on as alive from a local harness process in the
+# terminal's folder under an Orca terminal host, or dead when that tree is a
+# login shell with no non-shell child (bin/backends/orca.sh). The t3code adapter maps the thread's V2 status through its one status
 # table (bin/backends/t3code.sh); there is no process to attribute locally.
 # Tern answers through the same process classifier from `tern process`, but
 # bin/fm-control-lib.sh's fm_control_backend_state_verified does not list it, so

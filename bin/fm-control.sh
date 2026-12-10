@@ -215,7 +215,9 @@
 #                                an interrupt before exit reads it (1)
 #   FM_CONTROL_ARM_WAIT          wait for an armed interrupt's rendered proof
 #                                after the press gap (1.5)
-#   FM_CONTROL_EXIT_WAIT         alive->dead wait after the exit command (30)
+#   FM_CONTROL_EXIT_WAIT         alive->dead wait after the exit command
+#                                (per-harness default from fm_control_exit_wait:
+#                                60s for Claude, 30s otherwise)
 #   FM_CONTROL_LAUNCH_WAIT       dead->alive wait after a relaunch (90)
 #   FM_CONTROL_EXIT_RETRIES      Enter retries for the exit command (3)
 set -eu
@@ -280,7 +282,7 @@ POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
 COMPOSER_SETTLE=${FM_CONTROL_COMPOSER_SETTLE:-1}
 ARM_WAIT=${FM_CONTROL_ARM_WAIT:-1.5}
-EXIT_WAIT=${FM_CONTROL_EXIT_WAIT:-30}
+EXIT_WAIT=${FM_CONTROL_EXIT_WAIT:-}
 LAUNCH_WAIT=${FM_CONTROL_LAUNCH_WAIT:-90}
 EXIT_RETRIES=${FM_CONTROL_EXIT_RETRIES:-3}
 
@@ -902,7 +904,7 @@ settle_composer() {
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
-  local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
+  local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog exit_wait
   # Scopes agy's and Pi's structural composer read to this stop (fm_composer_stop_scope).
   # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
   local FM_COMPOSER_STOP_STEP=1
@@ -1038,8 +1040,16 @@ do_exit() {
       fi
       ;;
   esac
-  wait_agent_gone "$EXIT_WAIT" || {
+  exit_wait=${EXIT_WAIT:-$(fm_control_exit_wait "$HARNESS")}
+  wait_agent_gone "$exit_wait" || {
     state=$(agent_state)
+    # Recheck once more before reporting unconfirmed: the agent can finish
+    # leaving the pane during the last poll interval.
+    agent_gone && {
+      retire_busy_incarnation
+      printf 'stopped'
+      return 0
+    }
     # A submit can return before any read sees the picker: a native busy
     # verdict needs no composer read, and a cleared composer can be read
     # before the picker renders. Read the screen once more here.
@@ -1048,7 +1058,7 @@ do_exit() {
     if [ -s "$FM_COMPOSER_DIALOG_SINK" ]; then
       refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
     fi
-    die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
+    die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${exit_wait}s"
   }
   # The incarnation is over: retire its busy wiring so no stale record or
   # orphaned generation survives the agent that produced it.

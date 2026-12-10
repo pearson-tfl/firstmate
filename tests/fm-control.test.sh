@@ -1462,6 +1462,17 @@ test_fm_send_still_marks_the_same_secondmate_task() {
 # handed to it: resuming another adapter's reference would inject that agent's
 # conversation into this launch. Every other pair must print nothing so the
 # relaunch stays a fresh session exactly as it does today.
+test_claude_exit_wait_allows_slower_shutdown() {
+  local harness
+  [ "$(fm_control_exit_wait claude)" = 60 ] \
+    || fail "Claude's exit wait must allow slower shutdown, got '$(fm_control_exit_wait claude)'"
+  for harness in codex pi grok kimi cursor muse omp; do
+    [ "$(fm_control_exit_wait "$harness")" = 30 ] \
+      || fail "$harness should keep the 30s exit wait, got '$(fm_control_exit_wait "$harness")'"
+  done
+  pass "fm-control-lib: Claude's exit wait is 60s; other harnesses stay at 30s"
+}
+
 test_relaunch_resume_flag_is_per_adapter_and_reference_owner() {
   local got harness label want
   # (harness | registered agent label | expected flag) lines, written out
@@ -1506,6 +1517,7 @@ test_devin_stuck_picker_refuses_and_exit_types_nothing
 test_opencode_interrupts_twice_and_others_once
 test_unverified_harness_is_refused
 test_harness_family_resolution
+test_claude_exit_wait_allows_slower_shutdown
 test_relaunch_resume_flag_is_per_adapter_and_reference_owner
 test_prefixed_recorded_harness_reaches_each_control_verb
 test_backend_key_capability_matrix

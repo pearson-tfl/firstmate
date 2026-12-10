@@ -192,16 +192,19 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 ## Exit and relaunch
 
 `fm-control.sh exit` types the harness's exit command only after its existing agent, busy, and composer checks pass, then waits for a proven stop (code).
-A running local Linux terminal reads `dead` only when Orca lists no agent and the kernel validates the shell identity recorded by that terminal's own login shell before its first standard adapter launch (real PTY shell, synthetic Orca).
-That proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
+A running local terminal reads `dead` when Orca lists no agent and the process tree for that handle is a login shell with no non-shell child, or when the kernel validates the shell identity recorded by that terminal's own login shell before its first standard adapter launch (real PTY shell, synthetic Orca).
+The handle-named tree finds processes that carry `ORCA_TERMINAL_HANDLE`; when none do, the Orca-host process tree in the terminal's folder is the fallback, so a Mac login shell that hides its environment can still prove idle (code).
+The launch-record proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
 It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
-A missing or changed shell record stays unproven, as do remote terminals and terminals with live jobs (real PTY shell, synthetic Orca for missing records, changed birth, and live jobs; code for remote terminals).
+A missing or changed shell record does not block the live tree proof; remote terminals and terminals with live jobs stay unproven (real PTY shell, synthetic Orca for live jobs; code for remote terminals).
 A proven idle shell is preserved, an already-stopped `exit` sends nothing, and `relaunch` reuses that terminal after rechecking the proof before input (real Orca for Pi exit followed by already-stopped exit and relaunch, and for a Claude worker's typed exit and relaunch; real PTY shell, synthetic Orca for no input).
 An absent agent listing alone never licenses closing the terminal or launching a replacement (code).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
 It selects the connected local terminal in the recorded workspace that carries the exact live native harness and session identity, even while the recorded handle is still listed, and otherwise the terminal with the recorded handle; being the only terminal is not proof of seat ownership.
-Any terminal there with an unverified agent process refuses, since it could hold the session (real kernel process, synthetic Orca).
+A disconnected listing (`connected` false) is never a live-agent candidate and does not make that proof ambiguous; when every listed pane is disconnected, restore treats the workspace as empty so relaunch can create a replacement (code).
+A pane that omits `connected` still refuses (code).
+Any connected terminal there with an unverified agent process refuses, since it could hold the session (real kernel process, synthetic Orca).
 A foreign pane can coexist with the identified seat, but an unrecognized shell under a new handle refuses by name without rebinding the record or receiving input (fake Orca).
 An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).

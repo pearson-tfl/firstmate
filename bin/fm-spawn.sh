@@ -2765,7 +2765,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           (fm_control_absence_recheck_applies owns that rule).
   #   orca  - Orca reports the recorded terminal exited, or refuses its handle as
   #           stale while listing the recorded worktree with no live terminal.
-  #           An Orca agent ends its terminal, so an Orca relaunch always
+  #           An idle Orca login shell is adopted as `dead`; a gone terminal
   #           rebinds to a fresh terminal in that worktree.
   #   tmux  - REFUSES unless the host rebooted after the recorded window was
   #           created (its recorded host_boot_id differs from this boot's), which ends every tmux server

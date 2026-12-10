@@ -6,9 +6,15 @@ resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty returned
 by a nonce probe through that exact terminal, never inferred from its screen.
 Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
 read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
-an empty list. <path> matches the listed folder by identity, not spelling. A pane carrying the exact live native session is picked over
+an empty list. Disconnected panes (`connected` false) are not live-agent
+candidates and do not make proof ambiguous; a listing that is empty after
+dropping them is the same as an empty list. A pane that omits connected still
+refuses. <path> matches the listed folder by identity, not spelling. A pane carrying the exact live native session is picked over
 the recorded handle, and any pane with an unverified agent process refuses;
 a changed handle requires that identity.
+Tree: tree <handle> <workspace>; print shell (exit 0) when that handle's process
+tree is a login shell with no non-shell child, empty (exit 1) when no process
+names the handle, or unverified (exit 2).
 Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
 of every live process of that harness running the session on any endpoint, one
 per line (nothing when none), exit 0. An unreadable process, a process in
@@ -29,7 +35,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from fm_helm_process import kernel, process, same  # noqa: E402
+from fm_helm_process import inventory, kernel, process, same  # noqa: E402
 from fm_path_identity import same_folder  # noqa: E402
 
 
@@ -322,13 +328,82 @@ def session_census(harness, session, workspace):
     return pids
 
 
+def handle_tree(handle, workspace):
+    """Classify one Orca terminal from processes that name its handle.
+
+    empty: no process names this handle (caller may fall back).
+    shell: the handle's tree is a login shell with no non-shell child.
+    unverified: a non-shell child, several shells, or unreadable facts.
+    """
+    marker = f'ORCA_TERMINAL_HANDLE={handle}'.encode()
+    pids = []
+    if sys.platform == 'linux':
+        uid = os.geteuid()
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                env = (entry / 'environ').read_bytes()
+            except (PermissionError, FileNotFoundError, ProcessLookupError, OSError):
+                continue
+            if marker not in env.split(b'\0'):
+                continue
+            pids.append(int(entry.name))
+    else:
+        for pid, _parent in inventory():
+            try:
+                item = process(pid)
+            except OSError:
+                continue
+            if item and item['env'].get('ORCA_TERMINAL_HANDLE') == handle:
+                pids.append(pid)
+    if not pids:
+        return 'empty'
+    shells = []
+    for pid in pids:
+        try:
+            item = process(pid)
+        except OSError:
+            return 'unverified'
+        if not item:
+            continue
+        try:
+            if not same_folder(cwd(pid), workspace):
+                continue
+        except OSError:
+            return 'unverified'
+        argv = item['argv']
+        name = Path(argv[0].lstrip('-')).name if argv else ''
+        if name in ('zsh', 'bash', 'sh', 'dash', 'ksh', 'fish'):
+            shells.append(item)
+        elif name == 'login':
+            continue
+        else:
+            return 'unverified'
+    if len(shells) != 1:
+        return 'unverified'
+    tty = subprocess.check_output(
+        ['ps', '-p', str(shells[0]['pid']), '-o', 'tty='], text=True, timeout=5).strip()
+    if not tty or tty == '?':
+        return 'unverified'
+    return check_shell(handle, shells[0]['pid'], '/dev/' + tty, workspace)
+
+
 def restore_pick(worktree, workspace, recorded, harness='', session=''):
     data = json.load(sys.stdin)
     result = data.get('result', {})
     terminals = result.get('terminals')
     if data.get('ok') is not True or result.get('truncated') or not isinstance(terminals, list):
         raise ValueError('incomplete Orca terminal listing')
-    if not terminals:
+    # A disconnected listing is not a live agent. Drop connected=false before
+    # uniqueness so a leftover restored tab cannot make proof ambiguous; a
+    # workspace that is empty after that drop is the same as an empty list.
+    # Omit-or-unknown connected stays a candidate: placed() still requires
+    # connected is True, so an unproven pane refuses rather than looking gone.
+    live = [t for t in terminals if t.get('connected') is not False]
+    if not live:
         return 3
 
     def placed(terminal):
@@ -344,15 +419,15 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
         # process can carry the recorded session across a changed Orca handle,
         # and it outranks a still-listed recorded pane, so no restore resumes a
         # second copy there. An inconclusive pane could hold it, so it refuses.
-        verdicts = [(t, check(t['handle'], harness, session)) for t in terminals if placed(t)]
+        verdicts = [(t, check(t['handle'], harness, session)) for t in live if placed(t)]
         unproven = [t['handle'] for t, verdict in verdicts if verdict == 'unverified']
         if unproven:
             raise ValueError('unverified agent process in Orca terminal(s) ' + ', '.join(unproven)
                              + f'; cannot prove session {session} is not live elsewhere')
         matches = [t for t, verdict in verdicts if verdict == 'alive']
-    matches = matches or [t for t in terminals if t.get('handle') == recorded]
+    matches = matches or [t for t in live if t.get('handle') == recorded]
     if len(matches) != 1 or not placed(matches[0]):
-        names = ', '.join(str(t.get('handle', '<unknown>')) for t in terminals)
+        names = ', '.join(str(t.get('handle', '<unknown>')) for t in live)
         raise ValueError(f'no unique proven Orca terminal for {recorded}; refusing unverified panes: {names}')
     terminal = matches[0]
     print(terminal['handle'] + '\t' + str(terminal['orphaned']).lower())
@@ -366,6 +441,13 @@ if __name__ == '__main__':
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             raise SystemExit(2)
         raise SystemExit(0)
+    if sys.argv[1:2] == ['tree'] and len(sys.argv) == 4:
+        try:
+            verdict = handle_tree(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            verdict = 'unverified'
+        print(verdict)
+        raise SystemExit({'shell': 0, 'empty': 1, 'unverified': 2}[verdict])
     if sys.argv[1:2] == ['idle-shell'] and len(sys.argv) == 5:
         try:
             verdict = idle_shell(*sys.argv[2:])

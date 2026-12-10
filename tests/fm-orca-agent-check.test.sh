@@ -39,8 +39,13 @@ project=$FM_TEST_SHELL_CWD
 kind=scout
 harness=pi
 EOF
+  out=$(check tree term-shell "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 0 "$rc" "idle-tree must prove a login shell with no agent: $out"
+  [ "$out" = shell ] || fail "idle-tree should print shell, got '$out'"
   out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
-  expect_code 1 "$rc" 'a shell without a launch record stays unproven'
+  expect_code 0 "$rc" "a login-shell process tree with no agent is agent-free without a launch record: $out"
+  assert_contains "$out" 'already-stopped idle' 'exit recognizes the idle Orca shell from its process tree'
+  if grep -Eq 'terminal (send|close|create)' "$FM_TEST_SHELL_CWD/calls"; then fail 'idle shell exit must not type or replace the terminal'; fi
   check record-shell "$FM_TEST_SHELL_CWD/home/state/idle.orca-shell.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'record exact shell identity'
   # This unrelated process deliberately hides its environment, as real host
   # processes do. Its readable stat must suffice; the divergence is asserted.
@@ -73,7 +78,8 @@ data['shell']['start'] += 1
 p.write_text(json.dumps(data))
 PY
   out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
-  expect_code 1 "$rc" 'a changed shell birth must refuse'
+  expect_code 0 "$rc" "a live idle login shell stays agent-free when its launch record no longer matches: $out"
+  assert_contains "$out" 'already-stopped idle' 'tree proof does not depend on a stale launch record'
   check record-shell "$FM_TEST_SHELL_CWD/home/state/idle.orca-shell.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD" || fail 'restore shell identity fixture'
   fi
   # Expand the inner PTY fixture's PID/tty/cwd, not the outer shell's.
@@ -99,6 +105,8 @@ if [ "${1:-}" = --foreground-proof ]; then
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-foreground 'sleep 120' || fail 'start foreground child'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'a foreground program must not count as an idle shell'
+  out=$(check tree term-shell "$FM_TEST_SHELL_CWD"); rc=$?
+  expect_code 2 "$rc" "a non-shell child must keep the tree unverified: $out"
   if [ "$(uname -s)" = Linux ]; then
     out=$(check idle-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/record.json"); rc=$?
     expect_code 2 "$rc" 'recorded shell with a foreground child must refuse'
@@ -252,6 +260,26 @@ expect_code 0 "$rc" "a bind-mounted workspace name must place the recorded pane:
 [ "$out" = $'term-stale\tfalse' ] || fail "bind-mounted workspace name: $out"
 out=$(named "$T" | check restore-pick wt "$T/seat-home" term-stale 2>&1); rc=$?
 expect_code 1 "$rc" "a different workspace folder must refuse: $out"
+# Symptom 1: a disconnected restored tab is never a live-agent candidate.
+# Recorded-gone plus only that pane must be relaunchable (empty), not a refusal.
+disconnected='{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term_27583cb0-restored","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","connected":false,"orphaned":false,"writable":false}]}}'
+out=$(printf '%s' "$disconnected" | check restore-pick wt /ws term_ea825dfb-recorded 2>&1); rc=$?
+expect_code 3 "$rc" "a disconnected leftover must not block creating a replacement: $out"
+out=$(printf '%s' "$disconnected" | check restore-pick wt /ws term_27583cb0-restored 2>&1); rc=$?
+expect_code 3 "$rc" "the disconnected recorded handle itself is not a live candidate: $out"
+connected_unproven='{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term_connected_unproven","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","connected":true,"orphaned":false}]}}'
+out=$(printf '%s' "$connected_unproven" | check restore-pick wt /ws term_ea825dfb-recorded 2>&1); rc=$?
+expect_code 1 "$rc" "a connected unproven pane must still refuse: $out"
+assert_contains "$out" 'term_connected_unproven' 'the refusal must name the connected unproven pane'
+mixed='{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term_27583cb0-restored","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","connected":false,"orphaned":false},{"handle":"term_connected_unproven","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","connected":true,"orphaned":false}]}}'
+out=$(printf '%s' "$mixed" | check restore-pick wt /ws term_ea825dfb-recorded 2>&1); rc=$?
+expect_code 1 "$rc" "a connected unproven pane still refuses beside a disconnected leftover: $out"
+assert_contains "$out" 'term_connected_unproven' 'the refusal must name the connected pane'
+assert_not_contains "$out" 'term_27583cb0-restored' 'a disconnected leftover is not an unverified live-agent candidate'
+omitted='{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term_omitted_connected","worktreeId":"wt","worktreePath":"/ws","executionHostId":"local","orphaned":false}]}}'
+out=$(printf '%s' "$omitted" | check restore-pick wt /ws term_ea825dfb-recorded 2>&1); rc=$?
+expect_code 1 "$rc" "a pane that omits connected must still refuse: $out"
+assert_contains "$out" 'term_omitted_connected' 'the refusal must name the unproven pane'
 # Drive the owner API, not an internal rebind helper: a stale address adopts
 # the live restored pane without exit, input, or creating another terminal.
 mkdir -p "$T/home/state" "$T/home/config" "$T/fakebin"

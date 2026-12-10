@@ -323,6 +323,17 @@ fm_control_exit_command() {  # <harness> [opencode-major]
   esac
 }
 
+# Seconds to wait after the exit command before reporting exit=unconfirmed.
+# Claude's process can take longer than the 30s default to leave the pane;
+# other verified harnesses keep the historical bound. FM_CONTROL_EXIT_WAIT
+# overrides this at the control-plane wait.
+fm_control_exit_wait() {  # <harness>
+  case "${1-}" in
+    claude) printf '60' ;;
+    *) printf '30' ;;
+  esac
+}
+
 # The launch argument that makes a RELAUNCH of <harness> RESUME an exact agent
 # session instead of starting a fresh one, printed only when <registered-agent>
 # is the label that session reference belongs to; nothing otherwise.
@@ -440,9 +451,9 @@ fm_control_backend_exit_supported() {  # <backend>
 # relaunch promises. So t3code has no replacement to launch and a relaunch
 # is refused before anything is stopped (docs/t3code-backend.md "Active
 # limits"). zellij, cmux, and paseo never reach this table: they fail
-# fm_control_backend_state_verified first. An Orca relaunch always creates a
-# fresh terminal in the recorded worktree, because the old one ended with its
-# agent.
+# fm_control_backend_state_verified first. An Orca relaunch adopts a proven
+# idle shell in the recorded terminal, or creates a fresh terminal when that
+# endpoint is gone.
 fm_control_backend_relaunch_supported() {  # <backend>
   case "${1-}" in
     tmux|herdr|rex|orca) return 0 ;;
