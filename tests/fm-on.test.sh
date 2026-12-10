@@ -186,11 +186,21 @@ DEFAULT_WINDOW=$((DEFAULT_INTERVAL * DEFAULT_COUNT))
   || fail "the default dead-peer detection window is not bounded to a sane ceiling (got ${DEFAULT_WINDOW}s = ${DEFAULT_INTERVAL}s x $DEFAULT_COUNT)"
 pass "fm-on arms a bounded SSH dead-peer detection window by default (${DEFAULT_INTERVAL}s x $DEFAULT_COUNT = ${DEFAULT_WINDOW}s)"
 
+# ServerAlive* only covers an established connection. A host that silently drops
+# packets must also fail within a bound short enough that nine homes on one down
+# host, probed one after another, cannot hold the watcher past its 300 s beat grace.
+DEFAULT_CONNECT=$(printf '%s\n' "$LAST_SSH_ARGV" | grep -oE 'ConnectTimeout=[0-9]+' | cut -d= -f2)
+[ -n "$DEFAULT_CONNECT" ] || fail "the ssh transport did not bound connection setup with ConnectTimeout"
+[ "$DEFAULT_CONNECT" -gt 0 ] && [ "$DEFAULT_CONNECT" -le 15 ] \
+  || fail "the default ConnectTimeout is not a positive bound of at most 15s (got $DEFAULT_CONNECT)"
+pass "fm-on bounds ssh connection setup by default (ConnectTimeout=${DEFAULT_CONNECT}s)"
+
 : > "$SSH_LOG"
-FM_SSH_ALIVE_INTERVAL=7 FM_SSH_ALIVE_COUNT_MAX=2 fm_on ios fm-probe-two.sh >/dev/null
+FM_SSH_ALIVE_INTERVAL=7 FM_SSH_ALIVE_COUNT_MAX=2 FM_SSH_CONNECT_TIMEOUT=4 fm_on ios fm-probe-two.sh >/dev/null
 OVERRIDE_ARGV=$(tail -n 1 "$SSH_LOG")
 assert_contains "$OVERRIDE_ARGV" 'ServerAliveInterval=7' "FM_SSH_ALIVE_INTERVAL override was not honored on the ssh transport"
 assert_contains "$OVERRIDE_ARGV" 'ServerAliveCountMax=2' "FM_SSH_ALIVE_COUNT_MAX override was not honored on the ssh transport"
+assert_contains "$OVERRIDE_ARGV" 'ConnectTimeout=4' "FM_SSH_CONNECT_TIMEOUT override was not honored on the ssh transport"
 pass "fm-on's dead-peer detection window is env-overridable"
 
 SSH_CALLS_BEFORE_INVALID=$(cat "$SSH_COUNT")
@@ -199,11 +209,15 @@ INVALID_INTERVAL_OUT=$(FM_SSH_ALIVE_INTERVAL=0 fm_on ios fm-probe-two.sh 2>&1)
 INVALID_INTERVAL_RC=$?
 INVALID_COUNT_OUT=$(FM_SSH_ALIVE_COUNT_MAX=not-a-number fm_on ios fm-probe-two.sh 2>&1)
 INVALID_COUNT_RC=$?
+INVALID_CONNECT_OUT=$(FM_SSH_CONNECT_TIMEOUT=0 fm_on ios fm-probe-two.sh 2>&1)
+INVALID_CONNECT_RC=$?
 set -e
 [ "$INVALID_INTERVAL_RC" -eq 1 ] || fail "a zero FM_SSH_ALIVE_INTERVAL was accepted (got exit $INVALID_INTERVAL_RC)"
 [ "$INVALID_COUNT_RC" -eq 1 ] || fail "a non-integer FM_SSH_ALIVE_COUNT_MAX was accepted (got exit $INVALID_COUNT_RC)"
+[ "$INVALID_CONNECT_RC" -eq 1 ] || fail "a zero FM_SSH_CONNECT_TIMEOUT was accepted (got exit $INVALID_CONNECT_RC)"
 assert_contains "$INVALID_INTERVAL_OUT" 'FM_SSH_ALIVE_INTERVAL must be a positive integer' "invalid interval did not explain its constraint"
 assert_contains "$INVALID_COUNT_OUT" 'FM_SSH_ALIVE_COUNT_MAX must be a positive integer' "invalid count did not explain its constraint"
+assert_contains "$INVALID_CONNECT_OUT" 'FM_SSH_CONNECT_TIMEOUT must be a positive integer' "invalid connect timeout did not explain its constraint"
 [ "$(cat "$SSH_COUNT")" -eq "$SSH_CALLS_BEFORE_INVALID" ] || fail "invalid keepalive configuration launched ssh"
 pass "fm-on rejects invalid dead-peer settings before launching ssh"
 
