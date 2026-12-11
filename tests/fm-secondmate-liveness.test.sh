@@ -757,6 +757,7 @@ test_bot_alert_replays_uncertain_receipt
 # Recovery retires delivery state, not the undelivered message. Test both a
 # healthy-only retry and a new outage arriving while the old mail is pending.
 test_pending_bot_alert_survives_recovery() (
+  local w mode STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_PENDING_MODE
   for mode in healthy-only next-outage receipt-replay; do
     w=$(new_world "pending-$mode")
     export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail" FM_TEST_PENDING_MODE="$mode"
@@ -840,11 +841,14 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
 # A clock shim reports an actual contended-lock helper sleeping, rather than
 # assuming an arbitrary delay was long enough to reach the old guard.
 test_stop_during_alert_lock_waits() (
+  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING lock child ready unused
   for scope in main bot; do
     w=$(new_world "stop-wait-$scope")
     export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
     mkdir -p "$w/bin" || exit
+    # shellcheck disable=SC2016 # Variables belong to the generated child scripts.
     printf '#!/usr/bin/env bash\nprintf "delivered\\n" >> "$FM_TEST_BOT_LOG"\n' > "$ORCA_CLI_COMMAND" || exit
+    # shellcheck disable=SC2016 # Probe the sleeping helper's own parent and lock.
     printf '%s\n' '#!/usr/bin/env bash' \
       'case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac' \
       'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
@@ -855,7 +859,7 @@ test_stop_during_alert_lock_waits() (
     [ "$scope" != bot ] || lock="$STATE/.bot-alert-secondmate-sm1.lock"
     fm_lock_acquire_wait_bounded "$lock" 5 || exit
     export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting"
-    ( PATH="$w/bin:$PATH"; fm_secondmate_liveness_alert sm1 'forced failure' ) > "$w/child.log" 2>&1 & child=$!
+    PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$!
     ready=0
     for unused in $(seq 1 300); do
       if [ -e "$w/waiting" ]; then ready=1; break; fi

@@ -49,7 +49,10 @@ for match in re.finditer(r"\{", text):
 
 fm_bot_alert_seat_allowed() {
   [ -n "$1" ] || return 0
-  command -v fm_secondmate_stopped >/dev/null 2>&1 || return 1
+  if ! command -v fm_secondmate_stopped >/dev/null 2>&1; then
+    echo "bot alert deferred: secondmate stop policy unavailable for $1" >&2
+    return 1
+  fi
   ! fm_secondmate_stopped "$1"
 }
 
