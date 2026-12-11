@@ -2353,13 +2353,23 @@ _wedge_cap_rollback() {
 # window; wake() itself exits the cycle, exactly as it does inline. An optional
 # <min-age> replaces the cadence as the absorb-age gate for one call (0 lets a
 # declared `until` time that has just passed re-surface at once), while the
-# throttle keeps the cadence between repeats.
-resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min-age]
-  local win=$1 throttle=$2 age=$3 reason=$4 scope=${5-} min_age=${6:-$PAUSE_RESURFACE_SECS}
+# throttle keeps the cadence between repeats. When <age-at> supplies the epoch
+# at which <age> was measured, a no-wake return exposes RESURFACE_RECHECK_AT:
+# the earliest expiry of the gate that absorbed this sighting (0 if unknown).
+resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min-age] [age-at]
+  local win=$1 throttle=$2 age=$3 reason=$4 scope=${5-} min_age=${6:-$PAUSE_RESURFACE_SECS} age_at=${7-} throttle_age
+  RESURFACE_RECHECK_AT=0
   if [ -z "$scope" ] || [ ! -e "$throttle" ] \
     || [ "$(cat "$throttle" 2>/dev/null || true)" = "$scope" ]; then
-    [ "$age" -ge "$min_age" ] || return 0
-    [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
+    if [ "$age" -lt "$min_age" ]; then
+      [ -z "$age_at" ] || RESURFACE_RECHECK_AT=$((age_at + min_age - age))
+      return 0
+    fi
+    throttle_age=$(age_of "$throttle")   # 999999 when no prior re-surface
+    if [ "$throttle_age" -lt "$PAUSE_RESURFACE_SECS" ]; then
+      [ -z "$age_at" ] || RESURFACE_RECHECK_AT=$((age_at + PAUSE_RESURFACE_SECS - throttle_age))
+      return 0
+    fi
   fi
   watcher_wake_append stale "$win" "$reason"
   if [ -n "$scope" ]; then printf '%s' "$scope" > "$throttle"; else date +%s > "$throttle"; fi
@@ -3237,7 +3247,7 @@ paused_recheck_record() {  # <key> <hash> <task>
 # PAUSE_RECHECK_AT is the next time this declaration can need a full recheck.
 # Zero refuses caching when a safe deadline cannot be established.
 handle_paused_stale() {  # <window> <task> <hash>
-  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age throttle_mtime
+  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age
   PAUSE_RECHECK_AT=0
   key=$(window_key "$win")
   printf '%s' "$h" > "$STATE/.stale-$key"
@@ -3280,18 +3290,15 @@ handle_paused_stale() {  # <window> <task> <hash>
     detail="paused, awaiting external"
     reason="paused ${age}s, awaiting external - declared pause, rechecked on a long cadence not a wedge; confirm the wait still holds"
   fi
-  resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
-  triage_log "absorbed stale ($detail, age ${age}s): $win"
-  # resurface_absorbed returned without waking: both its age gate and any
-  # existing throttle must expire before it can wake. A changed scope would
-  # already have woken instead of returning here.
-  PAUSE_RECHECK_AT=$((mtime + min_age))
-  if [ -e "$STATE/.paused-resurfaced-$key" ]; then
-    throttle_mtime=$(stat_mtime "$STATE/.paused-resurfaced-$key")
-    case "$throttle_mtime" in ''|*[!0-9]*) PAUSE_RECHECK_AT=0; return 0 ;; esac
-    throttle_mtime=$((throttle_mtime + PAUSE_RESURFACE_SECS))
-    [ "$throttle_mtime" -le "$PAUSE_RECHECK_AT" ] || PAUSE_RECHECK_AT=$throttle_mtime
+  resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$now"
+  PAUSE_RECHECK_AT=$RESURFACE_RECHECK_AT
+  # Even after an earlier re-surface, a future until changes the scope to :due
+  # at that time and must bypass the earlier declaration's throttle.
+  if [ -n "${until:-}" ] && [ "$until" -gt "$now" ] \
+    && [ "$PAUSE_RECHECK_AT" -gt "$until" ]; then
+    PAUSE_RECHECK_AT=$until
   fi
+  triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
 
 # A busy pane proves liveness afresh on every poll; unlike an idle pause's

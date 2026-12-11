@@ -266,8 +266,7 @@ pass "watcher: a busy declared wait skips footer-only rechecks but a changed dec
 DIR=$(busy_churn_case bzdeadline paused)
 STATE="$DIR/state"
 due=$(( $(date +%s) + 10 ))
-if until=$(date -u -r "$due" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then :
-else until=$(date -u -d "@$due" +%Y-%m-%dT%H:%M:%SZ); fi
+until=$(iso_utc_at "$due")
 printf 'paused [at=%s]: build running, until %s\n' "$(date +%s)" "$until" > "$STATE/bzdeadline.status"
 seen_sig "$STATE/bzdeadline.status" > "$STATE/.seen-bzdeadline_status"
 watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_STALE_ESCALATE_SECS=999
@@ -277,6 +276,24 @@ wait_wake "$PID" 300
 grep -q 'declared clearing time has passed' "$DIR/watch.out" \
   || fail "a cached busy wait must recheck when its until time arrives; got: $(cat "$DIR/watch.out")"
 pass "watcher: a cached busy wait still rechecks when its declared clearing time arrives"
+
+# A previously re-surfaced, old declaration still owns its future until time:
+# reaching it changes the scope to :due and bypasses the earlier throttle.
+DIR=$(busy_churn_case bzthrottleduntil paused)
+STATE="$DIR/state"
+now=$(date +%s)
+due=$((now + 10))
+printf 'paused [at=%s]: build running, until %s\n' "$((now - 120))" "$(iso_utc_at "$due")" > "$STATE/bzthrottleduntil.status"
+set_mtime "$((now - 120))" "$STATE/bzthrottleduntil.status"
+seen_sig "$STATE/bzthrottleduntil.status" > "$STATE/.seen-bzthrottleduntil_status"
+printf 'declared:%s' "$(status_observed_signature "$STATE/bzthrottleduntil.status")" > "$STATE/.paused-resurfaced-pb_fm-bzthrottleduntil"
+watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_PAUSE_RESURFACE_SECS=60 FM_STALE_ESCALATE_SECS=999
+PID=$!
+wait_wake "$PID" 300
+[ "$(date +%s)" -ge "$due" ] || fail "the already-throttled busy wait woke before its declared clearing time"
+grep -q 'declared clearing time has passed' "$DIR/watch.out" \
+  || fail "a future until time must bypass an older re-surface throttle when it arrives; got: $(cat "$DIR/watch.out")"
+pass "watcher: a cached old declaration's future until time bypasses an earlier re-surface throttle"
 
 # The flat re-surface bound also expires without a status or pane-state change.
 DIR=$(busy_churn_case bzresurface paused)
