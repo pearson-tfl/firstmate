@@ -179,6 +179,10 @@ tool_call_count() {  # <tool-name>
   printf '%s' "${n:-0}"
 }
 
+task_completed() {
+  jq -se 'any(.[]; .type == "tool_execution_update" and .toolName == "task" and any(.partialResult.details.progress[]?; .agent == "scout" and .status == "completed" and .requests > 0))' "$RPC_LOG" >/dev/null 2>&1
+}
+
 # Every assistant text delta from the rpc event stream, joined, since <line>.
 assistant_text_since() {  # <line-number>
   tail -n +"$1" "$RPC_LOG" | jq -r 'select(.type == "message_update") | .assistantMessageEvent | select(.type == "text_delta") | .delta' 2>/dev/null | tr -d '\n'
@@ -263,6 +267,14 @@ pass "omp $OMP_VERSION: an actionable close spawned a ledger-linked successor an
 primary_pid=$(cat "$PROJECT/state/.watch.lock/pid")
 rpc_send '{"id":"pchild","type":"prompt","message":"This is an isolated lifecycle fixture. Use task exactly once to start one scout that replies only LIFECYCLE_OK without tools, then wait for it. Do not inspect or edit any file. Reply only LIFECYCLE_OK after it returns."}'
 wait_for_rpc_completion pchild || fail "omp $OMP_VERSION did not complete its real task-agent fixture"
+[ "$(tool_call_count task)" -eq 1 ] || fail "omp $OMP_VERSION did not invoke exactly one real task agent"
+i=0
+while [ "$i" -lt 120 ]; do
+  task_completed && break
+  sleep 0.5
+  i=$((i + 1))
+done
+task_completed || fail "omp $OMP_VERSION did not report a completed scout with a real provider request"
 [ "$(cat "$PROJECT/state/.watch.lock/pid")" = "$primary_pid" ] || fail "omp $OMP_VERSION task-agent bind replaced the primary watcher"
 rpc_send '{"id":"compact","type":"compact","customInstructions":"Summarize this disposable lifecycle fixture in one sentence."}'
 wait_for_rpc_completion compact || fail "omp $OMP_VERSION did not compact the real context"
