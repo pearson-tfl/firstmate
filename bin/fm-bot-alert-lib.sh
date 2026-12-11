@@ -114,6 +114,9 @@ fm_bot_alert() {  # <episode-key> <subject> <body>
 fm_bot_alert_clear() {  # <episode-key>
   local key=$1 base lock rc=0
   fm_bot_alert_key_valid "$key" || return 1
+  # Retirement may already have removed this home; locking must not revive it.
+  if [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then return 0; fi
+  [ -d "$STATE" ] || return 1
   fm_bot_alert_require || return 1
   base="$STATE/.bot-alert-$key"
   lock="$base.lock"

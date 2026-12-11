@@ -754,6 +754,18 @@ SH
 }
 test_bot_alert_replays_uncertain_receipt
 
+test_bot_alert_clear_does_not_recreate_a_retired_home() {
+  local w out
+  w=$(new_world bot-clear-retired)
+  out=$(STATE="$w/retired-home/state" bash -c '
+    . "$1/bin/fm-bot-alert-lib.sh"
+    fm_bot_alert_clear secondmate-retired || exit
+    [ ! -e "$STATE" ] || exit 41
+  ' _ "$ROOT" 2>&1) || fail "episode cleanup recreated a retired home: $out"
+  pass 'clearing an absent bot episode does not recreate a retired home'
+}
+test_bot_alert_clear_does_not_recreate_a_retired_home
+
 test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot() {
   local w fb out
   w=$(new_world bot-stop-rearm)
