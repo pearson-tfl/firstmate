@@ -3492,10 +3492,11 @@ test_secondmate_liveness_tick_relaunches_dead_endpoint_once() {
 }
 
 test_secondmate_liveness_tick_leaves_captain_stopped_mate_down() {
-  local dir state pid
-  dir=$(make_secondmate_liveness_case liveness-stopped)
+  local dir state pid marker
+  for marker in .secondmate-stopped-sm1 .secondmate-relaunch-bound-sm1; do
+  dir=$(make_secondmate_liveness_case "liveness-stopped-$marker")
   state="$dir/state"
-  printf '%s\tcaptain\n' "$(date +%s)" > "$state/.secondmate-stopped-sm1"
+  printf 'stopped-by-captain-20261209\n' > "$state/$marker"
 
   run_liveness_leg "$dir" stopped FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
   sleep 4
@@ -3511,7 +3512,7 @@ test_secondmate_liveness_tick_leaves_captain_stopped_mate_down() {
     || fail "a captain-stopped mate posted an emergency inbox note"
   ! grep -F 'secondmate sm1 liveness' "$state/.watch-triage.log" >/dev/null 2>&1 \
     || fail "a captain-stopped mate logged a liveness line every tick: $(cat "$state/.watch-triage.log")"
-  [ -e "$state/.secondmate-stopped-sm1" ] || fail "the watcher removed the captain-stop record"
+  [ -e "$state/$marker" ] || fail "the watcher removed the captain-stop record"
 
   # A live probe is not a wake: unlike the relaunch park marker, which a live
   # probe clears, the captain-stop record survives a mate that reads alive, so
@@ -3522,7 +3523,7 @@ test_secondmate_liveness_tick_leaves_captain_stopped_mate_down() {
   sleep 4
   kill_liveness_leg "$pid"
   [ -e "$state/.secondmate-liveness-tick" ] || fail "the stopped-alive leg never reached the liveness tick"
-  [ -e "$state/.secondmate-stopped-sm1" ] || fail "a live probe cleared the captain-stop record"
+  [ -e "$state/$marker" ] || fail "a live probe cleared the captain-stop record"
   [ ! -s "$state/.wake-queue" ] || fail "a captain-stopped live mate queued a wake: $(cat "$state/.wake-queue")"
   rm -f "$state/.secondmate-liveness-tick"
   run_liveness_leg "$dir" stopped-down FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
@@ -3531,7 +3532,8 @@ test_secondmate_liveness_tick_leaves_captain_stopped_mate_down() {
     || fail "the watcher relaunched a captain-stopped mate after a live probe: $(cat "$dir/watch-stopped-down.out" "$dir/watch-stopped-down.err")"
   kill_liveness_leg "$pid"
   [ ! -s "$dir/tmux.log" ] || fail "a captain-stopped mate was relaunched after a live probe: $(cat "$dir/tmux.log")"
-  pass "watch liveness: a captain-stopped mate is neither probed, relaunched, nor noted, and a live probe keeps its record"
+  done
+  pass "watch liveness: modern and legacy captain stops stay quiet and survive live probes"
 }
 
 test_secondmate_liveness_tick_relaunches_missing_endpoint() {

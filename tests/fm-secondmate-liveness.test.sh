@@ -644,27 +644,58 @@ test_sweep_leaves_alive_secondmate_untouched() {
   pass "sweep: an already-live secondmate is untouched and distinguishable in verbose diagnostics"
 }
 
+test_alert_refuses_unreadable_or_invalid_episode_marker() {
+  local w mode out
+  w=$(new_world alert-marker-refusal)
+  for mode in unreadable invalid symlink; do
+    printf 'escalated\n' > "$w/home/state/.secondmate-down-noted-sm1"
+    case "$mode" in
+      unreadable)
+        [ "$(id -u)" -ne 0 ] || continue
+        chmod 200 "$w/home/state/.secondmate-down-noted-sm1" ;;
+      invalid) printf 'not-an-episode-state\n' > "$w/home/state/.secondmate-down-noted-sm1" ;;
+      symlink)
+        mv "$w/home/state/.secondmate-down-noted-sm1" "$w/marker-target"
+        ln -s "$w/marker-target" "$w/home/state/.secondmate-down-noted-sm1" ;;
+    esac
+    out=$(STATE="$w/home/state" bash -c '
+      . "$1/bin/fm-secondmate-liveness-lib.sh"
+      rc=0; fm_secondmate_liveness_alert sm1 unavailable || rc=$?
+      printf "rc=%s new=%s\n" "$rc" "$FM_SM_LIVE_ALERT_NEW"
+    ' _ "$ROOT" 2>&1)
+    chmod 600 "$w/home/state/.secondmate-down-noted-sm1"
+    assert_contains "$out" 'rc=1 new=0' "$mode episode state must refuse an alert"
+    assert_contains "$out" 'recovery alert marker' "$mode refusal must explain the guard"
+    [ ! -s "$w/home/state/.wake-queue" ] || fail "$mode episode state duplicated an alert"
+    rm -f "$w/home/state/.secondmate-down-noted-sm1"
+  done
+  pass 'episode alert: unreadable, invalid and symlink markers refuse without queueing'
+}
+test_alert_refuses_unreadable_or_invalid_episode_marker
+
 test_sweep_leaves_captain_stopped_secondmate_down() {
-  local w fb tmuxfb log out marker held
-  for marker in .secondmate-stopped-sm1 .secondmate-relaunch-bound-sm1; do
-    held='stopped by captain'
-    [ "$marker" = .secondmate-stopped-sm1 ] || held='auto-relaunch parked'
-    w=$(new_world "sweep-stopped$marker")
+  local w fb tmuxfb log out marker held stop reason
+  for stop in modern legacy auto; do
+    marker=.secondmate-relaunch-bound-sm1
+    held='stopped by captain'; reason=captain
+    [ "$stop" != modern ] || marker=.secondmate-stopped-sm1
+    [ "$stop" != auto ] || { held='auto-relaunch parked'; reason=dead; }
+    w=$(new_world "sweep-stopped-$stop")
     add_sm_home "$w" sm1 firstmate:fm-sm1
     # Any mate id is held, not a fixed list: a second, mixed-case id whose
     # endpoint reads missing would otherwise be relaunched.
     add_sm_home "$w" slowGP-pm firstmate:fm-slowGP-pm
     fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
     log="$w/calls.log"; : > "$log"
-    printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/$marker"
-    printf '%s\tcaptain\n' "$(date +%s)" > "$w/home/state/${marker%sm1}slowGP-pm"
+    printf '%s\t%s\n' "$(date +%s)" "$reason" > "$w/home/state/$marker"
+    printf '%s\t%s\n' "$(date +%s)" "$reason" > "$w/home/state/${marker%sm1}slowGP-pm"
 
     out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
     [ ! -s "$log" ] || fail "a mate held by $marker was killed or relaunched: $(cat "$log")"
     assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" "a mate held by $marker should stay silent by default"
     assert_not_contains "$out" "$held" "a mate held by $marker should stay silent by default"
     [ ! -e "$w/home/state/.secondmate-relaunch-sm1" ] || fail "a mate held by $marker gained a relaunch attempt"
-    if [ "$marker" = .secondmate-stopped-sm1 ]; then
+    if [ "$stop" != auto ]; then
       [ ! -e "$w/home/state/.secondmate-down-noted-sm1" ] || fail "a captain-stopped mate gained a down note"
     else
       [ "$(grep -c 'secondmate-recovery-sm1-' "$w/home/state/.wake-queue")" -eq 1 ] \

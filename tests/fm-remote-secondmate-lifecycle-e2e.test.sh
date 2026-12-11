@@ -1383,7 +1383,7 @@ assert_absent "$PARENT/state/.secondmate-stopped-ios" "waking the remote mate le
 pass "captain stop: a remote mate stops through its host, stays down at startup, and wakes with the ordinary spawn"
 
 # Host loss mid-supervision is never evidence of death: the same tick on an
-# unreachable route probes, preserves, and stays silent.
+# unreachable route probes, preserves, and alerts main once about unavailable recovery.
 WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
 mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
@@ -1395,11 +1395,15 @@ FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
-sleep 4
-kill -0 "$watch_pid" 2>/dev/null \
-  || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
-kill "$watch_pid" 2>/dev/null || true
-wait "$watch_pid" 2>/dev/null || true
+watch_deadline=$((SECONDS + 30))
+while kill -0 "$watch_pid" 2>/dev/null && [ "$SECONDS" -lt "$watch_deadline" ]; do
+  sleep 0.1
+done
+if kill -0 "$watch_pid" 2>/dev/null; then
+  kill "$watch_pid" 2>/dev/null || true
+  fail "the watcher did not alert on unavailable remote recovery: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
+fi
+wait "$watch_pid" || fail "the unreachable-route watcher failed: $(cat "$TMP_ROOT/watch-unreachable.err")"
 watch_pid=''
 sleep 1
 ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
@@ -1412,15 +1416,17 @@ sleep 3
   || fail "the stopped unreachable watcher kept probing the remote endpoint"
 [ -z "$(find "$WATCH_STATE_UNREACHABLE" -newer "$TMP_ROOT/watch-unreachable.stopped" -print)" ] \
   || fail "the stopped unreachable watcher kept writing its state"
-[ ! -s "$WATCH_STATE_UNREACHABLE/.wake-queue" ] \
-  || fail "an unreachable remote probe queued a wake: $(cat "$WATCH_STATE_UNREACHABLE/.wake-queue")"
+[ "$(grep -c 'secondmate-recovery-ios-' "$WATCH_STATE_UNREACHABLE/.wake-queue")" -eq 1 ] \
+  || fail "an unreachable remote probe must queue one alert: $(cat "$WATCH_STATE_UNREACHABLE/.wake-queue")"
+assert_contains "$(cat "$TMP_ROOT/watch-unreachable.out")" 'secondmate ios recovery unavailable: remote host unavailable' \
+  'the unavailable remote recovery alert must name its cause'
 assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-relaunch-ios" \
   "an unreachable remote probe ledgered a relaunch attempt"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE_UNREACHABLE/ios.meta" \
   "an unreachable remote probe changed the route metadata"
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "an unreachable remote probe changed the registry route"
-pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
+pass "watch liveness: an unreachable remote secondmate alerts once, preserves its route, and never fails over"
 
 # --- a stale herdr client shadowing the one the server accepts --------------
 # The remote host's job PATH can resolve an older self-updated herdr ahead of

@@ -112,7 +112,14 @@ fm_secondmate_liveness_unlock() {  # <id>
 # True while the captain-stop record stands; bin/fm-secondmate-stop.sh's header
 # owns that record. Only the deliberate wake clears it, never a live probe.
 fm_secondmate_stopped() {  # <id>
-  [ -e "$STATE/.secondmate-stopped-$1" ] || [ -L "$STATE/.secondmate-stopped-$1" ]
+  [ ! -e "$STATE/.secondmate-stopped-$1" ] && [ ! -L "$STATE/.secondmate-stopped-$1" ] || return 0
+  # Historical captain stops predate the dedicated stopped marker. Automatic
+  # parks contain an endpoint state instead, and must still alert main.
+  local legacy tab
+  legacy=$(cat "$STATE/.secondmate-relaunch-bound-$1" 2>/dev/null) || return 1
+  tab=$(printf '\t')
+  case "$legacy" in stopped-by-captain-*|*"$tab"captain) return 0 ;; esac
+  return 1
 }
 
 # Publish an inability to recover to the owning main's durable wake queue once
@@ -123,7 +130,7 @@ fm_secondmate_stopped() {  # <id>
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
-  local id=$1 reason=$2 marker key lock rc=0
+  local id=$1 reason=$2 marker key lock saved='' rc=0
   FM_SM_LIVE_ALERT_NEW=0
   fm_sm_live_require_locks || return 1
   lock="$STATE/.secondmate-alert-$id.lock"
@@ -131,8 +138,15 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   marker="$STATE/.secondmate-down-noted-$id"
   if { [ -e "$marker" ] || [ -L "$marker" ]; } \
     && { [ ! -f "$marker" ] || [ -L "$marker" ]; }; then
+    echo "secondmate $id recovery alert marker is not a regular file: $marker" >&2
     rc=1
-  elif [ "$(cat "$marker" 2>/dev/null || true)" != escalated ]; then
+  elif [ -e "$marker" ] && ! saved=$(cat "$marker" 2>/dev/null); then
+    echo "secondmate $id recovery alert marker is unreadable: $marker" >&2
+    rc=1
+  elif [ -n "$saved" ] && [ "$saved" != escalated ]; then
+    echo "secondmate $id recovery alert marker is invalid: $marker" >&2
+    rc=1
+  elif [ "$saved" != escalated ]; then
     key=${3:-secondmate-recovery-$id-$(date +%s)-$RANDOM}
     if fm_wake_append check "$key" "$reason" && printf 'escalated\n' > "$marker"; then
       FM_SM_LIVE_ALERT_NEW=1
