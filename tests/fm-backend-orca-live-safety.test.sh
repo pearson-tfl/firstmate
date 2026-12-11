@@ -150,6 +150,8 @@ case "$cmd" in
     if [ -f "$S/closed" ]; then rm -f "$S/screen"; screen_json exited; else screen_json running; fi
     ;;
   "terminal send")
+    # Like the PTY, a standalone CR submits the pending line without --enter.
+    if [ "$text" = $'\r' ]; then text=''; enter=1; fi
     case "$mode" in spawn-*) printf '{"ok":true,"result":{"send":{"accepted":true}}}\n'; exit 0 ;; esac
     last=$(tail -n 1 "$S/screen")
     if [ "$interrupt" = 1 ]; then
@@ -220,8 +222,8 @@ pass "orca live lane: the runtime never sees SSH_*, TMUX or Orca identity, and a
 D="$TMP_ROOT/own-orca"; make_fake "$D" own-orca
 run_guard "$D"
 expect_code 0 "$RC" "own-shell lane run on Orca-style reads (stderr: $ERR)"
-# The Enter key is an empty --text, logged as two spaces.
-assert_grep 'orca terminal send --terminal term_fake --text  --enter' "$D/state/log" "the lane must press Enter after a literal send"
+# The Enter key is a raw CR with no appended --enter.
+assert_grep $'orca terminal send --terminal term_fake --text \r --json' "$D/state/log" "the lane must press Enter after a literal send"
 assert_grep '--interrupt' "$D/state/log" "the lane must reach Ctrl-C on Orca-style reads"
 serve_stopped "$D"
 pass "orca live lane: its own shell still passes when Orca's read drops the space after the prompt"

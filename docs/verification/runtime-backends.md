@@ -9,10 +9,22 @@ Exact task chronology, branch names, temporary homes, local paths, process ids, 
 ## Orca standalone Enter
 
 Verified on 2026-12-11 on macOS arm64 with Orca 1.4.305, against a newly created scratch shell terminal.
-After typing a shell command without submitting it, this adapter call returned exit status 0 and the command created its expected marker file:
+The check typed a shell command without submitting it, sent one adapter Enter, verified its marker, and closed the terminal.
+These are the commands, with the repository path, writable proof directory, and newly created terminal handle parameterized as `$repo`, `$proof_dir`, and `$scratch_terminal`:
 
 ```sh
-bash -c '. bin/backends/orca.sh; fm_backend_orca_send_key "$1" Enter' _ "$scratch_terminal"
+orca terminal create --worktree "path:$repo" --title ahrorcaenter-7132-proof --json
+# Set scratch_terminal to result.terminal.handle from the create response.
+orca terminal read --terminal "$scratch_terminal" --screen --json
+orca terminal send --terminal "$scratch_terminal" --text "printf 'ahrorcaenter-enter-ok\\n' > $proof_dir/live-enter.marker" --json
+bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_send_key "$2" Enter' _ "$repo" "$scratch_terminal"
+printf 'live backend Enter exit=%s\n' "$?"
+sleep 1
+test -f "$proof_dir/live-enter.marker"
+printf 'marker exit=%s\n' "$?"
+orca terminal read --terminal "$scratch_terminal" --screen --json
+orca terminal close --terminal "$scratch_terminal" --json
+printf 'close exit=%s\n' "$?"
 ```
 
 ```text

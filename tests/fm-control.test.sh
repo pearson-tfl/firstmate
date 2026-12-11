@@ -719,6 +719,8 @@ case "$1 $2" in
     else printf '{"ok":true,"result":{"agents":[{"kind":"terminal","agent":"claude","state":"%s","paneKey":"tab-1:leaf-1"}]}}\n' "$ag"; fi ;;
   "terminal send")
     [ "$(cat "$D/orca-status")" = running ] || { printf '{"ok":false,"error":{"code":"terminal_not_writable"}}\n'; exit 1; }
+    # A raw CR submits the held composer, just as --enter does on a text send.
+    if [ "$text" = $'\r' ]; then text=''; enter=1; fi
     printf '%s\n' "$text" >> "$D/literal"
     [ -z "$text" ] || printf '%s' "$text" > "$D/orca-composer"
     if [ "$enter" = 1 ] && [ "$(cat "$D/orca-composer")" = /exit ]; then
