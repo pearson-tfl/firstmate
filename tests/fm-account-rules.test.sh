@@ -30,6 +30,8 @@ new_case() {
   WT="$CASE/wt"
   FAKEBIN=$(fm_test_make_spawn_fakebin "$CASE/fake")
   fm_test_cswap_fakes "$FAKEBIN" "$CASE"
+  printf '#!/usr/bin/env bash\nexit 255\n' > "$FAKEBIN/ssh"
+  chmod +x "$FAKEBIN/ssh"
   fm_test_spawn_home "$HOME_DIR" claude
   mkdir -p "$CASE/projects"
   fm_git_worktree "$PROJ" "$WT" "wt-$1"
@@ -49,7 +51,7 @@ spawn_ship() {
   fm_test_spawn_brief "$HOME_DIR" "$id"
   : > "$CASE/launch.log"
   HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
-    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off "$@"
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off --mac-reason 'macOS Keychain credential fixture' "$@"
 }
 
 run_pane() {
@@ -110,6 +112,167 @@ fi
 exec '$FAKEBIN/cswap-legacy' "\$@"
 SH
   chmod +x "$FAKEBIN/cswap"
+}
+
+# Legacy fallback cases explicitly model macOS; other spawn machinery keeps
+# the actual platform. No fixture may contact this machine's real monitor.
+mac_usage() {
+  printf '#!/usr/bin/env bash\necho Darwin\n' > "$FAKEBIN/uname"
+  chmod +x "$FAKEBIN/uname"
+}
+
+# Dell's source and identity boundaries are commands, not this host's state.
+monitor_case() {
+  new_case "$1"
+  printf '#!/usr/bin/env bash\necho Linux\n' > "$FAKEBIN/uname"
+  chmod +x "$FAKEBIN/uname"
+  fm_test_cswap_accounts "$CASE" 1 1:error 8:error 9:error 10:error
+  write_rules 'forbid 1' 'pool 9 8 10' 'limit 9 20'
+  mkdir -p "$HOME_DIR/user-home/.claude-swap-backup/sessions"/{8-eight,9-nine,10-ten}
+  mv "$FAKEBIN/cswap" "$FAKEBIN/cswap-base"
+  cat > "$FAKEBIN/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = whoami ]; then
+  python3 - "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}" '$CASE/identities.json' <<'PY'
+import json, sys
+root = sys.argv[1]
+data = json.load(open(sys.argv[2]))[root]
+print(json.dumps(data))
+sys.exit(1 if data.get('verdict') == 'disagree' else 0)
+PY
+  exit
+fi
+exec '$FAKEBIN/cswap-base' "\$@"
+SH
+  cat > "$FAKEBIN/ssh" <<SH
+#!/usr/bin/env bash
+[ ! -e '$CASE/missing-source' ] || exit 3
+cat '$CASE/monitor.json'
+SH
+  chmod +x "$FAKEBIN/cswap" "$FAKEBIN/ssh"
+  python3 - "$CASE" "$HOME_DIR/user-home" <<'PY'
+import json, pathlib, sys, time
+case, home = map(pathlib.Path, sys.argv[1:])
+identities = {}
+for n, name in [(8, 'eight'), (9, 'nine'), (10, 'ten')]:
+    root = str(home / '.claude-swap-backup/sessions' / f'{n}-{name}')
+    identities[root] = dict(schemaVersion=1, configDir=root, credentialPresent=True,
+                            credentialSlot=str(n), credentialEmail=f'a{n}@example.test', verdict='agree')
+(case / 'identities.json').write_text(json.dumps(identities))
+# Numbers intentionally differ from the Dell. Account 9 exceeds its local cap;
+# account 8 is blocked, and only local slot 10 is healthy and allowed.
+(case / 'monitor.json').write_text(json.dumps(dict(epoch=time.time(), logins=[
+    dict(number=10, email='a8@example.test', five=1, seven=100, note='0s old'),
+    dict(number=8, email='a9@example.test', five=2, seven=25, note='0s old'),
+    dict(number=9, email='a10@example.test', five=3, seven=40, note='0s old')])) )
+PY
+}
+
+monitor_pick() {
+  HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_account_rules_pick "$2/config" "$3"
+  ' _ "$ROOT_DIR" "$HOME_DIR" "$1"
+}
+
+test_dell_picks_healthy_verified_identity_for_both_andrew_projects() {
+  local project out rc
+  monitor_case dell-healthy
+  for project in andrew-pain-workspace andrew-new-website; do
+    out=$(monitor_pick "$project" 2>&1); rc=$?
+    expect_code 0 "$rc" "fresh Dell monitor source should choose for $project: $out"
+    assert_equals 10 "$out" 'choose the healthy local credential, not the Mac number or capped account'
+  done
+  pass 'Dell picks by verified identity and local rules for both Andrew projects'
+}
+
+test_dell_follows_swapped_credential_identity_not_slot_metadata() {
+  local out rc
+  monitor_case dell-swapped
+  python3 - "$CASE/identities.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for root, row in d.items():
+    n = row['credentialSlot']
+    if n in ('8', '10'):
+        other = '10' if n == '8' else '8'
+        row.update(credentialSlot=other, credentialEmail=f'a{other}@example.test',
+                   configEmail=f'a{n}@example.test', verdict='disagree')
+json.dump(d, open(p, 'w'))
+PY
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 0 "$rc" "a proven identity disagreement must follow the actual credential: $out"
+  assert_equals 8 "$out" 'the healthy credential is now local slot 8, not cached slot 10'
+  pass 'Dell follows swapped credential identity rather than cached slot or email'
+}
+
+test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room() {
+  local fault out rc project want
+  for fault in identity source-age table-age missing duplicate future percentage note reset schema path credential; do
+    monitor_case "dell-$fault"
+    # Neither a healthy copied table nor healthy lastGood may rescue Dell.
+    mkdir -p "$CASE/copied"
+    cp "$CASE/monitor.json" "$CASE/copied/logins.json"
+    python3 - "$CASE" "$fault" <<'PY'
+import json, pathlib, sys, time
+case, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
+p = case / 'monitor.json'
+d = json.loads(p.read_text())
+if fault == 'source-age':
+    for r in d['logins']: r['note'] = '901s old'
+if fault == 'table-age': d['epoch'] = time.time() - 901
+if fault == 'future':
+    d['epoch'] = time.time() + 800
+    for r in d['logins']: r['note'] = '1000s old'
+if fault == 'duplicate': d['logins'].append(dict(d['logins'][-1]))
+if fault == 'percentage': d['logins'][-1]['seven'] = None
+if fault == 'note': d['logins'][-1]['note'] = 'unavailable'
+if fault == 'reset': d['logins'][-1]['sevenResetsAt'] = '2000-01-01T00:00:00+00:00'
+p.write_text(json.dumps(d))
+if fault == 'missing': (case / 'missing-source').touch()
+p = case / 'identities.json'
+d = json.loads(p.read_text())
+for r in d.values():
+    if fault == 'identity': r['verdict'] = 'ambiguous'
+    if fault == 'schema': r['schemaVersion'] = True
+    if fault == 'path': r['configDir'] = '/different-profile'
+    if fault == 'credential': r['credentialPresent'] = False
+p.write_text(json.dumps(d))
+p = case / 'cswap-list.json'
+d = json.loads(p.read_text())
+for a in d['accounts']:
+    a['usageStatus'] = 'unavailable'
+    a['lastGoodUsage'] = dict(fiveHour=dict(pct=0), sevenDay=dict(pct=0))
+p.write_text(json.dumps(d))
+PY
+    case "$fault" in
+      source-age|table-age|future|reset) want=stale ;;
+      missing) want=missing ;;
+      *) want=unknown ;;
+    esac
+    for project in andrew-pain-workspace andrew-new-website; do
+      out=$(UM_DIR="$CASE/copied" monitor_pick "$project" 2>&1); rc=$?
+      expect_code 1 "$rc" "$fault must refuse rather than use cached room for $project: $out"
+      assert_contains "$out" "$want" "$fault refusal must say what cannot be read"
+    done
+  done
+  # A project preference is not authority to invent usage on the Dell.
+  write_rules 'project andrew-new-website 10'
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 1 "$rc" "unknown assigned login must also refuse: $out"
+  pass 'Dell refuses unknown identity, source/table age, missing source and invalid readings without cache rescue'
+}
+
+test_dell_live_cswap_usage_does_not_need_the_monitor() {
+  local out rc
+  monitor_case dell-cswap-live
+  fm_test_cswap_accounts "$CASE" 1 1:0:0 8:100:100 9:0:25 10:-:40
+  : > "$CASE/missing-source"
+  out=$(monitor_pick andrew-pain-workspace 2>&1); rc=$?
+  expect_code 0 "$rc" "available cswap usage keeps its existing behavior: $out"
+  assert_equals 10 "$out" 'idle five-hour window and local rules remain unchanged'
+  pass 'live cswap usage needs neither a monitor nor an identity fallback'
 }
 
 test_explicit_forbidden_account_refuses_before_profile_preparation() {
@@ -392,6 +555,7 @@ test_no_headroom_refuses_and_unmeasured_ranks_last() {
 test_a_429_usage_read_does_not_pick_a_last_good_full_login() {
   local out rc id=rules-429
   new_case four29
+  mac_usage
   fm_test_cswap_accounts "$CASE" 1 1:0:0 7:0:0
   cat > "$CASE/cswap-list.json" <<'JSON'
 {"schemaVersion":1,"activeAccountNumber":1,"accounts":[
@@ -540,6 +704,7 @@ test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn()
 test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
   local out rc sm
   new_case unread-assigned
+  mac_usage
   fm_test_cswap_accounts "$CASE" 1 8:10:40 9:10:20 11:error
   write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9'
   sm="$CASE/homes/signal"
@@ -554,6 +719,7 @@ test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn() {
   local out rc sm
   new_case unread-pin
+  mac_usage
   fm_test_cswap_accounts "$CASE" 1 8:10:40 11:10:20
   write_rules 'forbid 3' 'project signal 11' 'pool 8 9'
   sm="$CASE/homes/signal"
@@ -594,6 +760,7 @@ test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero() {
 test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login() {
   local out rc id=rules-um-fallback
   new_case um-fallback
+  mac_usage
   mkdir -p "$CASE/um"
   UM_DIR="$CASE/um"
   export UM_DIR
@@ -845,6 +1012,10 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 
+test_dell_picks_healthy_verified_identity_for_both_andrew_projects
+test_dell_follows_swapped_credential_identity_not_slot_metadata
+test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room
+test_dell_live_cswap_usage_does_not_need_the_monitor
 test_explicit_forbidden_account_refuses_before_profile_preparation
 test_explicit_allowed_account_keeps_its_choice_despite_preferences
 test_launch_readback_rejects_the_served_root_not_the_requested_root
