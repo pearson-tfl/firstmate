@@ -1880,7 +1880,7 @@ SH
   pass "fm_backend_agent_state: a non-login shell in the Orca-host tree stays unverified"
 }
 
-# Disconnected leftovers are not live-agent candidates for absence proof.
+# Disconnected leftovers cannot prove agent presence.
 test_absence_recheck_treats_disconnected_only_listing_as_gone() {
   local out
   orca_case absence-disconnected
@@ -1918,7 +1918,7 @@ test_absence_recheck_treats_disconnected_only_listing_as_gone() {
   assert_equals gone "$out" "another seat's pane running a different session must not keep absence unproven"
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_endpoint_absence_recheck term-old wt-a' "$ROOT" )
-  kill "$pid"; wait "$pid" 2>/dev/null
+  kill "$pid"; wait "$pid" 2>/dev/null || true
   assert_equals unproven "$out" "without the recorded session a connected pane stays unproven"
   pass "fm_backend_orca_endpoint_absence_recheck: disconnected leftovers and other seats' sessions are not live terminals"
 }

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# tests/wake-helpers.sh - shared fixtures and mocks for the wake-queue,
-# watcher/lock, and supervise-daemon suites. The fake tmux surfaces here encode
-# watcher/daemon/composer behavior, so they live here rather than in the generic
-# tests/lib.sh. Generic reporters/assertions come from lib.sh, pulled in below.
+# Shared wake-queue, watcher/lock and daemon fixtures. Listed fake panes default
+# to live Claude; shell cases override. Generic assertions come from tests/lib.sh.
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -95,7 +93,7 @@ if [ "${1:-}" = "capture-pane" ]; then
 fi
 if [ "${1:-}" = "display-message" ]; then
   case "$*" in
-    *pane_current_command*) printf '%s\n' "${FM_FAKE_TMUX_CURRENT_COMMAND:-}"; exit 0 ;;
+    *pane_current_command*) printf '%s\n' "${FM_FAKE_TMUX_CURRENT_COMMAND-claude}"; exit 0 ;;
   esac
 fi
 exit 1

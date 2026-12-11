@@ -79,7 +79,7 @@ test_alternate_screen_has_no_history() {
 
 test_recorder_keeps_the_agent_running_and_bounded() {
   local dir="$TMP_ROOT/bounded" out rc total
-  out=$(FM_ORCA_SCROLLBACK_SEGMENT=4096 on_pty 80 24 python3 "$REC" record "$dir" /bin/sh -c 'seq 1 5000; exit 7'); rc=$?
+  out=$(FM_ORCA_SCROLLBACK_SEGMENT=64 on_pty 80 24 python3 "$REC" record "$dir" /bin/sh -c 'seq 1 5000; exit 7'); rc=$?
   expect_code 7 "$rc" "the recorder must exit with the command's status"
   assert_contains "$out" 5000 "the whole output must still reach the terminal"
   on_pty 80 24 python3 "$REC" record "$TMP_ROOT/signalled" /bin/sh -c 'kill -TERM $$' >/dev/null; rc=$?
@@ -89,7 +89,7 @@ test_recorder_keeps_the_agent_running_and_bounded() {
   expect_code 0 "$rc" "the recorder must return once its command ends, even with the terminal still held"
   [ -f "$dir/out.1" ] || fail "a full segment must rotate to out.1"
   total=$(( $(wc -c < "$dir/out.0") + $(wc -c < "$dir/out.1") ))
-  [ "$total" -le 8192 ] || fail "the recording must keep at most two segments, holds $total bytes"
+  [ "$total" -le 128 ] || fail "the recording must keep at most two segments, holds $total bytes"
   [ "$(stat -c '%a' "$dir" 2>/dev/null || stat -f '%Lp' "$dir")" = 700 ] || fail "the recording folder must be private"
   printf 'x\n' > "$TMP_ROOT/not-a-dir"
   out=$(on_pty 80 24 python3 "$REC" record "$TMP_ROOT/not-a-dir/rec" /bin/sh -c 'echo still-ran'); rc=$?

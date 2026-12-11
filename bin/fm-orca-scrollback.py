@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Rendered history for an Orca terminal, which Orca's own reads cannot give.
 
-Orca's screen read has no scrollback, and its accumulated-output read strips
-escape sequences, so neither can rebuild the lines that scrolled off the
-screen. A standard Orca worker launch therefore runs the agent under
-`record`, which relays the terminal through its own pseudo-terminal and keeps
-the raw bytes; `history` replays them through a private tmux server, the
-terminal emulator Firstmate already uses, to rebuild the rendered lines.
+Orca's screen has no scrollback; accumulated output strips escape sequences.
+`record` relays a pseudo-terminal and keeps raw bytes; `history` replays them
+through private tmux to recover the rendered rows above the screen.
 
 record <dir> <command> [args...]
     Run <command> on a new pseudo-terminal sized like stdin's terminal, relay
@@ -143,7 +140,8 @@ def record(root, argv):
                 continue
             if master in ready:
                 try:
-                    data = os.read(master, 65536)
+                    # Reserve the alternate-screen prefix added on rotation.
+                    data = os.read(master, min(65536, max(1, SEGMENT - 8)))
                 except OSError:
                     data = b''
                 if not data:

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Default-on live guard for the capability Calm's queued-row adapter preflights: a real
-# interactive Pi session must expose every session member the adapter uses to keep a hidden
-# queued notification across Escape. Those members live on Pi's session object, not on an
-# exported class, so only a running Pi can answer.
+# Default-on live guard: a real Pi session must expose every session member
+# Calm uses to retain hidden queued notifications across Escape.
 #
 # When a member is missing, the adapter degrades quietly by design: queued Firstmate rows
 # stay visible and one warning appears. This guard fails loudly naming the installed Pi
@@ -29,6 +27,7 @@ TMP_ROOT=$(fm_test_tmproot fm-calm-queue-retention)
 PROJECT="$TMP_ROOT/project"
 PROBE_OUT="$TMP_ROOT/session-members.json"
 mkdir -p "$PROJECT/.pi/extensions/lib" "$TMP_ROOT/home/config" "$TMP_ROOT/agent" "$TMP_ROOT/sessions"
+printf '{"radiusIntroShown":true}\n' > "$TMP_ROOT/agent/settings.json"
 
 cleanup() {
   tmux -L "$SOCKET" kill-server 2>/dev/null || true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavioral coverage for bounded inactive terminal-outcome reconciliation.
+# Bounded inactive terminal-outcome reconciliation.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -172,11 +172,8 @@ test_main_direct_terminal_presentation_receipt() {
   pass "main direct terminal presentation has a durable receipt"
 }
 
-# Away-posture regression: a branch-actor drain that consumes an
-# inactive-outcome check row must retire its terminal-outcome receipt exactly
-# like a main ack does. The 2026-09-25 away window on the supervision host
-# consumed the queue row but left the .pending receipt, so every later cadence
-# scan republished the same fingerprint - the 1,734-escalation flood.
+# A branch-actor drain must retire the inactive terminal receipt like a main ack;
+# leaving .pending after consuming its wake republishes the same fingerprint.
 test_branch_ack_retires_inactive_outcome_receipt() {
   local err seq generation
   make_world branch-ack
@@ -907,6 +904,14 @@ test_watcher_hook_and_idle_secondmate_exemption() {
   grep -Fq 'check: inactive-outcome' "$out" || fail "watcher did not surface its reconciliation result"
 
   make_world idle-secondmate; bind_secondmate local; write_mate_meta; prime_seen "$MAIN/state" "$MAIN/state/mate.status"
+  cat > "$WORLD/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows)
+    case "$*" in *session_name*) echo firstmate:fm-mate ;; *) echo fm-mate ;; esac ;;
+  display-message) echo claude ;;
+esac
+SH
   PATH="$WORLD/fakebin:$PATH" FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$WORLD/idle.out" 2>&1 &
   pid=$!; sleep 2; kill -0 "$pid" 2>/dev/null || fail "idle secondmate watcher exited unexpectedly"; reap "$pid"

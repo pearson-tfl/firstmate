@@ -479,14 +479,9 @@ test_pass_through_successor_survives_the_hook_process_group_teardown() {
 }
 
 
-# The rearm-resurface loop (AHR #6587, measured on a Claude main 2026-11-27):
-# each turn end's park took over the cycle a main-only pass-through left, its
-# TERM published downtime, and a main that ended its turn without
-# acknowledging was woken again by "check: rearm-resurface" every few
-# seconds. The next park adopts that cycle's arm instead (adopt), or, when the
-# arm's output was not kept, attaches an ordinary arm to it (attach): either
-# way the watcher keeps running, nobody is woken, and the next close arrives.
-# The session holds the lock by name, as a real Claude main does.
+# A park must adopt a left arm (or attach if its output is gone), without
+# stopping its watcher or resurfacing unacknowledged downtime. The named
+# Claude lock matches a real main; adoption logging precedes record publication.
 assert_next_park_keeps_the_left_watcher() {  # <adopt|attach>
   local mode=$1 home left_watcher left_arm host
   home=$(make_primary_home "hook-$mode")
@@ -508,7 +503,8 @@ assert_next_park_keeps_the_left_watcher() {  # <adopt|attach>
   if [ "$mode" = adopt ]; then
     wait_until_deadline 60 grep -q "	adopt	arm=$left_arm\$" "$home/state/.supervision-host.log" \
       || fail "$mode: the next park did not adopt the left arm $left_arm: $(cat "$home/state/.supervision-host.log")"
-    assert_re "^arm	$left_arm	" "$home/state/.supervision-host" "adopt: the host did not record the adopted arm as its own"
+    wait_until_deadline 60 grep -q "^arm	$left_arm	" "$home/state/.supervision-host" \
+      || fail "adopt: the host did not record the adopted arm as its own"
   else
     wait_until_deadline 60 sh -c 'grep -qs "^watcher: attached pid=$2 " "$1"/state/.supervision-host-arm.*' _ "$home" "$left_watcher" \
       || fail "attach: the next park did not attach to the left watcher: $(cat "$home/state/.supervision-host.log")"

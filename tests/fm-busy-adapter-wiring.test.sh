@@ -659,8 +659,7 @@ secondmate_stall_watch() { # <primary> <id> <out> [seconds]
 #!/usr/bin/env bash
 case "\${1:-}" in
   list-windows)
-    # The watcher asks for session:window. The liveness inventory asks for the
-    # window name alone, and a full target there reads as a missing endpoint.
+    # Watcher targets and liveness window names use different formats.
     format=
     prev=
     for arg in "\$@"; do
@@ -673,7 +672,8 @@ case "\${1:-}" in
     esac
     ;;
   capture-pane) printf 'working\n' ;;
-  display-message) printf '0\n' ;;
+  display-message)
+    case "\$*" in *pane_current_command*) echo claude ;; *) echo 0 ;; esac ;;
   *) exit 0 ;;
 esac
 SH

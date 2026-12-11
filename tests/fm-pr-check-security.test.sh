@@ -2893,19 +2893,25 @@ test_different_merged_pr_for_same_task_is_not_absorbed() {
   pass "a different merged PR for the same task gets its own first notification"
 }
 
-# A secondmate is a persistent worker, never landed work: a merge poll armed
-# on its record (bin/fm-pr-check.sh refuses new ones) is residue carrying a
-# relayed child's pr=. When that residue reads merged the watcher retires the
-# poll silently - no merge outcome, no notified marker, no wake that could put
-# the mate itself up for teardown - and leaves every lifecycle artifact whole.
+# Persistent secondmates retire residual merge polls silently, preserving lifecycle artifacts.
 test_persistent_secondmate_retirement_is_poll_only() {
   local dir state meta_before status_before registry_before endpoint_before rc
   dir=$(make_case merged-retirement-secondmate)
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows)
+    case "$*" in *session_name*) echo session:fm-domain ;; *) echo fm-domain ;; esac ;;
+  display-message) echo claude ;;
+esac
+SH
+  chmod +x "$dir/fakebin/tmux"
   state="$dir/home/state"
   fm_write_meta "$state/domain.meta" \
     'window=session:fm-domain' \
     "worktree=$dir/secondmate-home" \
     "project=$dir/project" \
+    'harness=claude' \
     'kind=secondmate' \
     'mode=secondmate' \
     'backend=tmux' \

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# tests/secondmate-helpers.sh - shared fixtures and mocks for the secondmate
-# suites (fm-secondmate-lifecycle-e2e and fm-secondmate-safety).
-#
-# These mocks encode secondmate-lifecycle behavior (fake tmux that logs window
-# ops, fake treehouse that leases/returns homes, fake no-mistakes that records
-# init/doctor), so they live here rather than in the generic tests/lib.sh. The
-# generic git/identity/meta primitives come from lib.sh, which this file pulls in.
+# Shared secondmate fixtures: logged tmux windows, durable treehouse leases,
+# and no-mistakes init/doctor recordings. Generic primitives: tests/lib.sh.
+# Listed panes default to live Claude; command probes can override it.
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -112,6 +108,7 @@ EOF
   display-message)
     case "$*" in
       *'#{cursor_y}'*) printf '0\n' ;;
+      *'#{pane_current_command}'*) printf '%s\n' "${FM_FAKE_TMUX_CURRENT_COMMAND-claude}" ;;
       *'#{pane_id}'*) printf '%%901\n' ;;
       *) printf 'firstmate\n' ;;
     esac
