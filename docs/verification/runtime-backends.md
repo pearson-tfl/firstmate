@@ -1137,7 +1137,28 @@ The actual launch also runs through cswap with `--share-history`, rather than la
 For a non-default account the prepared root is signed in and `claude auth status --json` there reports the email cswap lists for that number; for the default login's account cswap runs plain `claude`, so the prepared root is empty and the launch unsets `CLAUDE_CONFIG_DIR`.
 Claude keys its macOS Keychain lookup to `USER`, so a read of the served account with `USER` cleared reports `loggedIn: false` for a root that is signed in.
 
-Verified 2026-10-31 on cswap 0.27.0b1+estate.1 and Claude Code 2.1.316 on macOS.
+Verified the preparation-API path on 2026-12-11 on macOS with Claude Code 2.1.345 and cswap 0.27.0b1+estate.1, estate commit `ede51859e7e8846ce7195650ad59e7c0ac09c46f`, staged on `PATH`.
+The version string alone does not identify a cswap build; capability discovery uses its help output.
+Command:
+
+```bash
+MAC_REASON='login: Mac credential-store live guard' FM_ACCOUNT_RULES_LIVE_E2E=1 FM_ACCOUNT_RULES_LIVE_ACCOUNT=9 bash bin/fm-test-run.sh tests/fm-account-rules-live-e2e.test.sh
+```
+
+Guard output:
+
+```text
+ok - cswap cswap 0.27.0b1+estate.1: the real account list parses and the rules pick the one allowed account
+ok - cswap cswap 0.27.0b1+estate.1, claude 2.1.345 (Claude Code): account 9's root serves that account's own login
+ok - cswap cswap 0.27.0b1+estate.1: the default login's account runs on the default login
+ok - the default login stayed on account 1
+# all fm-account-rules live tests passed
+```
+
+The Linux profile-discovery and real sign-in boundary also passed on the same cswap commit and Claude version for account 11.
+The Linux rules-ranking guard was not established: its live usage feed returned no usable readings, so the selection correctly refused.
+
+Verified the legacy path on 2026-10-31 on cswap 0.27.0b1+estate.1 and Claude Code 2.1.316 on macOS.
 
 ```sh
 FM_ACCOUNT_RULES_LIVE_E2E=1 FM_ACCOUNT_RULES_LIVE_ACCOUNT=5 bash tests/fm-account-rules-live-e2e.test.sh
