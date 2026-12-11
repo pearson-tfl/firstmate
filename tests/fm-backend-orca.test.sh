@@ -1019,8 +1019,8 @@ test_resume_removes_the_old_tab_before_replacement() {
   # Unlike the earlier protocol-only fixture, a real create-PID record needs
   # an address whose path is the actual PTY workspace.
   awk -v "address=wt-spawn::$wt" '/^orca_worktree_id=/{print "orca_worktree_id=" address; next} {print}' \
-    "$state/$id.meta" > "$state/$id.meta.next" \
-    && mv "$state/$id.meta.next" "$state/$id.meta" || fail 'prepare canonical workspace identity'
+    "$state/$id.meta" > "$state/$id.meta.next" || fail 'prepare canonical workspace identity'
+  mv "$state/$id.meta.next" "$state/$id.meta" || fail 'publish canonical workspace identity'
   orca_case restored-shell
   cat > "$FB/orca" <<'SH'
 #!/usr/bin/env bash
