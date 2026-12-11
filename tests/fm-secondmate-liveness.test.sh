@@ -27,9 +27,9 @@
 #     already did).
 #   - The sweep is skipped entirely under FM_BOOTSTRAP_DETECT_ONLY=1 (the
 #     read-only session path), matching the other mutating sweeps.
-#   - The sweep is naturally scoped to the primary: with no kind=secondmate
-#     meta present (a secondmate's own state/ never holds one, since
-#     secondmates never spawn secondmates), it is a silent no-op.
+#   - With no kind=secondmate meta, the sweep performs no endpoint work.
+#     An empty home with no pending bot mail is silent; retired mail is owned
+#     independently by fm-bot-alert-lib.sh.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1119,18 +1119,17 @@ test_sweep_skipped_under_detect_only() {
 test_sweep_noop_with_no_secondmate_meta() {
   local w fb tmuxfb log out
   w=$(new_world sweep-no-secondmates)
-  # No add_sm_home call: this state/ dir looks exactly like what a
-  # secondmate's OWN home always has (secondmates never spawn secondmates),
-  # proving the sweep's primary-only scoping falls out naturally.
+  # No add_sm_home call and no pending mail: this empty home has neither
+  # endpoint work nor a delivery backlog.
   fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
   log="$w/calls.log"; : > "$log"
 
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
 
   assert_not_contains "$out" "SECONDMATE_LIVENESS:" \
-    "with no kind=secondmate meta present, the sweep must print nothing"
+    "with no secondmate metadata or pending mail, the sweep must print nothing"
   [ ! -s "$log" ] || fail "with no secondmate meta, no endpoint should ever be touched: $(cat "$log")"
-  pass "sweep: a silent no-op with no kind=secondmate meta present (a secondmate home's own natural scoping)"
+  pass "sweep: an empty home without secondmate metadata or pending mail is silent"
 }
 
 # --- library level: the watcher's poll-mode remote probe ---------------------

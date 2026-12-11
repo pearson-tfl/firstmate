@@ -772,8 +772,8 @@ secondmate_liveness_sweep() {
   # adding the missing-session path the original bare-shell and Herdr-husk sweep
   # lacked.
   # A meta with no window remains owned by secondmate-provisioning recovery.
-  # Secondmate homes never contain kind=secondmate meta, so this is naturally a
-  # primary-only no-op there. The probe/relaunch mechanics live in
+  # Without secondmate records there is no endpoint work; retired mail still
+  # drains below. The probe/relaunch mechanics live in
   # bin/fm-secondmate-liveness-lib.sh; this sweep keeps the reporting.
   [ -d "$STATE" ] || return 0
   local meta id remote_host label __fm_timing_stamp parallel=0
