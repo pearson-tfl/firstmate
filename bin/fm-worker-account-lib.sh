@@ -619,8 +619,13 @@ fm_account_rules_profile() {
   done
   # Capability absence alone permits the legacy interception. A broken help
   # command, failed preparation or malformed response must never fall back.
-  help=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run --help 2>"$probe/err" </dev/null)
+  help=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run --help 2>&1 </dev/null)
   rc=$?
+  printf '%s\n' "$help" > "$probe/err"
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$help" | grep -Eiq -- '^[[:space:]]*usage:[[:space:]]+(cswap|claude-swap)[[:space:]]+run([[:space:]]|$)'; then
+    echo 'unreadable cswap run --help; refusing legacy profile probe' > "$probe/err"
+    rc=1
+  fi
   if [ "$rc" -eq 0 ]; then
     if printf '%s\n' "$help" | grep -Eq -- '^[[:space:]]*--prepare-only([[:space:],]|$)'; then
       fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run "$num" --share-history --prepare-only --json \

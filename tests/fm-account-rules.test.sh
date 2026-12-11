@@ -79,7 +79,14 @@ modern_cswap() {
   mv "$FAKEBIN/cswap" "$FAKEBIN/cswap-legacy"
   cat > "$FAKEBIN/cswap" <<SH
 #!/usr/bin/env bash
-if [ "\${1:-}" = run ] && [ "\${2:-}" = --help ]; then echo '--prepare-only --json'; exit 0; fi
+if [ "\${1:-}" = run ] && [ "\${2:-}" = --help ]; then
+  [ ! -e '$CASE/help-failed' ] || exit 19
+  [ ! -e '$CASE/help-empty' ] || exit 0
+  [ ! -e '$CASE/help-invalid' ] || { echo 'unrelated output'; exit 0; }
+  if [ -e '$CASE/help-stderr' ]; then exec 1>&2; fi
+  printf 'usage: cswap run account\n  --prepare-only --json\n'
+  exit 0
+fi
 if [ "\${1:-}" = run ]; then
   num=\$2
   if [ "\${4:-}" != --prepare-only ] || [ "\${5:-}" != --json ]; then
@@ -117,12 +124,17 @@ test_modern_preparation_uses_selected_root_and_default() {
   out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '. "$1/bin/fm-worker-account-lib.sh"; fm_account_rules_profile 1 claude' _ "$ROOT_DIR"); rc=$?
   expect_code 0 "$rc" 'default login preparation succeeds'
   [ -z "$out" ] || fail 'default login must return an empty root'
+  : > "$CASE/help-stderr"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '. "$1/bin/fm-worker-account-lib.sh"; fm_account_rules_profile 4 claude' _ "$ROOT_DIR"); rc=$?
+  expect_code 0 "$rc" 'readable help on stderr still advertises preparation'
+  assert_equals "$CASE/sessions/4" "$out" 'stderr capability help selects the modern root'
+  assert_absent "$CASE/legacy-attempts" 'stderr help must never trigger interception'
   pass 'modern preparation selects its explicit root and preserves the default login'
 }
 
 test_modern_failures_do_not_fall_back_or_launch() {
   local out rc mode id
-  for mode in api-refused api-malformed signed-out-4; do
+  for mode in api-refused api-malformed signed-out-4 help-failed help-empty help-invalid; do
     id="modern-$mode"
     new_case "$id"
     fm_test_cswap_accounts "$CASE" 1 1:90:90 4:0:0
@@ -135,7 +147,7 @@ test_modern_failures_do_not_fall_back_or_launch() {
     assert_absent "$HOME_DIR/state/$id.meta" 'a failed account must not publish a seat'
     [ ! -s "$CASE/launch.log" ] || fail 'failed login must not start a worker'
   done
-  pass 'modern refusal, malformed response and signed-out profile fail closed without legacy fallback'
+  pass 'modern refusal, malformed response, signed-out profile and unreadable help fail closed without legacy fallback'
 }
 
 test_a_stale_stored_login_is_not_treated_as_signed_in() {
