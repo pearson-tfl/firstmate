@@ -832,16 +832,12 @@ test_secondmate_no_projects_charter() {
     "secondmate charter did not distinguish main from the captain"
   assert_grep 'When the captain types into this pane, follow this home' "$brief" \
     "secondmate charter lost its pane-relay rule"
-  assert_grep "a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label added under the agents' GitHub login, so the project's bot wakes, and only for a genuine decision" "$brief" \
-    "secondmate charter did not route genuine issue decisions to the tracker"
-  assert_grep 'Any other issue question is decided here and recorded on the issue.' "$brief" \
-    "secondmate charter did not keep non-decision issue questions local"
-  assert_grep 'Updates for the captain follow this home' "$brief" \
+  assert_grep 'so bot:{BOT} wakes' "$brief" \
+    "secondmate charter did not route genuine issue decisions to the named bot"
+  assert_grep 'Updates follow that file' "$brief" \
     "secondmate charter did not send captain updates under Captain channel"
-  assert_grep "File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\`" "$brief" \
-    "secondmate charter did not replace captain holds"
-  assert_grep "the tracker issue with ready-for-human replaces that hold, and work it still blocks takes a plain hold (\`captain-hold-lifecycle\`)." "$brief" \
-    "secondmate charter did not give still-blocked work a plain hold"
+  assert_grep 'Scripts publish facts' "$brief" \
+    "secondmate charter lost script-published parent-channel facts"
   assert_no_grep 'in this home it IS the captain' "$brief" \
     "secondmate charter still equates the parent channel with the captain"
   assert_no_grep 'a task you hold for the captain and its answer' "$brief" \
@@ -870,6 +866,44 @@ test_secondmate_no_projects_charter() {
   expect_code 1 "$status" "--no-projects on a ship brief must fail"
 
   pass "fm-brief.sh: --no-projects scaffolds a project-less charter and guards misuse"
+}
+
+test_secondmate_charter_names_paired_bot() {
+  local home brief
+  home="$TMP_ROOT/paired-bot-home"
+  mkdir -p "$home/data"
+
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='Run Signal as its project manager.' \
+    FM_SECONDMATE_BOT='vc-virtuoso' \
+    "$ROOT/bin/fm-brief.sh" signal-pm --secondmate --no-projects >/dev/null 2>&1
+  brief="$home/data/signal-pm/brief.md"
+  assert_grep 'so bot:vc-virtuoso wakes' "$brief" \
+    "Mac charter did not name the paired bot on the ready-for-human path"
+  assert_grep 'add ready-for-human as jeptech-looper' "$brief" \
+    "Mac charter dropped the seat's own ready-for-human label step"
+  assert_no_grep "so the project's bot wakes" "$brief" \
+    "Mac charter still used the generic project-bot wording"
+  assert_no_grep 'Your parent seat is' "$brief" \
+    "Mac charter named a parent seat"
+  assert_no_grep 'needs the ready-for-human label' "$brief" \
+    "Mac charter used the overflow parent-channel label line"
+
+  mkdir -p "$home/data"
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='Run Hetzner overflow lanes for Signal.' \
+    FM_SECONDMATE_BOT='vc-virtuoso' FM_SECONDMATE_PARENT='signal-pm' \
+    "$ROOT/bin/fm-brief.sh" signalhetzner --secondmate --no-projects >/dev/null 2>&1
+  brief="$home/data/signalhetzner/brief.md"
+  assert_grep 'Your parent seat is signal-pm.' "$brief" \
+    "overflow charter did not name its parent seat"
+  assert_grep 'for signal-pm: <issue link> needs the ready-for-human label' "$brief" \
+    "overflow charter did not use the parent-channel label line"
+  assert_grep 'signal-pm adds the label or mails bot:vc-virtuoso.' "$brief" \
+    "overflow charter did not name the parent seat mailing its bot"
+  assert_no_grep 'add ready-for-human as jeptech-looper' "$brief" \
+    "overflow charter still told the seat to add the label itself"
+  assert_no_grep "so the project's bot wakes" "$brief" \
+    "overflow charter still used the generic project-bot wording"
+  pass "fm-brief.sh: secondmate charter names the paired bot and overflow parent"
 }
 
 test_secondmate_marked_request_reporting_contract() {
@@ -1407,7 +1441,7 @@ test_worker_role_scope() {
   assert_no_grep '# Current worker role contract' "$brief" "secondmate received the worker exception"
   assert_no_grep 'do not adopt the supervisor identity' "$brief" "secondmate received the worker exception"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'Read the complete local `.agents/firstmate-supervisor.md` selected by `AGENTS.md` before any other action' "$brief" "secondmate lost its supervisor contract"
+  assert_grep '`.agents/firstmate-supervisor.md` is your job description (`AGENTS.md` selects it)' "$brief" "secondmate lost its supervisor contract"
   assert_grep 'That file is your parent channel' "$brief" "secondmate lost its parent channel"
   pass "fm-brief: scaffolds leave the worker role scope to the launch boundary and keep the secondmate contract"
 }
@@ -1789,6 +1823,7 @@ test_herdr_lab_omission_is_loud_for_ship_and_scout
 test_documented_global_replace_leaves_the_herdr_gate_intact
 test_herdr_lab_contract_applies_to_scouts_but_not_secondmates
 test_secondmate_no_projects_charter
+test_secondmate_charter_names_paired_bot
 test_secondmate_marked_request_reporting_contract
 test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds

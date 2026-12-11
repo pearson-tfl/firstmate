@@ -6,6 +6,8 @@
 #   (home: ...; scope: ...; projects: ...; added YYYY-MM-DD)
 # A remote record adds its host placement before the existing fields:
 #   (host: ...; root: ...; home: ...; scope: ...; projects: ...; added YYYY-MM-DD)
+# Optional pairing fields follow `added`, in this order, both omitted on a
+# legacy line: `; bot: <name>` then, for an overflow seat, `; parent: <id>`.
 # Summary text and scope text are natural language and may contain parentheses
 # and semicolons, so field boundaries are anchored to the suffix markers rather
 # than to the first incidental punctuation.
@@ -18,6 +20,8 @@ SECONDMATE_REGISTRY_HOME=
 SECONDMATE_REGISTRY_SCOPE=
 SECONDMATE_REGISTRY_PROJECTS=
 SECONDMATE_REGISTRY_ADDED=
+SECONDMATE_REGISTRY_BOT=
+SECONDMATE_REGISTRY_PARENT=
 SECONDMATE_REGISTRY_REMOTE=0
 SECONDMATE_REGISTRY_LINE=
 SECONDMATE_REGISTRY_MATCH_HOST=
@@ -33,8 +37,8 @@ secondmate_reply_lifecycle_lock_path() { printf '%s/.remote-reply-lifecycle-%s.l
 
 secondmate_registry_parse_line() {
   local line=$1
-  local local_re='^- ([A-Za-z0-9._-]+) - (.+) \(home:[[:space:]]*([^;)]*);[[:space:]]*scope:[[:space:]]*(.*);[[:space:]]*projects:[[:space:]]*([^;)]*);[[:space:]]*added[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2})\)[[:space:]]*$'
-  local remote_re='^- ([A-Za-z0-9._-]+) - (.+) \(host:[[:space:]]*([^;)]*);[[:space:]]*root:[[:space:]]*([^;)]*);[[:space:]]*home:[[:space:]]*([^;)]*);[[:space:]]*scope:[[:space:]]*(.*);[[:space:]]*projects:[[:space:]]*([^;)]*);[[:space:]]*added[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2})\)[[:space:]]*$'
+  local local_re='^- ([A-Za-z0-9._-]+) - (.+) \(home:[[:space:]]*([^;)]*);[[:space:]]*scope:[[:space:]]*(.*);[[:space:]]*projects:[[:space:]]*([^;)]*);[[:space:]]*added[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2})(;[[:space:]]*bot:[[:space:]]*([^;)]*))?(;[[:space:]]*parent:[[:space:]]*([^;)]*))?\)[[:space:]]*$'
+  local remote_re='^- ([A-Za-z0-9._-]+) - (.+) \(host:[[:space:]]*([^;)]*);[[:space:]]*root:[[:space:]]*([^;)]*);[[:space:]]*home:[[:space:]]*([^;)]*);[[:space:]]*scope:[[:space:]]*(.*);[[:space:]]*projects:[[:space:]]*([^;)]*);[[:space:]]*added[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2})(;[[:space:]]*bot:[[:space:]]*([^;)]*))?(;[[:space:]]*parent:[[:space:]]*([^;)]*))?\)[[:space:]]*$'
   SECONDMATE_REGISTRY_ID=
   SECONDMATE_REGISTRY_SUMMARY=
   SECONDMATE_REGISTRY_HOST=
@@ -43,6 +47,8 @@ secondmate_registry_parse_line() {
   SECONDMATE_REGISTRY_SCOPE=
   SECONDMATE_REGISTRY_PROJECTS=
   SECONDMATE_REGISTRY_ADDED=
+  SECONDMATE_REGISTRY_BOT=
+  SECONDMATE_REGISTRY_PARENT=
   SECONDMATE_REGISTRY_REMOTE=0
   # Parse the legacy local form first so summary prose that happens to mention
   # remote field names cannot change an existing route's placement semantics.
@@ -53,6 +59,8 @@ secondmate_registry_parse_line() {
     SECONDMATE_REGISTRY_SCOPE=${BASH_REMATCH[4]}
     SECONDMATE_REGISTRY_PROJECTS=${BASH_REMATCH[5]}
     SECONDMATE_REGISTRY_ADDED=${BASH_REMATCH[6]}
+    SECONDMATE_REGISTRY_BOT=${BASH_REMATCH[8]:-}
+    SECONDMATE_REGISTRY_PARENT=${BASH_REMATCH[10]:-}
   elif [[ "$line" =~ $remote_re ]]; then
     SECONDMATE_REGISTRY_ID=${BASH_REMATCH[1]}
     SECONDMATE_REGISTRY_SUMMARY=${BASH_REMATCH[2]}
@@ -62,6 +70,8 @@ secondmate_registry_parse_line() {
     SECONDMATE_REGISTRY_SCOPE=${BASH_REMATCH[6]}
     SECONDMATE_REGISTRY_PROJECTS=${BASH_REMATCH[7]}
     SECONDMATE_REGISTRY_ADDED=${BASH_REMATCH[8]}
+    SECONDMATE_REGISTRY_BOT=${BASH_REMATCH[10]:-}
+    SECONDMATE_REGISTRY_PARENT=${BASH_REMATCH[12]:-}
     SECONDMATE_REGISTRY_REMOTE=1
   else
     return 1
@@ -98,6 +108,8 @@ secondmate_registry_field() {
     home) printf '%s\n' "$SECONDMATE_REGISTRY_HOME" ;;
     scope) printf '%s\n' "$SECONDMATE_REGISTRY_SCOPE" ;;
     projects) printf '%s\n' "$SECONDMATE_REGISTRY_PROJECTS" ;;
+    bot) printf '%s\n' "$SECONDMATE_REGISTRY_BOT" ;;
+    parent) printf '%s\n' "$SECONDMATE_REGISTRY_PARENT" ;;
     remote) printf '%s\n' "$SECONDMATE_REGISTRY_REMOTE" ;;
     *) return 1 ;;
   esac

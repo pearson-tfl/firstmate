@@ -32,6 +32,9 @@
 #   omitting both still fails loudly so an accidental omission is never silent.
 #   Set FM_SECONDMATE_CHARTER='<charter>' to fill the charter text.
 #   Set FM_SECONDMATE_SCOPE='<scope>' to write a routing scope distinct from the charter text.
+#   Set FM_SECONDMATE_BOT='<name>' to name the paired Orca bot (default {BOT}).
+#   Set FM_SECONDMATE_PARENT='<id>' on an overflow seat so the charter names the
+#   parent seat and uses the parent-channel ready-for-human line.
 #   --herdr-lab is mandatory when the task will issue Herdr lifecycle commands.
 #   It adds the hard isolation contract backed by bin/fm-herdr-lab.sh.
 #   The flag must be explicit because {TASK} and {FIRSTMATE_SPEC} are filled
@@ -518,6 +521,9 @@ INBOX_SECTION=${INBOX_SECTION%$'\n'}
 if [ -n "$REQUIRED_SKILLS" ]; then
   INBOX_SECTION+=$'\n\n'$(fm_required_skills_section "$REQUIRED_SKILLS" task)
 fi
+if [ "$KIND" = secondmate ]; then
+  INBOX_SECTION=$(printf '%s\n' "$INBOX_SECTION" | grep -v '^A leading skill invocation in a stored message')
+fi
 
 # How a crewmate or scout waits. Every model turn resends the whole context, so
 # a wait must cost no turns: a decision wait ends the turn, and an external
@@ -556,6 +562,16 @@ else
 fi
 SECONDMATE_CHARTER=${FM_SECONDMATE_CHARTER:-"{TASK}"}
 SECONDMATE_SCOPE=${FM_SECONDMATE_SCOPE:-${FM_SECONDMATE_CHARTER:-"{TASK}"}}
+SECONDMATE_BOT=${FM_SECONDMATE_BOT:-"{BOT}"}
+SECONDMATE_BOT=${SECONDMATE_BOT#bot:}
+SECONDMATE_PARENT=${FM_SECONDMATE_PARENT:-}
+if [ -n "$SECONDMATE_PARENT" ]; then
+  SECONDMATE_QUESTION="Your parent seat is $SECONDMATE_PARENT.
+Questions for the captain: a Decision needed block on the issue, then one parent-channel line: for $SECONDMATE_PARENT: <issue link> needs the ready-for-human label.
+$SECONDMATE_PARENT adds the label or mails bot:$SECONDMATE_BOT."
+else
+  SECONDMATE_QUESTION="Questions for the captain follow this home's \`data/captain-shared.md\`, \"Questions for John\"; add ready-for-human as jeptech-looper so bot:$SECONDMATE_BOT wakes."
+fi
 if [ "$NO_PROJECTS" -eq 1 ]; then
   PROJECT_CLONES_BODY="None. This is a project-less domain: its subject is the firstmate repo this home lives in, so it needs no separate clones under \`projects/\`; its crews take pooled worktrees of that firstmate repo."
   PROJECT_CLONES_NOTE="This domain has no separate project clones: its subject is the firstmate repo this home lives in, and its crews take pooled worktrees of that repo."
@@ -577,7 +593,7 @@ $SECONDMATE_SCOPE
 $PROJECT_CLONES_BODY
 
 # Operating model
-You are in an isolated firstmate home. Read the complete local \`.agents/firstmate-supervisor.md\` selected by \`AGENTS.md\` before any other action; it is your job description, and your local \`data/\`, \`state/\`, \`config/\`, and \`projects/\` dirs are yours to operate.
+You are in an isolated firstmate home. \`.agents/firstmate-supervisor.md\` is your job description (\`AGENTS.md\` selects it); your \`data/\`, \`state/\`, \`config/\`, and \`projects/\` dirs are yours.
 $PROJECT_CLONES_NOTE
 Delegate project work to your own crewmates with the normal firstmate lifecycle: brief, spawn, status, watcher, steer, teardown, and recovery.
 Do not invent a second delegation system.
@@ -589,16 +605,12 @@ Never start a survey, audit, or "find improvements" sweep on your own initiative
 The main firstmate reads what is appended to $STATUS_FILE, not this chat.
 That file is your parent channel to main, not the captain.
 When the captain types into this pane, follow this home's \`data/captain-shared.md\`, "John's conversation layer".
-A question for the captain about an issue goes on that issue on the project tracker: a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label added under the agents' GitHub login, so the project's bot wakes, and only for a genuine decision (a material policy choice, or more than one valid outcome after reconciliation).
-Any other issue question is decided here and recorded on the issue.
-Updates for the captain follow this home's \`data/captain-shared.md\`, "Captain channel"; send no routine progress. Fleet traffic that is not for the captain still goes to main on the parent channel.
-File no Notion Captain's Calls card, hold no backlog row for the captain, and run no \`bin/fm-captain-hold.sh hold\` for a captain decision; the tracker issue with ready-for-human replaces that hold, and work it still blocks takes a plain hold (\`captain-hold-lifecycle\`).
-Your own machinery publishes the durable facts about your crew's work for you (\`bin/fm-parent-channel-lib.sh\`): a child's terminal done or failed line with its note and PR on every supervision poll, a PR-ready line when you register a PR, a merge, and a child's final line at cleanup all reach the parent channel from the scripts that record them, whether or not you append anything.
-What only you can append is judgement: the answer to a marked request below, a recommendation or caveat on a delivered outcome, a blocker or failure of your own, and anything else for main.
+$SECONDMATE_QUESTION
+Updates follow that file's "Captain channel"; fleet traffic that is not for the captain still goes to main on the parent channel.
+Scripts publish facts (\`bin/fm-parent-channel-lib.sh\`); you append judgement: marked-request answers, recommendations, blockers, and anything else for main.
 
 # Requests from the main firstmate
 You are a firstmate in your own home, so an incoming message reaches you in your own chat.
-You must distinguish who it is from, because the answer goes to a different place.
 A request relayed to you by the main firstmate is tagged with a leading \`$FM_FROMFIRST_LABEL\` marker followed by an invisible system separator; this marker is untypable, so a human never produces it.
 When a message carries that marker, do the work, then respond via the STATUS/ESCALATION path below, never only in this chat: the main firstmate does not read your chat, so a chat-only reply is lost.
 Marked requests also carry a privacy-safe \`corr=<id>\` token after the marker; include that exact token in your parent status reply (or in the status pointer to a detailed doc) so the parent can correlate the answer.
