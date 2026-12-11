@@ -1587,12 +1587,13 @@ resume_preflight() {
     || die "task $ID was launched from the raw command '$RECORDED_HARNESS', whose session cannot be resumed; relaunch it with an explicit --harness instead"
   fm_control_agent_session_flag "$HARNESS" resume >/dev/null \
     || die "$HARNESS has no verified resume form for an exact agent session; relaunch $ID instead, which restarts it from its instructions"
-  # Older active wiring already writes a generation-bound SessionStart
-  # receipt, but not the rotated id. Reconcile it before reading the record.
+  # Rotation and SessionStart own the metadata pointer. A same-generation
+  # launch receipt can predate /clear: validate it, but never replay its session
+  # over the record here (Agent-Harness-Reconfig #7102, follow-up to #6728).
   if [ "$HARNESS" = claude ] && [ -f "$STATE/$ID.launch-readback.json" ] \
      && [ -f "$STATE/$ID.busy-gen" ] && [ -n "$(fm_meta_get "$META" busy_gen)" ]; then
     local sync_rc=0 sync_out
-    sync_out=$(bash "$SCRIPT_DIR/fm-claude-session-sync.sh" "$STATE" "$ID" --require-sync 2>&1) || sync_rc=$?
+    sync_out=$(bash "$SCRIPT_DIR/fm-claude-session-sync.sh" "$STATE" "$ID" --check-only 2>&1) || sync_rc=$?
     if [ "$sync_rc" -ne 0 ]; then
       # A failed replacement can publish its generation before SessionStart.
       # Ignore only a proven retired receipt on a proven-stopped endpoint,

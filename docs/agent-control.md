@@ -67,7 +67,7 @@ Removing a worktree, closing an endpoint, or discarding work stays with [`bin/fm
 
 **`resume` acts only on an exact recorded session.**
 Fresh Claude Code, Pi, and pi-signed launches pass a minted session id and record it as `agent_session_id=` ([`fm_control_agent_session_flag`](../bin/fm-control-lib.sh) owns the per-adapter flags).
-Claude's generation-bound SessionStart receipt refreshes that record after native `/clear`; control preflight also reconciles receipts from older active wiring through [`fm-claude-session-sync.sh`](../bin/fm-claude-session-sync.sh).
+Claude's native SessionStart hook refreshes that record through [`fm-claude-session-sync.sh`](../bin/fm-claude-session-sync.sh); resume/account preflight validates the receipt without replaying it, preserving the authoritative `agent_session_id` that rotation may have updated since launch.
 `resume` is the relaunch transaction below onto that recorded session: Claude Code reopens it with `--resume <id>` and Pi with `--session-id <id>`, in the same endpoint and worktree, keeping the recorded harness, model, and effort.
 The resumed session already holds its brief and conversation, so the brief is not rewritten; the inbox check and any `--note` become its first prompt instead.
 An agent already stopped with `exit` is simply launched again on its session.

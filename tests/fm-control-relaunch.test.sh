@@ -3992,6 +3992,38 @@ test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model() {
   pass "secondmate relaunch, resume, and fm-spawn --relaunch launch the configured pin over a stale Fable journal"
 }
 
+# Rotation owns agent_session_id in the seat record; the launch receipt can
+# legitimately still describe the pre-/clear conversation in the same process.
+test_secondmate_resume_keeps_the_rotated_session() {
+  local dir sm gen out rc lit id=rs-rotated
+  local old=6cb92483-1111-4222-8333-444455556666
+  local current=270a83df-1111-4222-8333-444455556666
+  dir=$(new_move_seat resume-rotated "$id" "$old")
+  sm=$(meta_field "$dir" "$id" worktree)
+  gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" "$id") || fail 'arm rotation fixture'
+  printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/$id.meta"
+  printf '{"session_id":"%s","cwd":"%s"}\n' "$old" "$sm" \
+    | python3 "$ROOT/bin/fm-launch-verify.py" record-claude "$dir/home/state/$id.launch-readback.json" "$gen" \
+    || fail 'record pre-rotation SessionStart'
+  # Match self-rotate's pointer update, without altering the launch receipt.
+  python3 - "$dir/home/state/$id.meta" "$current" <<'PY' || fail 'rotate seat pointer'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+rows = path.read_text().splitlines()
+path.write_text('\n'.join('agent_session_id=' + sys.argv[2] if row.startswith('agent_session_id=') else row
+                          for row in rows) + '\n')
+PY
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 0 "$rc" "rotated secondmate resume should succeed: $out"
+  assert_contains "$out" "session=$current" "resume must report the post-rotation conversation, not the launch receipt: $out"
+  lit=$(cat "$dir/fake/literal")
+  assert_contains "$lit" "--resume '$current'" 'the replacement must reopen the rotated session'
+  assert_not_contains "$lit" "--resume '$old'" 'the pre-rotation session must not be reopened'
+  assert_equals "$current" "$(meta_field "$dir" "$id" agent_session_id)" 'resume must preserve the rotation-owned pointer'
+  pass 'secondmate resume keeps the rotated session despite a same-generation pre-rotation launch receipt'
+}
+
 test_resume_of_a_stopped_agent_relaunches_its_session() {
   local dir out rc id=rs-stopped sid=0f9e8d7c-1111-4222-8333-444455557777
   dir=$(new_case resume-stopped "$id")
@@ -4878,6 +4910,7 @@ test_away_branch_relaunch_accepts_existing_dispatchable_items
 test_relaunch_fixes_a_fresh_session_id_in_launch_and_record
 test_pi_relaunch_fixes_a_fresh_session_id
 test_resume_returns_the_recorded_session
+test_secondmate_resume_keeps_the_rotated_session
 test_secondmate_plugins_survive_relaunch_and_resume
 test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model
 test_resume_of_a_stopped_agent_relaunches_its_session

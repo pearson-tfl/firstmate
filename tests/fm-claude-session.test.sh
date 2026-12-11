@@ -141,6 +141,9 @@ printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s/%s.jsonl"}\n' \
   "$sid" "$TMP_ROOT/wt" "$TMP_ROOT" "$sid" \
   | python3 "$ROOT/bin/fm-launch-verify.py" record-claude "$TMP_ROOT/state/rotated.launch-readback.json" "$gen" \
   || fail 'record rotated SessionStart'
+cp "$TMP_ROOT/state/rotated.meta" "$TMP_ROOT/pre-sync-meta"
+bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated --check-only || fail 'check rotated receipt'
+cmp -s "$TMP_ROOT/pre-sync-meta" "$TMP_ROOT/state/rotated.meta" || fail 'receipt check overwrote the authoritative pointer'
 bash "$ROOT/bin/fm-claude-session-sync.sh" "$TMP_ROOT/state" rotated || fail 'sync rotated session'
 assert_grep "agent_session_id=$sid" "$TMP_ROOT/state/rotated.meta" 'record follows current SessionStart'
 assert_grep 'custom=keep' "$TMP_ROOT/state/rotated.meta" 'sync preserves unrelated record fields'
@@ -163,9 +166,10 @@ try:
     command = ['bash', str(root / 'bin/fm-claude-session-sync.sh'), str(tmp / 'state'), 'rotated']
     hook = subprocess.run(command, capture_output=True, text=True)
     assert hook.returncode == 0, hook.stderr
-    control = subprocess.run(command + ['--require-sync'], capture_output=True, text=True)
-    assert control.returncode == 75 and 'lock' in control.stderr, control.stderr
-    assert meta.read_bytes() == original
+    for mode in ('--require-sync', '--check-only'):
+        control = subprocess.run(command + [mode], capture_output=True, text=True)
+        assert control.returncode == 75 and 'lock' in control.stderr, control.stderr
+        assert meta.read_bytes() == original
 finally:
     (lock / 'pid').unlink()
     lock.rmdir()
@@ -181,9 +185,10 @@ try:
         record = json.loads(receipt_bytes)
         record['generation'] = generation
         receipt.write_text(json.dumps(record))
-        result = subprocess.run(command + ['--require-sync'], capture_output=True, text=True)
-        assert result.returncode == expected, (generation, result.returncode, result.stderr)
-        assert meta.read_bytes() == original
+        for mode in ('--require-sync', '--check-only'):
+            result = subprocess.run(command + [mode], capture_output=True, text=True)
+            assert result.returncode == expected, (generation, mode, result.returncode, result.stderr)
+            assert meta.read_bytes() == original
 finally:
     receipt.write_bytes(receipt_bytes)
 PY

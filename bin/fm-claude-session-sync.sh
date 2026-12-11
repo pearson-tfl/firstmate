@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# fm-claude-session-sync.sh <state-dir> <id> [--require-sync]
-# Refresh agent_session_id from this incarnation's Claude SessionStart receipt.
-# Called after record-claude and before control resume/account preflight, so
-# /clear follows the new conversation even for already-running older wiring.
+# fm-claude-session-sync.sh <state-dir> <id> [--require-sync|--check-only]
+# Refresh agent_session_id after record-claude publishes a native SessionStart.
+# Control resume/account uses --check-only: validate incarnation and receipt
+# without publishing its session. Rotation can have repointed the metadata
+# since that receipt; only the live hook may publish a newly observed session.
 # Never guess from cwd alone or argv's original --session-id. A held metadata
-# lock is a harmless deferral: spawn may still own it while waiting for this
-# very hook. Control passes --require-sync and refuses that deferral before
-# stopping anything, rather than using a potentially stale conversation id.
-# Exit 0=updated/unchanged/hook-deferred; 75=required sync locked;
+# lock is a harmless hook deferral: spawn may own it while waiting for this
+# very hook. --require-sync and --check-only refuse that deferral; the former
+# publishes the receipt, the latter leaves the authoritative pointer untouched.
+# Exit 0=updated/unchanged/checked/hook-deferred; 75=required check/sync locked;
 # 76=receipt from a retired generation; 1=invalid arguments/state/publication.
 set -u
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +20,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 STATE=${1:-}
 ID=${2:-}
-case "$#:${3:-}" in 2:|3:--require-sync) ;; *) exit 1 ;; esac
+case "$#:${3:-}" in 2:|3:--require-sync|3:--check-only) ;; *) exit 1 ;; esac
 [ -d "$STATE" ] || exit 1
 case "$ID" in ''|*[!A-Za-z0-9._-]*) exit 1 ;; esac
 META=$STATE/$ID.meta
@@ -27,7 +28,7 @@ RECEIPT=$STATE/$ID.launch-readback.json
 [ -f "$META" ] && [ ! -L "$META" ] && [ -f "$RECEIPT" ] && [ ! -L "$RECEIPT" ] || exit 1
 LOCK=$(fm_meta_lock_path "$META") || exit 1
 if ! fm_lock_try_acquire "$LOCK"; then
-  [ "${3:-}" = --require-sync ] || exit 0
+  [ -n "${3:-}" ] || exit 0
   echo 'error: Claude session synchronization deferred by a held metadata lock; retry before stopping the agent' >&2
   exit 75
 fi
@@ -80,4 +81,5 @@ except (OSError, ValueError, TypeError, AttributeError) as error:
 PY
 rc=$?
 [ "$rc" -eq 0 ] || exit "$rc"
+[ "${3:-}" != --check-only ] || exit 0
 fm_backlog_atomic_transition publish "$TMP" "$META" 'task record' "$STATE" || exit 1
