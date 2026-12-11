@@ -1238,6 +1238,7 @@ done
 printf '\n' >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$w/fakebin/orca"
+  # shellcheck disable=SC2016 # state and loop variables expand in the child bash.
   out=$(env PATH="$w/fakebin:$BASE_PATH" ORCA_CLI_COMMAND="$w/fakebin/orca" STATE="$w/home/state" FM_HOME="$w/home" \
     FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
     FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_REMOTE_RC=255 FM_TEST_BOT_LOG="$w/bot.log" \
