@@ -5541,6 +5541,18 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
 fi
 
 W="fm-$ID"
+# A restart replaces the old Orca tab as well as its agent. Reusing an idle
+# shell would retain its previous startup/resume command in Orca's saved layout.
+# All preflight has completed; removal must be proven before any replacement.
+if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = orca ] && [ "$RELAUNCH_REBIND" -eq 0 ]; then
+  if ! "$SCRIPT_DIR/fm-orca-close-empty.sh" --terminal "$RELAUNCH_TARGET" \
+      --worktree-id "$ORCA_WORKTREE_ID" --path "$RELAUNCH_WT" \
+      --process-record "$STATE/$ID.orca-process.json" >/dev/null; then
+    echo "error: task $ID's old Orca tab could not be proven removed; no replacement was opened" >&2
+    exit 1
+  fi
+  RELAUNCH_REBIND=1
+fi
 # A missing secondmate belongs in its own home's workspace, exactly as with
 # --secondmate, not in the worker reclaim layout. Keep the relaunch transaction
 # (and its absence proof) while sharing the ordinary endpoint creation below.

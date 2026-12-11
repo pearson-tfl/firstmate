@@ -78,12 +78,17 @@ A fresh terminal's local create PID and kernel birth are saved for later read-on
 Orca 1.4.271's `orca terminal create` has no option to set or clear a terminal's environment, so spawn cannot open a terminal without inherited `SSH_*` or `TMUX` (Orca help): `--command` is typed into the login shell after its startup files ran, and `--shell` applies only on Windows hosts.
 Keep those variables out of the environment the Orca runtime starts from, since every terminal inherits it.
 
-Restored-shell adoption and leftover cleanup never type a probe (real PTY shell, synthetic Orca).
-They require exact connected local placement, no listed agent, a login shell with no child or session peer bound through the terminal handle's readable kernel environment or its saved create PID/birth, and a known bare rendered prompt with no draft (real PTY shell, synthetic Orca).
+Restored-shell identification and leftover cleanup never type a probe (real PTY shell, synthetic Orca).
+They require exact connected local placement, no listed agent, a login shell with no child or session peer bound through the terminal handle's readable kernel environment or its saved create PID/birth, a known bare rendered prompt, and no native held draft outside that frame (real PTY shell, synthetic Orca).
 History above the prompt is allowed; unknown prompts, unreadable identity, jobs, and unsaved text refuse (real PTY shell, synthetic Orca).
 Unprovable terminals remain open with one durable alert per episode; only a successful empty-shell proof permits closing one (code).
 Launch-abort cleanup follows the same proof and removes a newly created task workspace only after a complete terminal inventory proves it empty (code).
 The checker header in `bin/fm-orca-agent-check.py` owns the proof interfaces; [read-only cleanup verification](verification/runtime-backends.md#orca-read-only-empty-shell-cleanup) records the evidence.
+
+`bin/fm-orca-close-empty.sh` exposes this proof-gated removal to callers outside Firstmate (real PTY shell, synthetic Orca).
+Run it outside the target terminal on its execution host; its header and `--help` own the arguments and local-routing requirements.
+The command requires a complete local visual inventory identifying one terminal pane as the whole tab, rechecks that topology after empty-shell proof, uses Orca's durable `terminal close --terminal HANDLE --tab`, and verifies both the handle and tab disappeared (code).
+Split or mixed tabs are retained rather than closing neighboring work; an acknowledgement alone never proves removal (code).
 
 ## Task shape and metadata
 
@@ -173,7 +178,7 @@ When the recorded session already runs in another terminal of the home, that rel
 A stopped seat's emptied terminal is closed only under the [read-only empty-shell policy](#shell-ownership), with its home and endpoint record retained (real PTY shell, synthetic Orca).
 
 The verified CLI exposes pin state but no tab-reordering or pinned-group mutation (Orca help).
-Relaunch and restore therefore reuse the seat's own terminal in its existing workspace, or prune proven-empty leftovers before creating a replacement; other live work is never reordered (code).
+Relaunch and resume therefore remove the identified seat's proven-empty old tab before creating its replacement in the existing workspace; proven-empty leftovers are pruned before creation, and other live work is never reordered (real PTY shell, synthetic Orca).
 A true-to-false pin transition sends one durable supervising-home alert and one native status message to `bot:firstmate`, naming the workspace and asking John to restore its original pinned group (fake Orca).
 The CLI does not expose that group's name, and Firstmate never edits Orca state files or John's pin order (code).
 
@@ -213,23 +218,25 @@ That folder fallback still requires a login argv (a leading `-`) and refuses any
 The launch-record proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).
 It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
 A missing or changed shell record does not block the live tree proof; remote terminals and terminals with live jobs stay unproven (real PTY shell, synthetic Orca for live jobs; code for remote terminals).
-A proven idle shell is preserved, an already-stopped `exit` sends nothing, and `relaunch` reuses that terminal after rechecking the proof before input (real Orca for Pi exit followed by already-stopped exit and relaunch, and for a Claude worker's typed exit and relaunch; real PTY shell, synthetic Orca for no input).
+An already-stopped `exit` sends nothing and preserves the idle shell (real Orca).
+After launch preflight succeeds, `relaunch` and `resume` remove the identified proven-empty old tab through the public removal command before creating a replacement; failed proof refuses replacement without typing into the shell (real PTY shell, synthetic Orca).
 An absent agent listing alone never licenses closing the terminal or launching a replacement (code).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
 It selects the connected local terminal in the recorded workspace that carries the exact live native harness and session identity, even while the recorded handle is still listed, and otherwise the terminal with the recorded handle; being the only terminal is not proof of seat ownership.
-A disconnected listing (`connected` false) is never a live-agent candidate and does not make that proof ambiguous; when every listed pane is disconnected, restore treats the workspace as empty so relaunch can create a replacement (code).
+A disconnected listing (`connected` false) is never a live-agent candidate and does not make that proof ambiguous (code).
+Disconnected leftovers still reach the separate cleanup proof; when their emptiness is unprovable they remain with a deduplicated alert rather than being closed (fake Orca).
 A pane that omits `connected` still refuses (code).
 Any connected terminal there with an unverified agent process refuses, since it could hold the session (real kernel process, synthetic Orca).
 A foreign pane can coexist with the identified seat, but an unrecognized shell under a new handle refuses by name without rebinding the record or receiving input (fake Orca).
 An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
-A restored idle login shell can retain history; it is reused through the normal launch and scoped workspace-trust preflight without opening another terminal (real PTY shell, synthetic Orca).
-Restored-shell adoption follows the [read-only empty-shell policy](#shell-ownership); failed proof never resumes an agent.
+A restored idle login shell can retain history; after the normal launch and scoped workspace-trust preflight, its proven-empty tab is removed before replacement (real PTY shell, synthetic Orca).
+Restored-shell cleanup follows the [read-only empty-shell policy](#shell-ownership); failed proof never resumes an agent.
 The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments, verdicts and `lsof` cwd dependency are owned by its header.
 When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
 `exit` still refuses a stale handle unless absence is proven (code).
-A refused relaunch closes the fresh terminal it opened and never the worktree (code).
+A refused relaunch attempts proof-gated cleanup of its fresh terminal and never removes the existing worktree; unprovable terminals remain recorded for recovery (code).
 
 Claude [subscription account moves](agent-control.md#claude-subscription-account-moves) preserve the exact session and draft on Orca without submitting a prompt; the [live account-move evidence](verification/runtime-backends.md#orca-claude-account-moves) covers an idle worker, not a secondmate-specific run (real Orca).
 

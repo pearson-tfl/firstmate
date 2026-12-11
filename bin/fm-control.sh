@@ -2029,8 +2029,8 @@ do_relaunch() {
   # Propagate the stop refusal explicitly: never let a later journal write
   # turn a failed stop into a successful replacement transaction.
   if [ -n "$ORCA_RESTORE_SHELL" ]; then
-    # The restored pane has no agent to exit. Closing it would discard Orca's
-    # restored pane and create the competing terminal this path avoids.
+    # The restored pane has no agent to exit. Prove it is still the same empty
+    # shell; the launch owner removes its old tab before creating a replacement.
     fm_backend_orca_restore_shell "$T" "$(fm_meta_get "$META" orca_worktree_id)" "$WT" "$HARNESS" \
       || die "restored shell changed before resume; nothing was launched"
     exit_result=restored-shell

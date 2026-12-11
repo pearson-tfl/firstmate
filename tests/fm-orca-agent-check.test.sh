@@ -194,17 +194,66 @@ if [ "${1:-}" = --cleanup-proof ]; then
 printf '%s\n' "$*" >> "$ORCA_PROOF_DIR/calls"
 case "$1 $2" in
   'terminal create') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","processId":%s,"executionHostId":"local"}}}\n' "$FM_TEST_SHELL_PID" ;;
-  'terminal list')
-    if [ -e "$ORCA_PROOF_DIR/closed" ]; then printf '{"ok":true,"result":{"terminals":[]}}\n'; else
-      printf '{"ok":true,"result":{"terminals":[{"handle":"term-shell","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$ORCA_PROOF_DIR" "$ORCA_PROOF_DIR"
-    fi ;;
+  'terminal list') python3 - <<'PY'
+import json, os
+from pathlib import Path
+p = Path(os.environ['ORCA_PROOF_DIR'])
+closed = (p / 'closed').exists()
+pane_closed = (p / 'pane-closed').exists()
+mode = os.environ.get('ORCA_PROOF_MODE', '')
+leaf = 'leaf'
+if mode == 'changed':
+    counter = p / 'layout-reads'
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if count > 1:
+        leaf = 'changed-leaf'
+terminal = dict(handle='term-shell', worktreeId=f'wt::{p}', worktreePath=str(p),
+                executionHostId='local', connected=True, orphaned=False, tabId='tab', leafId=leaf)
+pane = dict(type='terminal', handle='term-shell', tabId='tab', leafId=leaf)
+terminals = [] if closed or pane_closed else [terminal]
+if mode == 'split':
+    other = dict(terminal, handle='term-live', leafId='other')
+    terminals.append(other)
+    pane = dict(type='split', children=[pane, dict(type='terminal', handle='term-live', tabId='tab', leafId='other')])
+tabs = [] if closed else [dict(tabId='tab', panes=pane)]
+result = dict(terminals=terminals, truncated=mode == 'incomplete',
+    totalCount=len(terminals), hostScope=dict(hostIds=['local'], omittedHostIds=[]),
+    visualLayouts=[dict(worktreeId=f'wt::{p}', worktreePath=str(p), root=dict(type='group', tabs=tabs))])
+if mode == 'malformed':
+    result['visualLayouts'][0]['root'] = 'unreadable layout'
+print(json.dumps(dict(ok=True, result=result)))
+PY
+    ;;
   'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab","leafId":"leaf"}}}\n' "$ORCA_PROOF_DIR" "$ORCA_PROOF_DIR" ;;
-  'terminal read')
-    if [ -e "$ORCA_PROOF_DIR/closed" ]; then printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n'; else
-      printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["%s"]}}}\n' "${ORCA_PROOF_PROMPT:-\$}"
-    fi ;;
-  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
-  'terminal close') touch "$ORCA_PROOF_DIR/closed"; printf '{"ok":true}\n' ;;
+  'terminal read') python3 - <<'PY'
+import json, os
+from pathlib import Path
+p = Path(os.environ['ORCA_PROOF_DIR'])
+if (p / 'closed').exists() or (p / 'pane-closed').exists():
+    terminal = dict(status='exited')
+else:
+    prompt = '$ unsaved draft' if os.environ.get('ORCA_PROOF_MODE') == 'draft' else os.environ.get('ORCA_PROOF_PROMPT', '$')
+    terminal = dict(status='running', source='screen', tail=[prompt])
+if 'ORCA_PROOF_DRAFT_JSON' in os.environ:
+    terminal['draft'] = json.loads(os.environ['ORCA_PROOF_DRAFT_JSON'])
+print(json.dumps(dict(ok=True, result=dict(terminal=terminal))))
+PY
+    ;;
+  'agent list')
+    case "${ORCA_PROOF_MODE:-}" in
+      agent) printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n' ;;
+      split) printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:other","state":"working"}]}}\n' ;;
+      unreadable-agent) printf '{"ok":false,"error":{"message":"unavailable"}}\n' ;;
+      *) printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+    esac ;;
+  'terminal close')
+    case " $* " in
+      *' --tab '*)
+        if [ "${ORCA_PROOF_MODE:-}" = retained ]; then touch "$ORCA_PROOF_DIR/pane-closed"; else touch "$ORCA_PROOF_DIR/closed"; fi ;;
+      *) touch "$ORCA_PROOF_DIR/pane-closed" ;;
+    esac
+    printf '{"ok":true,"result":{"closed":true}}\n' ;;
   *) exit 1 ;;
 esac
 SH
@@ -215,6 +264,52 @@ SH
   expect_code 0 "$rc" 'create must persist local process identity'
   fields=$(check root-fields "$record" term-shell) || fail 'create omitted immutable process identity'
   assert_contains "$fields" "orca_process_id=$FM_TEST_SHELL_PID" 'create must record the exact PID'
+  : > "$ORCA_PROOF_DIR/calls"
+  out=$(bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+  expect_code 0 "$rc" "public removal must durably remove a create-bound empty tab: $out"
+  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'public removal left the old tab and its resume record'
+  [ ! -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'public removal used a pane-only close'
+  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'public removal must never type or create a replacement'; fi
+  rm "$ORCA_PROOF_DIR/closed"
+  for route in environment pairing; do
+    : > "$ORCA_PROOF_DIR/calls"
+    if [ "$route" = environment ]; then
+      out=$(ORCA_ENVIRONMENT=paired-proof ORCA_PAIRING_CODE='' bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+    else
+      out=$(ORCA_ENVIRONMENT='' ORCA_PAIRING_CODE=fixture-code bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+    fi
+    expect_code 3 "$rc" "local kernel proof must not close through inherited $route routing: $out"
+    [ ! -s "$ORCA_PROOF_DIR/calls" ] || fail 'nonlocal routing must refuse before any Orca invocation'
+    [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'nonlocal routing closed a terminal'
+  done
+  for held_draft in '"held outside frame"' '"  "' '42'; do
+    : > "$ORCA_PROOF_DIR/calls"
+    out=$(ORCA_PROOF_DRAFT_JSON="$held_draft" bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+    expect_code 3 "$rc" "a native held or malformed draft must disqualify a bare shell frame: $out"
+    [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'removal lost a native draft outside the rendered frame'
+    if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'native draft refusal must not type, replace or close'; fi
+  done
+  for mode in agent unreadable-agent draft split incomplete malformed changed; do
+    : > "$ORCA_PROOF_DIR/calls"
+    out=$(ORCA_PROOF_MODE="$mode" bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+    expect_code 3 "$rc" "public removal must retain $mode state: $out"
+    [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail "public removal destroyed $mode state"
+    if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail "$mode refusal must not type, replace or close"; fi
+  done
+  python3 "$ROOT/tests/orca-shell-fixture.py" --send-command 'sleep 120 &' || fail 'start owned background-child fixture'
+  child=$(pgrep -P "$FM_TEST_SHELL_PID" -x sleep) || fail 'find owned child'
+  [[ "$child" =~ ^[1-9][0-9]*$ ]] || fail 'background fixture has ambiguous children'
+  : > "$ORCA_PROOF_DIR/calls"
+  out=$(bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+  expect_code 3 "$rc" 'public removal must refuse a real background child despite a bare frame'
+  if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'background-child refusal must not type, replace or close'; fi
+  python3 "$ROOT/tests/orca-shell-fixture.py" --send-command "kill $child; wait $child" || fail 'stop owned background-child fixture'
+  : > "$ORCA_PROOF_DIR/calls"
+  out=$(ORCA_PROOF_MODE=retained bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+  expect_code 3 "$rc" 'close acknowledgement without durable tab disappearance must not claim success'
+  [ -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'retained-tab case did not exercise acknowledged closure'
+  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'verification failure must not type or create'; fi
+  rm "$ORCA_PROOF_DIR/pane-closed"
   : > "$ORCA_PROOF_DIR/calls"
   out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_target "wt::$2" "$2" term-gone' _ "$ROOT" "$ORCA_PROOF_DIR" 2>&1); rc=$?
   expect_code 3 "$rc" "a sole proven-empty leftover should close and allow a fresh seat: $out"

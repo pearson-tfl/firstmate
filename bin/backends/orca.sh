@@ -326,9 +326,9 @@ fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
 
 # No input is sent to establish emptiness. Kernel proof binds the exact PTY
 # through its handle environment, or the PID/birth saved at terminal create.
-# The rendered final prompt must also have no unsaved input. Unknowns refuse.
+# The rendered prompt and native held draft must both be empty. Unknowns refuse.
 fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
-  local out record=${4:-${FM_BACKEND_ORCA_PROCESS_RECORD:-}} checker
+  local out record=${4:-${FM_BACKEND_ORCA_PROCESS_RECORD:-}} checker draft
   checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
   [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
   out=$(fm_backend_orca_cli terminal show --terminal "$1" --json) || return 1
@@ -337,15 +337,34 @@ fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
     python3 "$checker" tree "$1" "$3" >/dev/null 2>&1 || return 1
   fi
   out=$(fm_backend_orca_cli terminal read --terminal "$1" --screen --json) || return 1
+  draft=$(fm_backend_orca_json_text "$out" draft-state) || return 1
+  [ "$draft" = empty ] || return 1
   printf '%s' "$out" | python3 "$checker" empty-prompt "$3" || return 1
   # Revalidate after the screen read; a job started during proof is not empty.
   { [ -n "$record" ] && python3 "$checker" root-shell "$1" "$3" "$record" >/dev/null 2>&1; } \
     || python3 "$checker" tree "$1" "$3" >/dev/null 2>&1
 }
 
+# Whole-tab removal is separate from the generic endpoint-stop contract: an
+# exited PTY can leave a persisted tab which launches its old command later.
+# Only a sole terminal pane is supported; mixed/split tabs retain all content.
 fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
+  local checker out before after tab dir
+  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
+  before=$(printf '%s' "$out" | python3 "$checker" sole-tab "$1" "$2" "$3") || return 1
   fm_backend_orca_empty_shell "$@" || return 1
-  fm_backend_orca_kill "$1"
+  # Re-check topology after the kernel/screen proof, before using --tab.
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
+  after=$(printf '%s' "$out" | python3 "$checker" sole-tab "$1" "$2" "$3") || return 1
+  [ "$before" = "$after" ] || return 1
+  out=$(fm_backend_orca_cli terminal close --terminal "$1" --tab --json) || return 1
+  printf '%s' "$out" | node -e 'if (JSON.parse(require("fs").readFileSync(0,"utf8")).ok !== true) process.exit(1)' || return 1
+  tab=${before%%$'\t'*}
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
+  printf '%s' "$out" | python3 "$checker" tab-removed "$1" "$tab" || return 1
+  dir=$(fm_backend_orca_scrollback_dir "$1") && rm -rf -- "$dir"
+  return 0
 }
 
 # Namespace removal can close terminals too. Only a complete, empty inventory
@@ -402,6 +421,7 @@ fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]
 
 fm_backend_orca_alert_clear() {  # <kind> <identity>
   local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key
+  [ -n "${FM_STATE_OVERRIDE:-${FM_HOME:-}}" ] && [ -d "$state" ] || return 0
   key=$(printf '%s\n%s' "$1" "$2" | shasum -a 256 | awk '{print $1}') || return 1
   rm -f "$state/.orca-alert-$key" "$state/.orca-alert-$key.episode" "$state/.orca-alert-$key.bot"
 }
@@ -549,9 +569,9 @@ fm_backend_orca_owner() {  # <terminal-id> <worktree-id>
 # terminal, require Orca to vouch for it and its screen to be a bare prompt.
 # A login profile can exec something else first - an ssh-keyed `tmux attach`
 # once turned a new Orca terminal into a client of a live tmux session, and
-# every key typed went to that session's pane. Orca offers no process facts
-# and spawn sets no prompt, so the live lane's nonce cannot apply; the guard is
-# Orca's placement and agent listing (fm_backend_orca_owner) plus the same
+# every key typed went to that session's pane. Spawn sets no prompt; the
+# freshness guard is Orca's placement and agent listing (fm_backend_orca_owner)
+# plus the same
 # `shell` screen read twice in a row. Refuses at once on tmux, a foreign
 # screen, or an Orca account that is not `owned`, and after
 # FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S on an empty, unreadable or unsettled

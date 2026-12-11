@@ -61,6 +61,22 @@ wait_child() { # <pid> <seconds>
   return 1
 }
 
+# Initialisation also forks short-lived helpers. Select the actual --serve
+# child rather than mistaking an already-exited helper for the serving worker.
+wait_serving_child() { # <supervisor> <worker-script> <seconds> -> pid
+  local parent=$1 script=$2 pid args deadline=$(( $(date +%s) + $3 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    for pid in $(pgrep -P "$parent" 2>/dev/null || true); do
+      args=$(ps -ww -p "$pid" -o args= 2>/dev/null) || continue
+      case "$args" in
+        "/bin/bash $script --serve"|"bash $script --serve") printf '%s\n' "$pid"; return 0 ;;
+      esac
+    done
+    sleep 0.1
+  done
+  return 1
+}
+
 # True when <pid>'s parent is a reaper for orphaned processes: init itself, or
 # a subreaper systemd registers one hop below init (PR_SET_CHILD_SUBREAPER,
 # e.g. `systemd --user`) - a live host's per-user manager adopts orphans there
@@ -139,8 +155,8 @@ build_remote_root "$CASE1/remote-root"
 WORKER=$(start_worker "$CASE1/remote-root" "$CASE1/account" "$CASE1/remote-jobs") ||
   fail "could not start the fixture remote job worker"
 track "$WORKER"
-wait_child "$WORKER" 10 || fail "the fixture worker never started its serving child"
-SERVE=$(pgrep -P "$WORKER" | head -n 1)
+SERVE=$(wait_serving_child "$WORKER" "$CASE1/remote-root/bin/fm-remote-job-worker.sh" 10) ||
+  fail "the fixture worker never started its serving child"
 
 [ "$(pgid_of "$WORKER")" = "$WORKER" ] ||
   fail "the started worker is not its own process group leader, so its tree cannot be signalled as one group"
@@ -161,7 +177,8 @@ rm -rf "$CASE1/remote-jobs"
 kill -KILL "$SERVE" 2>/dev/null || true
 wait_gone "$SERVE" 10 || fail "the recorded serving child did not stop"
 alive "$WORKER" || fail "the fixture supervisor did not survive a lone child kill, so this case no longer covers the leak"
-wait_child "$WORKER" 15 || fail "the supervisor did not respawn after its recorded child pid was killed"
+SURVIVOR=$(wait_serving_child "$WORKER" "$CASE1/remote-root/bin/fm-remote-job-worker.sh" 15) ||
+  fail "the supervisor did not respawn after its recorded child pid was killed"
 pass "removing the state root and killing the recorded worker pid leaves the tree running, orphaned"
 
 # A worker whose code root is intact is never a reap candidate, which is what
@@ -172,7 +189,6 @@ alive "$WORKER" || fail "the reaper stopped a worker whose code root still exist
 pass "a worker whose code root still exists is never reaped"
 
 # Prune the code root the way a returned worktree does.
-SURVIVOR=$(pgrep -P "$WORKER" | head -n 1)
 rm -rf "$CASE1/remote-root"
 wait_gone "$WORKER" 60 || fail "the worker survived its code root being pruned"
 wait_gone "$SURVIVOR" 60 || fail "a serving child outlived the abandoned supervisor"

@@ -156,7 +156,18 @@ if [ "${FM_FAKE_ORCA_RC:-0}" -ne 0 ]; then
   [ -z "${FM_FAKE_ORCA_STDERR:-}" ] || printf '%s\n' "$FM_FAKE_ORCA_STDERR" >&2
   exit "${FM_FAKE_ORCA_RC}"
 fi
-printf '{"ok":true,"result":{"status":"accepted","requestId":"req-fake"}}\n'
+case "$1 $2" in
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running"}}}\n' ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term_rsm","worktreeId":"wt-rsm","tabId":"tab","leafId":"leaf"}}}\n' ;;
+  'agent list')
+    if [ "${FM_FAKE_ORCA_NO_AGENT:-0}" = 1 ]; then
+      printf '{"ok":true,"result":{"agents":[]}}\n'
+    else
+      printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n'
+    fi ;;
+  'terminal send') echo 'refusing PTY input from an inbox doorbell' >&2; exit 97 ;;
+  *) printf '{"ok":true,"result":{"status":"accepted","requestId":"req-fake"}}\n' ;;
+esac
 exit 0
 SH
   chmod +x "$fb/orca-ide"
@@ -909,17 +920,18 @@ test_remote_orca_steer_lands_and_rings_host_doorbell() {
   esac
   printf '%s' "$body" | grep -Eq 'corr=[a-f0-9]{16}' \
     || fail "the remote Orca record must carry the marked request's corr token: $body"
-  # The host rings its own Orca terminal; a parent-side paired call
-  # (`orchestration send --on`, `agent send --environment`) arrives as an Orca
-  # mail notice telling the seat to run an `orca` command the host may lack.
-  assert_grep 'term_rsm' "$orca_log" "the host must ring the recorded Orca terminal"
+  # The host's own CLI delivers a native status notice, never a parent-side
+  # paired route or PTY text that could land in a shell after the agent exits.
+  assert_grep 'orchestration send --to term_rsm --type status' "$orca_log" \
+    "the host must notify its listed Orca agent through native status mail"
   assert_grep 'Firstmate instruction waiting' "$orca_log" \
     "the Orca doorbell must carry the constant inbox line, not the steer payload"
   assert_no_grep '--environment' "$orca_log" "the Orca doorbell must be rung host-locally: $(cat "$orca_log")"
-  assert_no_grep 'orchestration' "$orca_log" "the Orca doorbell must not be Orca mail: $(cat "$orca_log")"
+  assert_no_grep '--on' "$orca_log" "the Orca doorbell must not use the parent's paired route"
+  assert_no_grep 'terminal send' "$orca_log" "an inbox doorbell must never type into the remote PTY"
   assert_no_grep 'please report one status line' "$orca_log" \
     "the Orca doorbell must not carry the steer payload: $(cat "$orca_log")"
-  pass "fm-send remote: an Orca secondmate gets a durable inbox record and a host-local terminal doorbell"
+  pass "fm-send remote: an Orca secondmate gets a durable inbox record and host-local native status notice"
 }
 
 test_remote_orca_doorbell_failure_still_delivers() {

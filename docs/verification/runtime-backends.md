@@ -3116,6 +3116,11 @@ The create response's PID/birth is retained and later proves the exact shell wit
 The screen check accepts history above a known bare prompt, including truncated history, but refuses drafts, continuations, agent composers, and program screens.
 A background child or stale birth refuses closure; shell input is never used to discover emptiness.
 The restore API prunes a sole proven-empty leftover and permits replacement, while the stop executable closes its proven-empty Orca terminal and retains the captain-stop record.
+The public `bin/fm-orca-close-empty.sh` also requires sole-tab topology, issues durable `--tab` closure, and verifies that the old handle and tab both disappeared.
+The Hetzner `matrix25` refresh passed both scripts with the real-PTY public command: listed or unreadable agents, native held or malformed drafts, rendered input, split tabs, incomplete or malformed inventories, topology changes, and a real background child all refused without close, input or replacement.
+A close acknowledgement that left the persisted tab visible also refused to claim success.
+Inherited nonlocal environment and pairing-code routing refused before any Orca invocation; the proof uses local kernel facts.
+Direct relaunch and owner resume removed their old tab before creating a replacement, preserving the unsaved same-cwd sibling.
 Representative output:
 
 ```text
@@ -3141,10 +3146,10 @@ PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh 
 
 The Orca transport is synthetic; compiled native test processes carry real kernel handle, harness and session facts.
 The secondmate spawn executable selects the recorded seat among foreign panes, recognizes its exact native session after a handle change, and refuses a different session, a different harness or an unrelated sole plain shell without sending input or rebinding metadata.
-Owner resume also restores its recorded idle shell beside an unrelated PTY login shell sharing its cwd.
+At that checkpoint, owner resume also restored its recorded idle shell beside an unrelated PTY login shell sharing its cwd.
 The selected shell's children or session peers still refuse; a separate terminal session is not a cwd-based identity conflict.
-Current restored-shell proof is covered by [read-only empty-shell cleanup](#orca-read-only-empty-shell-cleanup), replacing the earlier nonce-based check.
-Representative output:
+Current restored-shell cleanup is covered by [read-only empty-shell cleanup](#orca-read-only-empty-shell-cleanup), replacing the earlier nonce-based check and removing the old tab before replacement rather than reusing it.
+Historical representative output:
 
 ```text
 ok - secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions

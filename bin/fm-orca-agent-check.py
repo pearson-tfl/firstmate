@@ -531,7 +531,83 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
     return 0
 
 
+def tab_listing():
+    """A complete local listing, including persisted visual tab topology."""
+    data = json.load(sys.stdin)
+    r = data['result']
+    rows = r['terminals']
+    scope = r['hostScope']
+    if (data.get('ok') is not True or not isinstance(rows, list)
+            or r.get('truncated') is not False or data.get('truncated') or data.get('limited')
+            or r.get('limited') or data.get('_meta', {}).get('truncated')
+            or ('totalCount' in r and (type(r['totalCount']) is not int or r['totalCount'] != len(rows)))
+            or not isinstance(scope['hostIds'], list) or not isinstance(scope['omittedHostIds'], list)
+            or 'local' not in scope['hostIds'] or 'local' in scope['omittedHostIds']
+            or not isinstance(r['visualLayouts'], list)
+            or any(not isinstance(v, dict) or not isinstance(v.get('worktreeId'), str)
+                   or not isinstance(v.get('worktreePath'), str) or 'root' not in v
+                   or (v['root'] is not None and not isinstance(v['root'], dict)) for v in r['visualLayouts'])
+            or any(not isinstance(t, dict) or not isinstance(t.get('handle'), str) or not t['handle'] for t in rows)):
+        raise ValueError('incomplete local tab listing')
+    return r
+
+
+def objects(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from objects(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from objects(child)
+
+
+def sole_tab(handle, workspace, path):
+    """Refuse split/mixed tabs: a whole-tab close must not close another pane."""
+    r = tab_listing()
+    rows = [t for t in r['terminals'] if t['handle'] == handle]
+    if len(rows) != 1:
+        raise ValueError('terminal is not uniquely listed')
+    t = rows[0]
+    tab, leaf = t['tabId'], t['leafId']
+    if (not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_-]+', x) for x in (tab, leaf))
+            or t.get('worktreeId') != workspace or not same_folder(t.get('worktreePath'), path)
+            or t.get('executionHostId') != 'local' or t.get('connected') is not True
+            or any(other is not t and other.get('tabId') == tab for other in r['terminals'])):
+        raise ValueError('unverified terminal placement')
+    layouts = [v for v in r['visualLayouts'] if v['worktreeId'] == workspace
+               and same_folder(v['worktreePath'], path)]
+    tabs = [v for layout in layouts for v in objects(layout['root'])
+            if v.get('tabId') == tab and 'panes' in v]
+    if len(layouts) != 1 or len(tabs) != 1:
+        raise ValueError('tab topology is not unique')
+    pane = tabs[0]['panes']
+    if (not isinstance(pane, dict) or pane.get('type') != 'terminal'
+            or pane.get('handle') != handle or pane.get('tabId') != tab or pane.get('leafId') != leaf
+            or any(isinstance(v, (dict, list)) for v in pane.values())):
+        raise ValueError('tab has another pane or unsupported content')
+    print(tab + '\t' + leaf)
+
+
+def tab_removed(handle, tab):
+    r = tab_listing()
+    if (any(t['handle'] == handle or t.get('tabId') == tab for t in r['terminals'])
+            or any(v.get('tabId') == tab for layout in r['visualLayouts'] for v in objects(layout))):
+        raise ValueError('old terminal tab is still present')
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] in (['sole-tab'], ['tab-removed']):
+        try:
+            if sys.argv[1] == 'sole-tab' and len(sys.argv) == 5:
+                sole_tab(*sys.argv[2:])
+            elif sys.argv[1] == 'tab-removed' and len(sys.argv) == 4:
+                tab_removed(*sys.argv[2:])
+            else:
+                raise ValueError('invalid tab proof arguments')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise SystemExit(2)
+        raise SystemExit(0)
     if sys.argv[1:2] == ['placement'] and len(sys.argv) == 5:
         try:
             data = json.load(sys.stdin)
