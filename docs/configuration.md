@@ -1647,7 +1647,8 @@ A matching primary-side per-secondmate pin for a remote route refuses before rem
 A home whose Claude workers spread across several subscriptions held by the `cswap` account switcher can let a rules file choose each worker's account instead of pinning one.
 When `config/account-rules` exists, a Claude spawn from that home picks its account from `cswap list --json` unless that lane's record already holds `account_override` from an account move.
 Backend compatibility is subject to the [launch scope limits](#launch-scope-and-sign-in-checks).
-Both profile preparation and the actual Claude launch use `cswap run <num> --share-history --`, including secondmates and resumed sessions.
+Profile preparation uses cswap's advertised preparation API when available, with legacy PATH interception only when that capability is absent; [`bin/fm-worker-account-lib.sh`](../bin/fm-worker-account-lib.sh) owns the exact invocation.
+The actual Claude launch uses `cswap run <num> --share-history --`, including secondmates and resumed sessions.
 A login whose stored cswap copy is marked stale is refused before that probe, so a relaunch does not stop the running agent on a login that cannot re-seed.
 The global login is never switched, so other sessions and background jobs that use their own saved tokens are unaffected.
 `config/claude-account`, or a per-secondmate Claude pin, beside the rules file refuses the launch rather than being used.

@@ -73,6 +73,71 @@ switch_lines() {
   fi
 }
 
+# Model the explicit cswap preparation API. Like estate b0530c5, the modern
+# launcher must not execute a shell stand-in from PATH for root discovery.
+modern_cswap() {
+  mv "$FAKEBIN/cswap" "$FAKEBIN/cswap-legacy"
+  cat > "$FAKEBIN/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ "\${2:-}" = --help ]; then echo '--prepare-only --json'; exit 0; fi
+if [ "\${1:-}" = run ]; then
+  num=\$2
+  if [ "\${4:-}" != --prepare-only ] || [ "\${5:-}" != --json ]; then
+    echo 'Error: Input must be provided either through stdin or as a prompt argument when using --print' >&2
+    echo legacy >> '$CASE/legacy-attempts'
+    exit 1
+  fi
+  [ ! -e '$CASE/api-refused' ] || { echo 'preparation refused' >&2; exit 1; }
+  [ ! -e '$CASE/api-malformed' ] || { echo '{}'; exit 0; }
+  printf '%s\n' "\$num" >> '$CASE/cswap-runs'
+  root='$CASE/sessions/'"\$num"
+  if [ "\$num" = "\$(cat '$CASE/cswap-active')" ]; then root='';
+  else
+    mkdir -p "\$root"
+    [ -e '$CASE/signed-out-'"\$num" ] || printf '{}\n' > "\$root/.credentials.json"
+  fi
+  jq -cn --arg root "\$root" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
+  exit
+fi
+exec '$FAKEBIN/cswap-legacy' "\$@"
+SH
+  chmod +x "$FAKEBIN/cswap"
+}
+
+test_modern_preparation_uses_selected_root_and_default() {
+  local out rc id=modern-profile
+  new_case modern-profile
+  fm_test_cswap_accounts "$CASE" 1 1:90:90 4:0:0
+  write_rules 'project demo 4'
+  modern_cswap
+  out=$(spawn_ship "$id" 2>&1); rc=$?
+  expect_code 0 "$rc" "explicit profile preparation should spawn: $out"
+  assert_contains "$out" 'account=cswap:4' 'modern API selects account 4'
+  assert_absent "$CASE/legacy-attempts" 'advertised API must never use PATH interception'
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '. "$1/bin/fm-worker-account-lib.sh"; fm_account_rules_profile 1 claude' _ "$ROOT_DIR"); rc=$?
+  expect_code 0 "$rc" 'default login preparation succeeds'
+  [ -z "$out" ] || fail 'default login must return an empty root'
+  pass 'modern preparation selects its explicit root and preserves the default login'
+}
+
+test_modern_failures_do_not_fall_back_or_launch() {
+  local out rc mode id
+  for mode in api-refused api-malformed signed-out-4; do
+    id="modern-$mode"
+    new_case "$id"
+    fm_test_cswap_accounts "$CASE" 1 1:90:90 4:0:0
+    write_rules 'project demo 4'
+    modern_cswap
+    : > "$CASE/$mode"
+    out=$(spawn_ship "$id" 2>&1); rc=$?
+    [ "$rc" -ne 0 ] || fail "modern $mode must refuse"
+    assert_absent "$CASE/legacy-attempts" 'a modern failure must not try the legacy probe'
+    assert_absent "$HOME_DIR/state/$id.meta" 'a failed account must not publish a seat'
+    [ ! -s "$CASE/launch.log" ] || fail 'failed login must not start a worker'
+  done
+  pass 'modern refusal, malformed response and signed-out profile fail closed without legacy fallback'
+}
+
 test_a_stale_stored_login_is_not_treated_as_signed_in() {
   local out rc sm
   new_case stale-stored
@@ -689,6 +754,8 @@ test_orca_launch_readback_stops_a_mismatched_worker
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
 test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
 test_a_project_rule_limits_the_choice_to_its_accounts
+test_modern_preparation_uses_selected_root_and_default
+test_modern_failures_do_not_fall_back_or_launch
 test_a_stale_stored_login_is_not_treated_as_signed_in
 test_a_signin_refusal_tries_the_next_allowed_login_with_room
 test_the_per_home_claude_setting_is_refused_under_rules

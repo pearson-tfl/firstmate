@@ -433,13 +433,13 @@ fm_worker_account_claude_shed() {
 # --- Rules-based Claude account selection through cswap -------------------
 # docs/configuration.md "Account rules (config/account-rules)" owns the rules
 # format, the ranking, and the report line; this block owns the
-# mechanics. The account list is `cswap list --json` schemaVersion 1. `cswap
-# run <num>` prepares that account's profile root and execs the `claude` on
-# PATH, so a probe `claude` placed first on PATH records the root it receives
-# (empty when cswap runs the account that is already the default login) and
-# hands every other claude call cswap makes, such as its own `auth status`
-# profile check, to the real claude. The launch then runs on that root exactly
-# as a pinned one does. Nothing here runs `cswap switch`.
+# mechanics. The account list is `cswap list --json` schemaVersion 1.
+# When `cswap run --help` advertises --prepare-only, `cswap run <num>
+# --share-history --prepare-only --json` returns the selected configDir.
+# Only older cswap without that capability uses PATH interception, forwarding
+# auxiliary Claude calls and capturing its zero-argument launch's root.
+# Both paths require the same real Claude sign-in check before a pinned launch.
+# Nothing here runs `cswap switch`.
 
 FM_ACCOUNT_RULES_CSWAP_SECONDS=${FM_ACCOUNT_RULES_CSWAP_SECONDS:-60}
 
@@ -603,7 +603,7 @@ fm_account_rules_stored_login_refused() {
 # empty when it is the default login. On failure prints one error, return 1.
 # A stale stored login is refused before `cswap run`.
 fm_account_rules_profile() {
-  local num=$1 executable=$2 real probe rc name
+  local num=$1 executable=$2 real probe rc name help root
   if fm_account_rules_stored_login_refused "$num"; then
     echo "error: config/account-rules chose cswap account $num, but its stored login is refused (usageStatus=stored_credential_stale)" >&2
     return 1
@@ -613,22 +613,51 @@ fm_account_rules_profile() {
     return 1
   }
   probe=$(mktemp -d "${TMPDIR:-/tmp}/fm-cswap-probe.XXXXXX") || return 1
-  # shellcheck disable=SC2016  # The probe's own expansions run inside it.
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'if [ "$#" -gt 0 ]; then exec %q "$@"; fi\n' "$real"
-    printf 'printf %%s "${CLAUDE_CONFIG_DIR-}" > %q\n' "$probe/root"
-  } > "$probe/claude"
-  chmod +x "$probe/claude"
-  local -a clean=(env -i "HOME=${HOME:-}" "PATH=$probe:${PATH:-}")
+  local -a clean=(env -i "HOME=${HOME:-}" "PATH=${PATH:-}")
   for name in TMPDIR USER LOGNAME; do
     [ -z "${!name:-}" ] || clean+=("$name=${!name}")
   done
-  fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run "$num" --share-history -- \
-    >/dev/null 2>"$probe/err" </dev/null
+  # Capability absence alone permits the legacy interception. A broken help
+  # command, failed preparation or malformed response must never fall back.
+  help=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run --help 2>"$probe/err" </dev/null)
   rc=$?
+  if [ "$rc" -eq 0 ]; then
+    if printf '%s\n' "$help" | grep -Eq -- '^[[:space:]]*--prepare-only([[:space:],]|$)'; then
+      fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run "$num" --share-history --prepare-only --json \
+        >"$probe/response" 2>"$probe/err" </dev/null
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        root=$(jq -ser --argjson n "$num" '
+          select(length == 1) | .[0]
+          | select(.schemaVersion == 1 and .accountNumber == $n)
+          | .configDir | select(type == "string")
+          | select(. == "" or startswith("/"))
+          | select(index("\u0000") == null and index("\r") == null and index("\n") == null and index("\t") == null)
+        ' "$probe/response" 2>/dev/null)
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+          printf '%s' "$root" > "$probe/root"
+        else
+          echo 'invalid cswap preparation JSON (expected selected account and absolute configDir or empty default)' > "$probe/err"
+        fi
+      fi
+    else
+      # Old cswap execs the first claude on PATH. Auxiliary calls still reach
+      # real Claude; only its zero-argument final launch records the root.
+      # shellcheck disable=SC2016
+      {
+        printf '#!/usr/bin/env bash\n'
+        printf 'if [ "$#" -gt 0 ]; then exec %q "$@"; fi\n' "$real"
+        printf 'printf %%s "${CLAUDE_CONFIG_DIR-}" > %q\n' "$probe/root"
+      } > "$probe/claude"
+      chmod +x "$probe/claude"
+      fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" "PATH=$probe:${PATH:-}" cswap run "$num" --share-history -- \
+        >/dev/null 2>"$probe/err" </dev/null
+      rc=$?
+    fi
+  fi
   if [ "$rc" -ne 0 ] || [ ! -f "$probe/root" ]; then
-    echo "error: config/account-rules chose cswap account $num, but cswap run $num ($(cswap --version 2>/dev/null | head -n 1)) did not launch $executable ($("$real" --version 2>/dev/null | head -n 1)) (exit $rc): $(tail -n 1 "$probe/err" 2>/dev/null)" >&2
+    echo "error: config/account-rules chose cswap account $num, but cswap run $num ($(cswap --version 2>/dev/null | head -n 1)) could not prepare $executable ($("$real" --version 2>/dev/null | head -n 1)) (exit $rc): $(tail -n 1 "$probe/err" 2>/dev/null)" >&2
     rm -rf "$probe"
     return 1
   fi

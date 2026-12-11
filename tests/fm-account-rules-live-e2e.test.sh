@@ -2,13 +2,13 @@
 # Opt-in live guard for rules-based account selection through cswap
 # (bin/fm-worker-account-lib.sh, "Rules-based Claude account selection").
 #
-# The selection's root comes from what the real `cswap run <num>` hands the
-# `claude` it execs, and its account list from `cswap list --json`, so a fake
+# The selection's root comes from real cswap preparation (its advertised JSON
+# API or the legacy PATH probe), and its account list from `cswap list --json`, so a fake
 # can only restate the assumption written into it. This guard asks the real
 # cswap and claude, under the operator's own HOME because that is where the
 # cswap accounts live:
 #   - the list parses as schemaVersion 1 and the rules pick an allowed account;
-#   - the root the probe records for a non-default account is signed in, and
+#   - the root prepared for a non-default account is signed in, and
 #     `claude auth status --json` there names the same email cswap lists for
 #     that number;
 #   - the default login's account records an empty root, so the launch unsets

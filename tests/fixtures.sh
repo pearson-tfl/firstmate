@@ -477,6 +477,7 @@ case "\${1:-}" in
     cat '$dir/cswap-list.json'
     ;;
   run)
+    if [ "\${2:-}" = --help ]; then echo 'usage: cswap run account --share-history'; exit 0; fi
     num=\$2
     shift 2
     [ "\${1:-}" = --share-history ] || { echo 'missing --share-history' >&2; exit 2; }

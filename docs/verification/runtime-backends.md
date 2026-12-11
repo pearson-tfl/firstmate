@@ -1130,7 +1130,8 @@ The guard submits prompts and spends tokens, so it is opt-in; rerun it after eve
 
 ## Account rules through cswap
 
-`bin/fm-worker-account-lib.sh` takes a rules-chosen account's Claude root from what the real `cswap run <num> --share-history --` hands the `claude` it execs, and the account list from `cswap list --json` schemaVersion 1.
+`bin/fm-worker-account-lib.sh` takes a rules-chosen account's Claude root from cswap's advertised preparation API, or from the legacy PATH probe only when the capability is absent, and the account list from `cswap list --json` schemaVersion 1.
+Preparation errors, unreadable capability help and invalid JSON fail closed without a legacy retry; the selected root still has to pass real Claude authentication before a seat can be stopped.
 The actual launch also runs through cswap with `--share-history`, rather than launching Claude directly on the prepared root.
 `tests/fm-account-rules-live-e2e.test.sh` asks the real cswap and Claude under the operator's own `HOME`, where the cswap accounts live.
 For a non-default account the prepared root is signed in and `claude auth status --json` there reports the email cswap lists for that number; for the default login's account cswap runs plain `claude`, so the prepared root is empty and the launch unsets `CLAUDE_CONFIG_DIR`.
