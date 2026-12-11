@@ -17,12 +17,13 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-account-rules)
-unset LAVISH_AXI_HOST ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
+unset LAVISH_AXI_HOST ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN UM_DIR
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # new_case <name> -> sets CASE HOME_DIR PROJ WT FAKEBIN
 new_case() {
+  unset UM_DIR
   CASE="$TMP_ROOT/$1"
   HOME_DIR="$CASE/home"
   PROJ="$CASE/projects/${2:-demo}"
@@ -48,7 +49,8 @@ spawn_ship() {
   fm_test_spawn_brief "$HOME_DIR" "$id"
   : > "$CASE/launch.log"
   HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
-    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off "$@"
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off \
+      --mac-reason 'macOS Keychain credential fixture' "$@"
 }
 
 run_pane() {
@@ -573,6 +575,56 @@ test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn() {
   pass "a missing reading does not override a secondmate pin on respawn"
 }
 
+# pearson-tfl/Agent-Harness-Reconfig#7150: cswap omits fiveHour when no
+# five-hour window is open, so an idle ok login with only seven-day was unread.
+test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero() {
+  local out rc id=rules-idle-five
+  new_case idle-five
+  fm_test_cswap_accounts "$CASE" 1 1:90:90 4:-:6
+  write_rules 'forbid 3'
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "an idle ok login with weekly room and no five-hour window should launch: $out"
+  assert_contains "$out" "account=cswap:4" \
+    "missing fiveHour on an ok login must count as 0% session used, not as unread"
+  pass "an idle ok login with no five-hour window counts as 0% session used"
+}
+
+# pearson-tfl/Agent-Harness-Reconfig#7150: cswap unavailable with no last-good
+# still skipped even when usage-monitor has a fresh reading for that login.
+test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login() {
+  local out rc id=rules-um-fallback
+  new_case um-fallback
+  mkdir -p "$CASE/um"
+  UM_DIR="$CASE/um"
+  export UM_DIR
+  fm_test_cswap_accounts "$CASE" 1 8:error 10:error
+  write_rules 'forbid 3' 'pool 8 10'
+  python3 - "$CASE/um/logins.json" 1560 <<'PY' || fail "could not write a stale usage-monitor reading"
+import json, sys, time
+path, age = sys.argv[1], float(sys.argv[2])
+json.dump({"epoch": time.time() - age, "read": "t", "logins": [
+    {"number": 8, "five": 1.0, "seven": 1.0},
+    {"number": 10, "five": 2.0, "seven": 2.0},
+]}, open(path, "w"))
+PY
+  out=$(spawn_ship "$id" 2>&1); rc=$?
+  expect_code 1 "$rc" "a stale usage-monitor reading must not count as room: $out"
+  assert_refused_before_launch "$id" "$out" "allows no cswap account with headroom"
+
+  python3 - "$CASE/um/logins.json" 0 <<'PY' || fail "could not write a fresh usage-monitor reading"
+import json, sys, time
+path, age = sys.argv[1], float(sys.argv[2])
+json.dump({"epoch": time.time() - age, "read": "t", "logins": [
+    {"number": 10, "five": 2.0, "seven": 2.0},
+]}, open(path, "w"))
+PY
+  out=$(spawn_ship "$id"); rc=$?
+  expect_code 0 "$rc" "a fresh usage-monitor reading should launch when cswap has none: $out"
+  assert_contains "$out" "account=cswap:10" \
+    "cswap unread must use a fresh usage-monitor reading within best-login.py's age limit"
+  pass "a fresh usage-monitor reading fills a cswap unread login; a stale one does not"
+}
+
 test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading() {
   local out rc id=rules-unread-over
   new_case unread-over
@@ -823,6 +875,8 @@ test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn
 test_a_missing_reading_does_not_override_a_project_secondmates_assignment
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn
+test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero
+test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login
 test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading
 
 echo "# all fm-account-rules tests passed"

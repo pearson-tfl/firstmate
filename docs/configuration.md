@@ -1664,8 +1664,10 @@ A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.
 A login at or over its mark (95%, or its `limit`) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
-Both the session and weekly windows must be numeric (live, or last-good when live is unreadable).
-A login missing either is not room.
+Both the session and weekly windows must be numeric: live cswap usage, last-good when live is unreadable, or a usage-monitor `logins.json` reading within `best-login.py`'s 25-minute age limit when cswap has neither.
+An idle live login with a weekly figure and no session window counts as 0% session used.
+A login missing either from every source is not room.
+The pick never calls Anthropic's usage endpoint.
 A matching `project` assignment is the exception: a missing reading does not move the launch onto another login.
 A login known to be past its mark is never chosen.
 If no allowed login can be shown to have room, the spawn refuses rather than picking one silently.

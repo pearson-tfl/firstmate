@@ -485,7 +485,7 @@ fm_account_rules_parse() {
 # On refusal prints one error and returns 1.
 fm_account_rules_pick() {
   local config=$1 project=$2 rules forbidden=${3:-} mate=${4:-} allowed='' pool='' list picked line name want pct
-  local limits='{}' source=all alias_allowed='' name_lc
+  local limits='{}' source=all alias_allowed='' name_lc um='{}' um_dir um_file now
   rules=$(fm_account_rules_parse "$config/account-rules") || return 1
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
@@ -524,8 +524,25 @@ fm_account_rules_pick() {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
+  # Same file and 25-minute age as usage-monitor's best-login.py (MAX_AGE).
+  # UM_DIR selects the directory; otherwise $HOME/.orca/bots/usage-monitor.
+  um_dir="${UM_DIR:-${HOME:-}/.orca/bots/usage-monitor}"
+  um_file="$um_dir/logins.json"
+  now=$(date +%s) || now=
+  if [ -n "$now" ] && [ -f "$um_file" ]; then
+    um=$(jq -c --argjson now "$now" '
+      if ((.epoch | type) != "number") or ($now - .epoch > 1500) then
+        {}
+      else
+        ([.logins[]? | select((.number | type) == "number")
+          | {(.number|tostring): {five: .five, seven: .seven}}]
+         | add) // {}
+      end
+    ' "$um_file" 2>/dev/null) || um='{}'
+    [ -n "$um" ] || um='{}'
+  fi
   picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" '
+    --arg forbidden "$forbidden" --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" '
     if .schemaVersion != 1 then error("schema") else . end
     | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
     | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
@@ -535,9 +552,29 @@ fm_account_rules_pick() {
         | select(($only | length) == 0 or (.number | IN($only[])))
         | . as $a
         | (if $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
-        | (($src // {}) | .fiveHour.pct) as $five
+        | (($src // {}) | .fiveHour.pct) as $raw5
         | (($src // {}) | .sevenDay.pct) as $seven
+        | (
+            if $a.usageStatus == "ok"
+               and (($raw5 | type) != "number")
+               and (($seven | type) == "number")
+            then 0
+            else $raw5
+            end
+          ) as $five
         | (($src // {}) | .spend.pct) as $spend
+        | (($five | type) == "number") as $cswap5
+        | (($seven | type) == "number") as $cswap7
+        | ($um[($a.number|tostring)] // {}) as $umrow
+        | (if $cswap5 and $cswap7 then
+             {five: $five, seven: $seven}
+           elif (($umrow.five | type) == "number") and (($umrow.seven | type) == "number") then
+             {five: $umrow.five, seven: $umrow.seven}
+           else
+             {five: $five, seven: $seven}
+           end) as $win
+        | $win.five as $five
+        | $win.seven as $seven
         | (($five | type) == "number") as $has5
         | (($seven | type) == "number") as $has7
         | ($limits[($a.number|tostring)] // 95) as $mark
