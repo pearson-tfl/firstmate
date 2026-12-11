@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# tests/fm-wake-queue.test.sh - wake-queue losslessness (the queue safety matrix):
-# concurrent append/drain, bounded structural enrichment and presentation-lock
-# waits, interruption safety, signal catch-up while no watcher runs, stale/check enqueue-before-suppressor
-# ordering, atomic double-drain, duplicate collapse, and liveness assertion.
-# Nothing is lost and nothing is double-consumed. General watcher/lock liveness
-# lives in fm-watcher-lock.test.sh; daemon classification/injection in
-# fm-daemon.test.sh.
+# tests/fm-wake-queue.test.sh - lossless, once-only wake queue.
+# Concurrent append/drain, bounded structural enrichment/presentation-lock waits,
+# interruption and catch-up, stale/check enqueue-before-suppressor ordering,
+# atomic double-drain, duplicate collapse, and liveness.
+# Watcher/lock liveness: fm-watcher-lock.test.sh.
+# Daemon classification/injection: fm-daemon.test.sh.
 set -u
+unset ORCA_CLI_COMMAND
 
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
@@ -3401,7 +3401,7 @@ SH
 run_liveness_leg() {
   local dir=$1 tag=$2
   shift 2
-  env PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+  env -u ORCA_CLI_COMMAND PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$dir/state" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
     TMUX='' FM_BACKEND=tmux \
     FM_TMUX_CALL_LOG="$dir/tmux.log" FM_SECONDMATE_LIVENESS_SECS=1 \
@@ -3636,6 +3636,7 @@ test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking() {
 }
 
 test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched() {
+  local -x ORCA_CLI_COMMAND=false
   local dir state pid
   dir=$(make_secondmate_liveness_case liveness-quiet)
   state="$dir/state"

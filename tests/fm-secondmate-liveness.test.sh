@@ -3,8 +3,7 @@
 # guarantee owned by bin/fm-backend.sh's detailed fm_backend_agent_state and
 # bin/fm-bootstrap.sh's secondmate_liveness_sweep that acts on it.
 #
-# The gap under test (AGENTS.md "Session start"; evidence 2026-07-07): a
-# secondmate agent that has exited leaves its backend endpoint alive as a bare
+# An exited secondmate can leave its backend endpoint alive as a bare
 # shell. fm_backend_target_exists only checks pane PRESENCE, so it reports
 # that shell "alive"; recovery only respawns endpoints reported dead, and the
 # watcher deliberately exempts secondmates from stale-pane detection (an idle
@@ -31,6 +30,7 @@
 #     An empty home with no pending bot mail is silent; retired mail is owned
 #     independently by fm-bot-alert-lib.sh.
 set -u
+unset ORCA_CLI_COMMAND
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -384,7 +384,7 @@ run_bootstrap() {  # <fakebin> <home> <pane-cmd> <call-log> [extra env...] -> st
   local fb=$1 home=$2 cmd=$3 log=$4; shift 4
   PATH="$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$home" \
     FM_TEST_PANE_CMD="$cmd" FM_TMUX_CALL_LOG="$log" \
-    env "$@" "$ROOT/bin/fm-bootstrap.sh" 2>&1
+    env -u ORCA_CLI_COMMAND "$@" "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 
 test_sweep_respawns_confirmed_dead_secondmate() {
@@ -921,6 +921,7 @@ SH
 test_stop_during_alert_lock_waits
 
 test_bootstrap_failed_recovery_reaches_bot() {
+  local -x ORCA_CLI_COMMAND=false
   local w fb tmuxfb out log
   w=$(new_world bot-bootstrap-failure)
   add_sm_home "$w" sm1 firstmate:fm-sm1

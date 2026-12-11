@@ -82,11 +82,9 @@ SH
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # Poll cleanup and landing-branch helpers.
   ln -s "$ROOT/bin/fm-pr-lib.sh" "$fake/bin/fm-pr-lib.sh"
-  ln -s "$ROOT/bin/fm-tangle-lib.sh" "$fake/bin/fm-tangle-lib.sh"
-  # fm-public-followup-lib.sh (and the fm-x-lib.sh and fm-env-lib.sh it
-  # sources): teardown sources it for the relay-activation gate on the
-  # promised-public-reply check. None does anything in this fixture, which has
-  # no .env, but all three are real siblings teardown now requires.
+  ln -s "$ROOT/bin/"{fm-tangle-lib.sh,fm-bot-alert-lib.sh,fm-credential-source-lib.sh} "$fake/bin/"
+  ln -s "$ROOT/bin/backends/orca.sh" "$fake/bin/backends/"
+  # Relay activation dependencies.
   ln -s "$ROOT/bin/fm-public-followup-lib.sh" "$fake/bin/fm-public-followup-lib.sh"
   ln -s "$ROOT/bin/fm-x-lib.sh" "$fake/bin/fm-x-lib.sh"
   ln -s "$ROOT/bin/fm-env-lib.sh" "$fake/bin/fm-env-lib.sh"
@@ -192,11 +190,9 @@ SH
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # Poll cleanup and landing-branch helpers.
   ln -s "$ROOT/bin/fm-pr-lib.sh" "$fake/bin/fm-pr-lib.sh"
-  ln -s "$ROOT/bin/fm-tangle-lib.sh" "$fake/bin/fm-tangle-lib.sh"
-  # fm-public-followup-lib.sh (and the fm-x-lib.sh and fm-env-lib.sh it
-  # sources): teardown sources it for the relay-activation gate on the
-  # promised-public-reply check. None does anything in this fixture, which has
-  # no .env, but all three are real siblings teardown now requires.
+  ln -s "$ROOT/bin/"{fm-tangle-lib.sh,fm-bot-alert-lib.sh,fm-credential-source-lib.sh} "$fake/bin/"
+  ln -s "$ROOT/bin/backends/orca.sh" "$fake/bin/backends/"
+  # Relay activation dependencies.
   ln -s "$ROOT/bin/fm-public-followup-lib.sh" "$fake/bin/fm-public-followup-lib.sh"
   ln -s "$ROOT/bin/fm-x-lib.sh" "$fake/bin/fm-x-lib.sh"
   ln -s "$ROOT/bin/fm-env-lib.sh" "$fake/bin/fm-env-lib.sh"
