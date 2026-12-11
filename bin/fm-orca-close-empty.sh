@@ -4,6 +4,9 @@
 #                             [--process-record FILE]
 # This command runs on the terminal's execution host: nonlocal ORCA_ENVIRONMENT
 # and nonempty ORCA_PAIRING_CODE are refused because kernel proof is local.
+# Accepted local routing is normalized to this host's default CLI connection.
+# Durable verification reads the active local profile's SQLite close receipt;
+# unknown storage, missing receipts and persisted tab/resume references refuse.
 # The optional process record is saved by Firstmate terminal creation. Without
 # it, exact-handle kernel attribution is required. No input is ever sent.
 # Mixed/split tabs, agents, children, drafts and unknown pre-close facts refuse
@@ -11,7 +14,7 @@
 # Exit 0: durable removal verified. Exit 3: removal unproven/refused. Exit 64: usage.
 # FM_HOME optionally routes a deduplicated refusal alert to the supervising home.
 set -u
-usage() { printf '%s\n' 'Usage: fm-orca-close-empty.sh --terminal HANDLE --worktree-id ID --path ABSOLUTE_DIR [--process-record FILE]' 'Run on the terminal host with local Orca routing and no pairing code.'; }
+usage() { printf '%s\n' 'Usage: fm-orca-close-empty.sh --terminal HANDLE --worktree-id ID --path ABSOLUTE_DIR [--process-record FILE]' 'Run on the terminal host; unset ORCA_ENVIRONMENT and ORCA_PAIRING_CODE for default local routing.' 'The local environment alias is accepted and normalized; other routing is refused.' 'Durable verification requires a readable active local Orca profile close receipt.'; }
 refuse_usage() { usage >&2; exit 64; }
 terminal='' worktree='' path='' record=''
 while [ "$#" -gt 0 ]; do
@@ -30,9 +33,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "${ORCA_ENVIRONMENT:-local}" != local ] || [ -n "${ORCA_PAIRING_CODE:-}" ]; then
-  echo 'error: local kernel proof cannot close a paired terminal; run on its host with ORCA_ENVIRONMENT=local and no ORCA_PAIRING_CODE' >&2
+  echo 'error: local kernel proof cannot close a paired terminal; run on its host with ORCA_ENVIRONMENT and ORCA_PAIRING_CODE unset' >&2
   exit 3
 fi
+# The CLI interprets the environment variable's literal "local" as a saved
+# environment name. Only normalize after ruling out all nonlocal routing.
+unset ORCA_ENVIRONMENT ORCA_PAIRING_CODE
 [[ "$terminal" =~ ^term[_-][A-Za-z0-9_-]+$ ]] || refuse_usage
 [ -n "$worktree" ] && [[ "$path" = /* ]] && [ -d "$path" ] || refuse_usage
 SCRIPT_DIR=$(builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 3

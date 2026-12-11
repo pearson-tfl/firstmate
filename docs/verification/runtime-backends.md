@@ -3120,6 +3120,10 @@ The public `bin/fm-orca-close-empty.sh` also requires sole-tab topology, issues 
 The Hetzner `matrix25` refresh passed both scripts with the real-PTY public command: listed or unreadable agents, native held or malformed drafts, rendered input, split tabs, incomplete or malformed inventories, topology changes, and a real background child all refused without close, input or replacement.
 A close acknowledgement that left the persisted tab visible also refused to claim success.
 Inherited nonlocal environment and pairing-code routing refused before any Orca invocation; the proof uses local kernel facts.
+The `receipt27` and `receipt30` refreshes additionally verified read-only active-profile SQLite close receipts when the renderer omitted layouts, refusing hidden saved tabs or resume records, absent receipts, unsupported versions and ambiguous logical parts.
+The `local31` refresh accepted the local routing alias without forwarding it as a saved environment name, while nonlocal and pairing routes remained refused before CLI execution.
+The `sqlite34` refresh proved that missing Python SQLite support does not turn an existing live agent into an empty endpoint.
+The `workspace35` refresh proved public spawn-abort retention of a saved-only tab despite a complete empty terminal listing, and successful removal only with explicitly empty saved workspace state.
 Direct relaunch and owner resume removed their old tab before creating a replacement, preserving the unsaved same-cwd sibling.
 Representative output:
 
@@ -3133,6 +3137,9 @@ ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rin
 On macOS with Orca 1.4.304 and Pi 1.7.0, a real scratch agent received its durable inbox doorbell through native Orca status mail.
 After public stop exited that agent, another ring returned 3 without typing into its remaining shell; the durable instruction remained on disk.
 A separate real scratch terminal closed successfully through create-PID/birth empty-shell proof.
+Read-only comparison with an authorized saved-tab control on macOS established that the renderer listing omits dormant tabs retained on disk.
+For the disposed scratch tab, the active local profile retained an exact close tombstone and no tab or resume references; the disk-backed verifier returned success, as did the separate empty-workspace verifier.
+These read-only checks do not substitute for a fresh full public cleanup lifecycle.
 The installed CLI exposes `isPinned` but no tab-reordering or pinned-group mutation, so no user's pin order was changed.
 These scratch checks do not claim a production-seat restart or a live pin-loss mutation.
 

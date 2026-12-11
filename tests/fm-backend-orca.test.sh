@@ -1052,6 +1052,11 @@ print(json.dumps(dict(ok=True, result=dict(terminals=terminals, totalCount=len(t
     [ "$4" = "$RESTORE_OLD_HANDLE" ] || exit 1
     case " $* " in *' --tab '*) ;; *) exit 1 ;; esac
     touch "$RESTORE_SERVER/closed"
+    if [ -n "${RESTORE_WITH_FOREIGN:-}" ]; then
+      python3 "$RESTORE_TEST_ROOT/tests/orca-state-fixture.py" "wt-spawn::$RESTORE_WORKSPACE" "tab-$RESTORE_OLD_HANDLE" normal tab-term-audit || exit 1
+    else
+      python3 "$RESTORE_TEST_ROOT/tests/orca-state-fixture.py" "wt-spawn::$RESTORE_WORKSPACE" "tab-$RESTORE_OLD_HANDLE" normal || exit 1
+    fi
     printf '{"ok":true}\n' ;;
   'terminal create')
     [ -e "$RESTORE_SERVER/closed" ] || exit 1
@@ -1496,8 +1501,10 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails() {
   printf '{"ok":true,"result":{"worktree":{"id":"wt-terminal-fail::/orca/wt-terminal-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
   printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
   printf '1\n' > "$RESP/5.exit"
-  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/6.out"
+  printf '{"ok":true,"result":{"terminals":[],"totalCount":0,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}\n' > "$RESP/6.out"
   printf '{"ok":true}\n' > "$RESP/7.out"
+  HOME="$SPAWN_HOME" python3 "$ROOT/tests/orca-state-fixture.py" \
+    'wt-terminal-fail::/orca/wt-terminal-fail' no-terminal normal || fail 'prepare persisted-empty workspace'
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1534,13 +1541,19 @@ test_spawn_preserves_orca_metadata_when_abort_cleanup_fails() {
   printf '1\n' > "$RESP/5.exit"
   case "$variant" in
     remove-failure)
-      printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/6.out"
-      printf '1\n' > "$RESP/7.exit" ;;
+      printf '{"ok":true,"result":{"terminals":[],"totalCount":0,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}\n' > "$RESP/6.out"
+      printf '1\n' > "$RESP/7.exit"
+      HOME="$SPAWN_HOME" python3 "$ROOT/tests/orca-state-fixture.py" \
+        'wt-cleanup-fail::/orca/wt-cleanup-fail' no-terminal normal || fail 'prepare persisted-empty remove-failure control' ;;
     disconnected)
       printf '{"ok":true,"result":{"terminals":[{"handle":"term-disconnected","connected":false}]}}\n' > "$RESP/6.out" ;;
     truncated)
       printf '{"ok":true,"result":{"terminals":[],"truncated":true}}\n' > "$RESP/6.out" ;;
     unreadable) printf '1\n' > "$RESP/6.exit" ;;
+    persisted)
+      printf '{"ok":true,"result":{"terminals":[],"totalCount":0,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}\n' > "$RESP/6.out"
+      HOME="$SPAWN_HOME" python3 "$ROOT/tests/orca-state-fixture.py" \
+        'wt-cleanup-fail::/orca/wt-cleanup-fail' cached-tab hidden-persisted || fail 'prepare saved-only tab control' ;;
   esac
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
@@ -3012,6 +3025,7 @@ test_spawn_preserves_orca_metadata_when_abort_cleanup_fails
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails disconnected
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails truncated
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails unreadable
+test_spawn_preserves_orca_metadata_when_abort_cleanup_fails persisted
 test_spawn_retains_unproven_orca_resources_on_metadata_abort
 test_peek_send_and_crew_state_route_through_orca_meta
 test_send_explicit_orca_handle_without_meta

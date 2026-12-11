@@ -188,10 +188,16 @@ SH
 fi
 if [ "${1:-}" = --cleanup-proof ]; then
   export ORCA_PROOF_DIR="$FM_TEST_SHELL_CWD"
+  export HOME="$ORCA_PROOF_DIR/userhome" XDG_CONFIG_HOME="$ORCA_PROOF_DIR/xdg-config"
+  export ORCA_STATE_FIXTURE="$ROOT/tests/orca-state-fixture.py"
   mkdir -p "$ORCA_PROOF_DIR/fakebin" "$ORCA_PROOF_DIR/home/state"
   cat > "$ORCA_PROOF_DIR/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$ORCA_PROOF_DIR/calls"
+if [ "${ORCA_ENVIRONMENT:-}" = local ]; then
+  printf '{"ok":false,"error":{"message":"Unknown environment: local"}}\n'
+  exit 1
+fi
 case "$1 $2" in
   'terminal create') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","processId":%s,"executionHostId":"local"}}}\n' "$FM_TEST_SHELL_PID" ;;
   'terminal list') python3 - <<'PY'
@@ -222,6 +228,10 @@ result = dict(terminals=terminals, truncated=mode == 'incomplete',
     visualLayouts=[dict(worktreeId=f'wt::{p}', worktreePath=str(p), root=dict(type='group', tabs=tabs))])
 if mode == 'malformed':
     result['visualLayouts'][0]['root'] = 'unreadable layout'
+if closed and mode in ('omitted-layout', 'hidden-persisted', 'missing-receipt', 'unknown-version', 'ambiguous-part'):
+    del result['visualLayouts']
+    if mode != 'missing-receipt':
+        result['topologyRevisions'] = {}
 print(json.dumps(dict(ok=True, result=result)))
 PY
     ;;
@@ -250,7 +260,12 @@ PY
   'terminal close')
     case " $* " in
       *' --tab '*)
-        if [ "${ORCA_PROOF_MODE:-}" = retained ]; then touch "$ORCA_PROOF_DIR/pane-closed"; else touch "$ORCA_PROOF_DIR/closed"; fi ;;
+        if [ "${ORCA_PROOF_MODE:-}" = retained ]; then
+          touch "$ORCA_PROOF_DIR/pane-closed"
+        else
+          touch "$ORCA_PROOF_DIR/closed"
+          python3 "$ORCA_STATE_FIXTURE" "wt::$ORCA_PROOF_DIR" tab "${ORCA_PROOF_MODE:-normal}" || exit 1
+        fi ;;
       *) touch "$ORCA_PROOF_DIR/pane-closed" ;;
     esac
     printf '{"ok":true,"result":{"closed":true}}\n' ;;
@@ -265,12 +280,20 @@ SH
   fields=$(check root-fields "$record" term-shell) || fail 'create omitted immutable process identity'
   assert_contains "$fields" "orca_process_id=$FM_TEST_SHELL_PID" 'create must record the exact PID'
   : > "$ORCA_PROOF_DIR/calls"
-  out=$(bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
-  expect_code 0 "$rc" "public removal must durably remove a create-bound empty tab: $out"
+  out=$(ORCA_ENVIRONMENT=local ORCA_PAIRING_CODE='' ORCA_PROOF_MODE=omitted-layout bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+  expect_code 0 "$rc" "public removal must verify the persisted receipt when the API omits layouts: $out"
   [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'public removal left the old tab and its resume record'
   [ ! -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'public removal used a pane-only close'
   if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'public removal must never type or create a replacement'; fi
   rm "$ORCA_PROOF_DIR/closed"
+  for state in hidden-persisted missing-receipt unknown-version ambiguous-part; do
+    : > "$ORCA_PROOF_DIR/calls"
+    out=$(ORCA_PROOF_MODE="$state" bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
+    expect_code 3 "$rc" "renderer absence must not certify $state persisted state: $out"
+    [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'stored-receipt control did not reach acknowledged closure'
+    if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'unproven persisted state must not type or replace'; fi
+    rm "$ORCA_PROOF_DIR/closed"
+  done
   for route in environment pairing; do
     : > "$ORCA_PROOF_DIR/calls"
     if [ "$route" = environment ]; then
@@ -356,6 +379,12 @@ sleep 0.1
 out=$(check term-exact claude "$session"); rc=$?
 expect_code 0 "$rc" "exact handle/session must be live: $out"
 [ "$out" = alive ] || fail "live process: $out"
+# Storage support is not a prerequisite for proving an existing live agent.
+mkdir -p "$T/no-sqlite"
+printf '%s\n' 'raise ImportError("SQLite unavailable in this Python runtime")' > "$T/no-sqlite/sqlite3.py"
+out=$(PYTHONPATH="$T/no-sqlite${PYTHONPATH:+:$PYTHONPATH}" check term-exact claude "$session" 2>&1); rc=$?
+expect_code 0 "$rc" "missing optional storage support must not turn a live agent into an empty endpoint: $out"
+[ "$out" = alive ] || fail "liveness must remain positive without SQLite: $out"
 out=$(check term-other claude "$session"); rc=$?
 expect_code 1 "$rc" "another pane cannot carry the agent: $out"
 [ "$out" = empty ] || fail "other pane: $out"

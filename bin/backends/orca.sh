@@ -362,7 +362,7 @@ fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
   printf '%s' "$out" | node -e 'if (JSON.parse(require("fs").readFileSync(0,"utf8")).ok !== true) process.exit(1)' || return 1
   tab=${before%%$'\t'*}
   out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
-  printf '%s' "$out" | python3 "$checker" tab-removed "$1" "$tab" || return 1
+  printf '%s' "$out" | python3 "$checker" tab-removed "$1" "$tab" "$2" || return 1
   dir=$(fm_backend_orca_scrollback_dir "$1") && rm -rf -- "$dir"
   return 0
 }
@@ -370,15 +370,10 @@ fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
 # Namespace removal can close terminals too. Only a complete, empty inventory
 # permits it; even a disconnected terminal prevents abort-time removal.
 fm_backend_orca_workspace_empty() {  # <worktree-id>
-  local out
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
-  printf '%s' "$out" | node -e '
-const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const r = d.result;
-if (d.ok !== true || !r || !Array.isArray(r.terminals) || r.terminals.length !== 0 ||
-    d.truncated || d.limited || r.truncated || r.limited ||
-    (r.totalCount !== undefined && r.totalCount !== 0)) process.exit(1);
-'
+  local out checker
+  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --include-visual-layouts --json) || return 1
+  printf '%s' "$out" | python3 "$checker" workspace-empty "$1"
 }
 
 # Retain any unprovable pane and send a single durable alert for the episode.

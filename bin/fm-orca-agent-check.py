@@ -34,6 +34,11 @@ It reads stat/cmdline/cwd/fd facts, never process environments or terminal input
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
+Durable tab removal also requires the active local Orca profile's version-1
+workspaceSession SQLite receipt. Its profile index is under the standard Orca
+app-support directory (macOS Library/Application Support, Linux XDG_CONFIG_HOME).
+Read-only transactions check the exact close tombstone and remaining tab/resume
+references; a renderer inventory alone cannot expose sleeping saved tabs.
 """
 import json
 import os
@@ -531,8 +536,8 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
     return 0
 
 
-def tab_listing():
-    """A complete local listing, including persisted visual tab topology."""
+def tab_listing(require_layouts=True):
+    """Complete local terminal inventory; renderer layouts are observations."""
     data = json.load(sys.stdin)
     r = data['result']
     rows = r['terminals']
@@ -543,10 +548,11 @@ def tab_listing():
             or ('totalCount' in r and (type(r['totalCount']) is not int or r['totalCount'] != len(rows)))
             or not isinstance(scope['hostIds'], list) or not isinstance(scope['omittedHostIds'], list)
             or 'local' not in scope['hostIds'] or 'local' in scope['omittedHostIds']
-            or not isinstance(r['visualLayouts'], list)
+            or (require_layouts and 'visualLayouts' not in r)
+            or ('visualLayouts' in r and not isinstance(r['visualLayouts'], list))
             or any(not isinstance(v, dict) or not isinstance(v.get('worktreeId'), str)
                    or not isinstance(v.get('worktreePath'), str) or 'root' not in v
-                   or (v['root'] is not None and not isinstance(v['root'], dict)) for v in r['visualLayouts'])
+                   or (v['root'] is not None and not isinstance(v['root'], dict)) for v in r.get('visualLayouts', []))
             or any(not isinstance(t, dict) or not isinstance(t.get('handle'), str) or not t['handle'] for t in rows)):
         raise ValueError('incomplete local tab listing')
     return r
@@ -589,23 +595,140 @@ def sole_tab(handle, workspace, path):
     print(tab + '\t' + leaf)
 
 
-def tab_removed(handle, tab):
-    r = tab_listing()
+def orca_state_parts(workspace, tab=None):
+    """Read one authoritative profile snapshot, never change Orca state."""
+    import sqlite3
+
+    if sys.platform == 'darwin':
+        base = Path.home() / 'Library/Application Support/orca'
+    elif sys.platform.startswith('linux'):
+        base = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'orca'
+    else:
+        raise ValueError('unsupported Orca state location')
+    if not base.is_absolute():
+        raise ValueError('relative Orca state location')
+    index = base / 'orca-profile-index.json'
+    profile = json.loads(index.read_text())
+    active = profile['activeProfileId']
+    if (profile.get('schemaVersion') != 1 or not isinstance(active, str)
+            or not re.fullmatch(r'[A-Za-z0-9_-]+', active)
+            or not any(p.get('id') == active for p in profile['profiles'])
+            or index.stat().st_uid != os.geteuid()):
+        raise ValueError('unverified active Orca profile')
+    directory = base / 'profiles' / active
+    db = directory / 'profile-state.db'
+    if db.resolve().parent != directory.resolve() or db.stat().st_uid != os.geteuid():
+        raise ValueError('unverified Orca profile store')
+    connection = None
+    try:
+        connection = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=2)
+        connection.execute('BEGIN')
+        version = connection.execute(
+            'SELECT domain_version FROM profile_state_document_parts_meta WHERE domain=?',
+            ('workspaceSession',)).fetchone()
+        if version != (1,):
+            raise ValueError('unsupported Orca workspaceSession storage schema')
+        if tab is None:
+            rows = connection.execute(
+                'SELECT part_key,payload FROM profile_state_document_parts '
+                'WHERE domain=? AND (instr(part_key,?)>0 OR instr(payload,?)>0)',
+                ('workspaceSession', workspace, workspace)).fetchall()
+        else:
+            rows = connection.execute(
+                'SELECT part_key,payload FROM profile_state_document_parts '
+                'WHERE domain=? AND (instr(part_key,?)>0 OR instr(part_key,?)>0)',
+                ('workspaceSession', workspace, tab)).fetchall()
+        parts = {}
+        for key, payload in rows:
+            key = json.loads(key)
+            if key in (['activeWorktreeId'], ['activeWorkspaceKey'],
+                       ['activeWorktreeIdsOnShutdown'], ['activeConnectionIdsAtShutdown']):
+                continue  # Global navigation history is not a persisted tab.
+            if not isinstance(key, list) or len(key) != 2 or not all(isinstance(x, str) for x in key):
+                raise ValueError('malformed Orca state part')
+            if tuple(key) in parts:
+                raise ValueError('ambiguous duplicate Orca state part')
+            parts[tuple(key)] = json.loads(payload)
+        if json.loads(index.read_text()).get('activeProfileId') != active:
+            raise ValueError('active Orca profile changed during proof')
+        return parts
+    except sqlite3.Error as error:
+        raise ValueError('unreadable Orca profile store') from error
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def persisted_tab_removed(tab, workspace):
+    parts = orca_state_parts(workspace, tab)
+    tombstone = parts.get(('closedTerminalTabTombstonesByTabId', tab))
+    if (not isinstance(tombstone, dict) or tombstone.get('worktreeId') != workspace
+            or type(tombstone.get('closedAt')) is not int or tombstone['closedAt'] <= 0):
+        raise ValueError('missing durable tab close receipt')
+    for category in ('tabsByWorktree', 'unifiedTabs', 'tabGroups'):
+        if not isinstance(parts.get((category, workspace)), list):
+            raise ValueError('incomplete persisted workspace inventory')
+    def names_tab(value):
+        if isinstance(value, str):
+            return value == tab or value.startswith(tab + ':')
+        if isinstance(value, dict):
+            return any(names_tab(k) or names_tab(v) for k, v in value.items())
+        if isinstance(value, list):
+            return any(names_tab(v) for v in value)
+        return False
+    receipts = ('closedTerminalTabTombstonesByTabId', 'terminalSurfaceTombstonesByPaneKey')
+    for (category, key), payload in parts.items():
+        if category in receipts:
+            continue
+        if names_tab(key) or (key == workspace and names_tab(payload)):
+            raise ValueError('persisted tab or resume reference remains')
+
+
+def workspace_empty(workspace):
+    r = tab_listing(require_layouts=False)
+    if (r['terminals'] or any(v.get('tabId') for layout in r.get('visualLayouts', [])
+                              for v in objects(layout))):
+        raise ValueError('workspace still has a terminal or visible tab')
+    parts = orca_state_parts(workspace)
+    for category in ('tabsByWorktree', 'unifiedTabs', 'tabGroups'):
+        if parts.get((category, workspace)) != []:
+            raise ValueError('persisted workspace is not explicitly empty')
+    receipts = ('closedTerminalTabTombstonesByTabId', 'terminalSurfaceTombstonesByPaneKey')
+    for (category, key), payload in parts.items():
+        if category in receipts:
+            continue
+        if key == workspace:
+            if payload is None or payload == [] or payload == {}:
+                continue
+            if category == 'activeTabTypeByWorktree' and payload == 'terminal':
+                continue
+            if category == 'defaultTerminalTabsAppliedByWorktreeId' and type(payload) is bool:
+                continue
+        if category == 'lastVisitedAtByWorktreeId' and type(payload) is int:
+            continue
+        raise ValueError('persisted workspace context or resume reference remains')
+
+
+def tab_removed(handle, tab, workspace):
+    r = tab_listing(require_layouts=False)
     if (any(t['handle'] == handle or t.get('tabId') == tab for t in r['terminals'])
-            or any(v.get('tabId') == tab for layout in r['visualLayouts'] for v in objects(layout))):
+            or any(v.get('tabId') == tab for layout in r.get('visualLayouts', []) for v in objects(layout))):
         raise ValueError('old terminal tab is still present')
+    persisted_tab_removed(tab, workspace)
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] in (['sole-tab'], ['tab-removed']):
+    if sys.argv[1:2] in (['sole-tab'], ['tab-removed'], ['workspace-empty']):
         try:
             if sys.argv[1] == 'sole-tab' and len(sys.argv) == 5:
                 sole_tab(*sys.argv[2:])
-            elif sys.argv[1] == 'tab-removed' and len(sys.argv) == 4:
+            elif sys.argv[1] == 'tab-removed' and len(sys.argv) == 5:
                 tab_removed(*sys.argv[2:])
+            elif sys.argv[1] == 'workspace-empty' and len(sys.argv) == 3:
+                workspace_empty(sys.argv[2])
             else:
                 raise ValueError('invalid tab proof arguments')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
             raise SystemExit(2)
         raise SystemExit(0)
     if sys.argv[1:2] == ['placement'] and len(sys.argv) == 5:

@@ -82,13 +82,17 @@ Restored-shell identification and leftover cleanup never type a probe (real PTY 
 They require exact connected local placement, no listed agent, a login shell with no child or session peer bound through the terminal handle's readable kernel environment or its saved create PID/birth, a known bare rendered prompt, and no native held draft outside that frame (real PTY shell, synthetic Orca).
 History above the prompt is allowed; unknown prompts, unreadable identity, jobs, and unsaved text refuse (real PTY shell, synthetic Orca).
 Unprovable terminals remain open with one durable alert per episode; only a successful empty-shell proof permits closing one (code).
-Launch-abort cleanup follows the same proof and removes a newly created task workspace only after a complete terminal inventory proves it empty (code).
+Launch-abort cleanup follows the same proof and removes a newly created task workspace only after both complete local terminal inventory and its authoritative saved workspace state prove it empty (real PTY shell, synthetic Orca).
+Saved-only tabs and resume records refuse removal even when no terminal is listed (synthetic Orca).
 The checker header in `bin/fm-orca-agent-check.py` owns the proof interfaces; [read-only cleanup verification](verification/runtime-backends.md#orca-read-only-empty-shell-cleanup) records the evidence.
 
 `bin/fm-orca-close-empty.sh` exposes this proof-gated removal to callers outside Firstmate (real PTY shell, synthetic Orca).
 Run it outside the target terminal on its execution host; its header and `--help` own the arguments and local-routing requirements.
 The command requires a complete local visual inventory identifying one terminal pane as the whole tab, rechecks that topology after empty-shell proof, uses Orca's durable `terminal close --terminal HANDLE --tab`, and verifies both the handle and tab disappeared (code).
 Split or mixed tabs are retained rather than closing neighboring work; an acknowledgement alone never proves removal (code).
+The CLI can omit dormant saved tabs from visual layouts, so durable absence also requires the active local profile's close receipt and absence of persisted tab or resume references (real Orca).
+The checker reads that profile's SQLite state in a read-only transaction; unsupported storage, missing or ambiguous parts, unreadable state and an active-profile change refuse verification (code).
+SQLite support is required only for these durable-state proofs, not for existing process and live-agent checks (real kernel process, synthetic runtime capability).
 
 ## Task shape and metadata
 
