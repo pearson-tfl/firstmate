@@ -13,9 +13,8 @@
 #   meta, which a relaunch keeps, and leaves the start-proof record in the
 #   task's steering inbox (bin/fm-required-skill-lib.sh owns the gates); every
 #   relaunch of such a task restarts its proof window and leaves a fresh record.
-#   --mac-reason <words> and --needs-tool <lane-tool> (repeatable) feed worker-host
-#   placement of a fresh ship or scout spawn on a Mac home, which records
-#   mac_reason= in the task's meta (docs/configuration.md "Dell-first placement").
+#   Worker placement on Mac/Dell homes: docs/configuration.md "Dell-first placement".
+#   --mac-reason <words> declares a Mac resource; --needs-tool <lane-tool> filters hosts.
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (.agents/firstmate-supervisor.md section 7); data/projects.md holds the captain's
@@ -4739,13 +4738,13 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
-# Hetzner, Dell, then Mac placement (bin/fm-dell-first.py owns the decision), before anything
-# is made; a relaunch replaces a worker where its worktree and endpoint already are.
-# A missing brief is refused below without a worker-host read.
-SPAWN_MAC_REASON=
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] && [ "$(uname -s)" = Darwin ]; then
+# Placement before creation; relaunch and absent briefs do not probe worker hosts.
+SPAWN_MAC_REASON='' SPAWN_DELL_PLACEMENT=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
+  { [ "$(uname -s)" = Darwin ] || [ "$(hostname -s)" = dell-v100 ]; }; then
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
     --log "$STATE/mac-placement.log")
+  [ "$(uname -s)" = Darwin ] || { placement_args+=(--dell); SPAWN_DELL_PLACEMENT=1; }
   for needs_tool in ${NEEDS_TOOL_ARGS[@]+"${NEEDS_TOOL_ARGS[@]}"}; do
     placement_args+=(--needs-tool "$needs_tool")
   done
@@ -8723,11 +8722,12 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
 fi
+if [ "$SPAWN_DELL_PLACEMENT" = 1 ]; then
+  python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}" --check-dell-load || exit 1
+fi
 if [ "$BACKEND" = t3code ]; then
-  # No pane: the launch is the thread's first message, carrying the same
-  # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
-  # thread's model selection at launch instead of CLI flags, so nothing is
-  # staged for a shell to source.
+  # No pane: the first message carries the encoded brief; MODEL/EFFORT were
+  # fixed as thread model selection, so nothing is staged for a shell to source.
   T3CODE_BRIEF_TEXT=$("$FM_ROOT/bin/fm-skill-opener.sh" "$HARNESS" encode "$BRIEF") || exit 1
   SPAWN_LAUNCH_SENT=1
   fm_backend_t3code_turn_start "$T" "$T3CODE_BRIEF_TEXT" "$T3CODE_MODEL_SELECTION" || {

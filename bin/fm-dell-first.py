@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Placement for a fresh ship or scout spawn on a Mac home: registered
-worker hosts in preference order (Hetzner, Dell by default).
+"""Place fresh Mac/Dell ships and scouts via registered worker hosts.
+--dell permits local fallback below load 12, checked again with --check-dell-load.
 The Mac requires an explicit reason identifying a Mac-only resource.
-
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
 owns when this runs. Prints the validated one-line mac_reason and exits 0
-to start on the Mac; exits 1 with the refusal on stderr. Either outcome appends one
-"<UTC time> <task> mac: <reason>" or "<UTC time> <task> refused: <why>"
+to start on the Mac (empty stdout on Dell); exits 1 with the refusal on stderr.
+Appends "<UTC time> <task> mac: <reason>", "dell: local launch" or "refused: <why>"
 line to --log.
 """
 
 import argparse
 import importlib.util
 import json
+import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -206,9 +207,11 @@ def ordered_hosts(home, routes):
     return [h for h in preferred if h in routes] + [h for h in routes if h not in preferred]
 
 
-def refuse(placement, host, route):
+def refuse(placement, host, route, local_dell=False):
     where = "the Dell" if host == placement.DELL else host
     how = f"hand it to the {name(placement, host)} partner with {route}"
+    if local_dell:
+        raise ValueError(f"{where} has room, so this worker belongs there: {how}")
     raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
                      "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
                      "identifying a Mac-only resource. Use --needs-tool <tool> to "
@@ -259,11 +262,20 @@ def mac_resource(reason):
         reason, re.I))
 
 
+def check_dell_load():
+    """A fresh local load reading, independent of the remote room probe."""
+    try:
+        load = os.getloadavg()[0]
+    except OSError as exc:
+        raise ValueError(f"cannot read Dell 1-minute load: {exc}") from exc
+    if not math.isfinite(load) or load < 0 or load >= 12:
+        raise ValueError(f"Dell 1-minute load {load:g}; launch requires load below 12")
+    return ""
+
+
 def place(args):
-    """Validate an explicit Mac resource or refuse toward a remote route.
-    Skipped or unreadable hosts explain a refusal, never authorize the Mac.
-    """
-    reason = one_line(args.mac_reason)
+    """Use shared remote placement; only the Dell permits a local fallback."""
+    reason = "" if args.dell else one_line(args.mac_reason)
     if reason:
         if not mac_resource(reason):
             raise ValueError("--mac-reason must identify a Mac-only resource "
@@ -274,13 +286,13 @@ def place(args):
                              "hetzner-ax102, then Dell; report provisioning blockers")
         return reason
     routes = host_routes(args.home, args.task)
-    hosts = ordered_hosts(args.home, routes)
-    if not routes:
+    hosts = [h for h in ordered_hosts(args.home, routes) if not args.dell or h != "dell"]
+    if not routes and not args.dell:
         validate_tools(args.needs_tool)
         raise ValueError(f"no remote partner registered for home {args.home}; "
                          "report the missing Hetzner/Dell partner instead of launching "
                          "ordinary work on the Mac; --mac-reason must name a Mac-only resource")
-    placement, cfg = load_placement()
+    placement, cfg = load_placement() if hosts else (None, None)
     validate_tools(args.needs_tool)
     reasons = []
     for host in hosts:
@@ -298,7 +310,9 @@ def place(args):
         if fault:
             reasons.append(f"{label} has no room: " + one_line(fault))
             continue
-        refuse(placement, host, routes[host])
+        refuse(placement, host, routes[host], args.dell)
+    if args.dell:
+        return check_dell_load()
     raise ValueError("; ".join(reasons) + "; no remote worker host is usable; "
                      "defer ordinary work or report the blocker, not a Mac fallback. "
                      "Mac-only work requires --mac-reason naming its resource")
@@ -316,6 +330,8 @@ def log(path, task, outcome):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dell", action="store_true", help="place a launch from the Dell home")
+    parser.add_argument("--check-dell-load", action="store_true", help="recheck local load just before launch")
     parser.add_argument("--project", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--home", required=True)
@@ -324,14 +340,19 @@ def main():
     parser.add_argument("--log", default="")
     args = parser.parse_args()
     try:
-        reason = place(args)
+        reason = check_dell_load() if args.check_dell_load else place(args)
     except (Unreadable, ValueError) as exc:
         print(f"error: spawn refused: {exc}", file=sys.stderr)
         log(args.log, args.task, f"refused: {exc}")
         return 1
-    print(f"fm-spawn: Mac start, mac_reason={reason}", file=sys.stderr)
-    log(args.log, args.task, f"mac: {reason}")
-    print(reason)
+    if args.check_dell_load:
+        return 0
+    if args.dell:
+        log(args.log, args.task, "dell: local launch")
+    else:
+        print(f"fm-spawn: Mac start, mac_reason={reason}", file=sys.stderr)
+        log(args.log, args.task, f"mac: {reason}")
+        print(reason)
     return 0
 
 
