@@ -3088,6 +3088,21 @@ This proves the native process/environment identity surface only, not recovery o
 The portable `tests/fm-orca-agent-check.test.sh` additionally separates the exact handle from another pane, a mismatched session and a dead process, and drives the owner resume API against a synthetic Orca listing to prove rebind without another start.
 The existing Orca adapter and account-rules suites cover restored-shell adoption, retained Codex hooks, account fallback and scoped trust through their executable interfaces.
 
+Native exact-handle identity was also verified on 2026-12-04 on Linux x86_64 with Bash 5.3.9 and lsof 4.99.4, independently of restored-shell adoption:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
+```
+
+```text
+ok - claude 2.1.337 (Claude Code) exact-handle process identity is live (no prompt submitted)
+ok - codex codex-cli 0.172.0 exact-handle process identity is live (no prompt submitted)
+```
+
+On a PATH without either restore harness, that guard printed `skip: live: codex absent` and exited 0.
+With `FM_ORCA_AGENT_CHECK_LIVE_E2E=1` it printed `not ok - FM_ORCA_AGENT_CHECK_LIVE_E2E was requested but codex is not installed` and exited 1.
+Those capability results are not native-identity passes.
+
 ### Orca read-only empty-shell cleanup
 
 Verified on 2026-12-11 in Ubuntu 24.04 on Linux x86_64 with Bash 5.2.21 and real PTY login shells:
