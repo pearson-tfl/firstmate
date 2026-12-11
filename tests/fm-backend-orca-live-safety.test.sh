@@ -284,10 +284,12 @@ for mode in spawn-tmux spawn-picker spawn-foreign spawn-hidden-tmux spawn-agent;
   assert_contains "$OUT" "$reason" "a $mode terminal must be refused for its own reason"
   assert_grep 'orca terminal read --terminal term_fake --screen' "$D/state/log" "spawn must read the $mode screen before deciding"
   ! grep -q 'terminal send' "$D/state/log" || fail "spawn typed into a $mode terminal: $(grep 'terminal send' "$D/state/log")"
-  assert_grep 'terminal close' "$D/state/log" "a refused $mode spawn must close the terminal it created"
+  ! grep -q 'terminal close' "$D/state/log" || fail "spawn closed an unproven $mode terminal"
+  ! grep -q 'worktree rm' "$D/state/log" || fail "spawn removed a workspace holding an unproven $mode terminal"
+  assert_grep 'cleanup_recovery=orca' "$D/fm-home/state/orca-guard-${mode#spawn-}.meta" "a refused $mode spawn must preserve recovery identity"
   assert_present "$D/fm-home/data/orca-guard-${mode#spawn-}/brief.md" "a refused $mode spawn must keep the task record"
 done
-pass "orca spawn: a tmux client (with or without its status row), its session picker, an agent composer, or a bare prompt on a pane where Orca lists an agent gets no key, and the spawn refuses"
+pass "orca spawn: tmux clients, session pickers, composers and listed agents get no key or close; abort retains their workspace and recovery identity"
 
 spawn_case spawn-shell orca-guard-shell
 expect_code 0 "$RC" "spawn into a plain login shell Orca vouches for must succeed"$'\n'"$OUT"

@@ -1438,14 +1438,14 @@ test_spawn_refuses_orca_nonisolated_worktree() {
   expect_code 1 "$status" "fm-spawn.sh --backend orca should refuse a primary checkout worktree"
   assert_contains "$out" "orca worktree create did not yield an isolated worktree" \
     "Orca spawn should reuse the isolated-worktree guard"
-  assert_absent "$state/$id.meta" "aborted Orca spawn must not record meta"
+  assert_grep 'cleanup_recovery=orca' "$state/$id.meta" 'aborted spawn must preserve recovery identity for unproven resources'
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''create' \
     "Orca spawn should validate the worktree before creating a terminal"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-bad'$'\x1f''--json' \
-    "Orca spawn should close the implicit terminal after validation aborts"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-bad::/orca/wt-bad'$'\x1f''--force'$'\x1f''--json' \
-    "Orca spawn should remove the worktree after validation aborts"
-  pass "fm-spawn.sh --backend orca: refuses non-isolated worktrees and closes implicit terminals"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
+    "Orca spawn must not close an unproven implicit terminal after validation aborts"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
+    "Orca spawn must not remove a workspace containing an unproven terminal"
+  pass "fm-spawn.sh --backend orca: refuses non-isolated worktrees and retains unproven implicit terminals"
 }
 
 test_spawn_removes_orca_worktree_when_terminal_create_fails() {

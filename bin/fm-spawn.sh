@@ -5620,7 +5620,7 @@ EOF
     ORCA_TERMINAL_ABORT_CLEANUP=1
     T=$ORCA_TERMINAL
     WT_TARGET=$T
-    # The same pre-key guard as a first spawn; a refusal closes only this terminal.
+    # The same pre-key guard as a first spawn; abort cleanup still proves emptiness.
     fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
   elif [ "$BACKEND" = tmux ]; then
     # tmux reaches here only when the host rebooted after the recorded window
@@ -5989,7 +5989,7 @@ EOF
   orca)
     if [ "$KIND" = secondmate ]; then
       # A seat has no task worktree: one fresh terminal in its home's Orca
-      # entry, and an abort closes only that terminal.
+      # entry, and abort cleanup never removes that entry.
       ORCA_WORKTREE_ID=$(fm_backend_orca_home_worktree "$PROJ_ABS") || exit 1
       if [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
         fm_backend_orca_pin_begin "$ORCA_WORKTREE_ID" "$ID"
@@ -6026,7 +6026,7 @@ EOF
       fi
       T="$ORCA_TERMINAL"
       # Check the new terminal against the Orca pre-key guard;
-      # a refusal closes it and releases the worktree through the abort cleanup.
+      # a refusal reaches the proof-gated terminal and workspace abort cleanup.
       fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
       # Keep the returned first tab; any extras still require empty-shell
       # proof even in a new worktree with configured default tabs.
