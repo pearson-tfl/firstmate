@@ -850,7 +850,7 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
 # assuming an arbitrary delay was long enough to reach the old guard.
 # shellcheck disable=SC2030,SC2031 # Each case intentionally isolates its exported locals.
 test_stop_during_alert_lock_waits() (
-  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready unused
+  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready _
   for scope in main bot wake notice-rejected notice-uncertain; do
     (
       w=$(new_world "stop-wait-$scope")
@@ -889,7 +889,7 @@ SH
         *) PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$! ;;
       esac
       ready=0
-      for unused in $(seq 1 300); do
+      for _ in $(seq 1 300); do
         if [ -e "$w/waiting" ]; then ready=1; break; fi
         /bin/sleep 0.01 || exit
       done

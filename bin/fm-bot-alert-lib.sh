@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-bot-alert-lib.sh - shared bot:firstmate outage delivery.
+# Shared bot:firstmate outage delivery.
 # Source under bash; set STATE to the owning home's state directory.
 # fm_bot_alert <episode-key> <subject> <body> [secondmate-id] sends a handoff
 # once per episode. Keys contain only A-Za-z0-9._-.
@@ -77,7 +77,7 @@ fm_bot_alert_remove_state() {
 
 # Caller holds the active-key or retired-event lock throughout this operation.
 fm_bot_alert_deliver_locked() {
-  local base=$1 key subject body seat='' request='' cli out attempt receipt_status rc=1
+  local base=$1 key subject body seat='' request='' cli out _ receipt_status rc=1
   local -a retry=()
   fm_bot_alert_state_valid "$base" || return 1
   [ ! -e "$base/sent" ] || return 0
@@ -93,7 +93,7 @@ fm_bot_alert_deliver_locked() {
   [ -n "$cli" ] || cli=$(fm_backend_orca_bin) || cli=''
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$FM_BOT_ALERT_LIB_DIR/fm-timeout-lib.sh"
-  for attempt in 1 2; do
+  for _ in 1 2; do
     fm_bot_alert_seat_allowed "$seat" || return 0
     retry=()
     [ -z "$request" ] || retry=(--retry-request "$request")
@@ -170,6 +170,7 @@ fm_bot_alert_retry_pending() {  # [episode-key filter]
 
 fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
   local key=$1 subject=$2 body=$3 seat=${4:-} base lock rc=0
+  # shellcheck disable=SC2034
   FM_BOT_ALERT_FAILURE_NEW=0
   fm_bot_alert_key_valid "$key" || return 1
   [ -z "$seat" ] || fm_bot_alert_key_valid "$seat" || return 1
