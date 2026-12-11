@@ -115,6 +115,44 @@ fm_secondmate_stopped() {  # <id>
   [ -e "$STATE/.secondmate-stopped-$1" ] || [ -L "$STATE/.secondmate-stopped-$1" ]
 }
 
+# Publish an inability to recover to the owning main's durable wake queue once
+# per unhealthy episode, shared by bootstrap and watcher. Only a positive
+# healthy probe rearms it, not a changed reason, a drain, or a successful spawn.
+# A separate alert lock also covers refusal to acquire the lifecycle lock.
+# FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
+# The existing down-note marker is empty after the early emergency note and
+# contains `escalated` after the unavailable-recovery outcome has been queued.
+fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
+  local id=$1 reason=$2 marker key lock rc=0
+  FM_SM_LIVE_ALERT_NEW=0
+  fm_sm_live_require_locks || return 1
+  lock="$STATE/.secondmate-alert-$id.lock"
+  fm_lock_acquire_wait_bounded "$lock" 5 || return 1
+  marker="$STATE/.secondmate-down-noted-$id"
+  if { [ -e "$marker" ] || [ -L "$marker" ]; } \
+    && { [ ! -f "$marker" ] || [ -L "$marker" ]; }; then
+    rc=1
+  elif [ "$(cat "$marker" 2>/dev/null || true)" != escalated ]; then
+    key=${3:-secondmate-recovery-$id-$(date +%s)-$RANDOM}
+    if fm_wake_append check "$key" "$reason" && printf 'escalated\n' > "$marker"; then
+      FM_SM_LIVE_ALERT_NEW=1
+    else
+      rc=1
+    fi
+  fi
+  fm_lock_release "$lock" || rc=1
+  return "$rc"
+}
+
+fm_secondmate_liveness_healthy() {  # <id>
+  local lock="$STATE/.secondmate-alert-$1.lock" rc=0
+  fm_sm_live_require_locks || return 1
+  fm_lock_acquire_wait_bounded "$lock" 5 || return 1
+  rm -f "$STATE/.secondmate-down-noted-$1" || rc=1
+  fm_lock_release "$lock" || rc=1
+  return "$rc"
+}
+
 fm_sm_live_first_line() {
   printf '%s\n' "$1" | sed -n '1s/[[:space:]]\{1,\}/ /g;1p'
 }
@@ -163,7 +201,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_LINE    verbose already-live line body, on alive
 #
 # `silent` means the meta records no endpoint at all - that shape is owned by
-# secondmate-provisioning recovery, not liveness.
+# secondmate-provisioning recovery, not liveness; callers must alert main.
 #
 # The caller must hold fm_secondmate_liveness_lock for <id> whenever a
 # relaunchable verdict could be acted on.
@@ -247,8 +285,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
           FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
           ;;
         ambiguous)
-          FM_SM_LIVE_STATUS=alive
-          FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
+          FM_SM_LIVE_REASON="remote endpoint state is ambiguous on $remote_host"
           ;;
         *)
           FM_SM_LIVE_REASON="Orca remote endpoint is $agent_state on $remote_host; it is not relaunched onto Herdr"
@@ -313,7 +350,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     agent_state=ambiguous
   fi
   case "$harness" in
-    claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
+    claude|codex|opencode|pi|pi-signed|grok|kimi|omp|agy) ;;
     *)
       case "$agent_state" in dead|missing) agent_state=unverified-harness ;; esac
       ;;

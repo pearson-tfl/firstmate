@@ -664,7 +664,12 @@ test_sweep_leaves_captain_stopped_secondmate_down() {
     assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" "a mate held by $marker should stay silent by default"
     assert_not_contains "$out" "$held" "a mate held by $marker should stay silent by default"
     [ ! -e "$w/home/state/.secondmate-relaunch-sm1" ] || fail "a mate held by $marker gained a relaunch attempt"
-    [ ! -e "$w/home/state/.secondmate-down-noted-sm1" ] || fail "a mate held by $marker gained a down note"
+    if [ "$marker" = .secondmate-stopped-sm1 ]; then
+      [ ! -e "$w/home/state/.secondmate-down-noted-sm1" ] || fail "a captain-stopped mate gained a down note"
+    else
+      [ "$(grep -c 'secondmate-recovery-sm1-' "$w/home/state/.wake-queue")" -eq 1 ] \
+        || fail "a legacy auto-relaunch park must alert main once"
+    fi
 
     out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BOOTSTRAP_VERBOSE_FACTS=1)
     [ "$(printf '%s\n' "$out" | grep -cF "BOOTSTRAP_INFO: secondmate sm1 $held; not relaunched")" -eq 1 ] \
@@ -791,7 +796,17 @@ test_sweep_never_acts_on_unverified_harness_dead_reading() {
   assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped: recorded harness 'custom-agent' is unverified for recovery" \
     "an unverified harness should not let a dead endpoint become actionable"
   [ ! -s "$log" ] || fail "an unverified harness must never trigger kill or relaunch: $(cat "$log")"
-  pass "sweep: an unverified harness blocks recovery with a concrete diagnostic"
+  [ "$(grep -c 'secondmate-recovery-sm1-' "$w/home/state/.wake-queue")" -eq 1 ] \
+    || fail "an unverified harness must alert main once"
+  run_bootstrap "$tmuxfb:$fb" "$w/home" node "$log" >/dev/null
+  [ "$(grep -c 'secondmate-recovery-sm1-' "$w/home/state/.wake-queue")" -eq 1 ] \
+    || fail "a changed skip reason must not create another alert"
+  run_bootstrap "$tmuxfb:$fb" "$w/home" claude "$log" >/dev/null
+  run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" >/dev/null
+  [ "$(grep -c 'secondmate-recovery-sm1-' "$w/home/state/.wake-queue")" -eq 2 ] \
+    || fail "a positive live probe must rearm the next recovery alert"
+  [ ! -s "$log" ] || fail "refusal alerts must not touch endpoints"
+  pass "sweep: an unverified harness blocks recovery and alerts once until health returns"
 }
 
 test_sweep_converges_no_retouch_once_alive() {
@@ -960,9 +975,8 @@ EOF
     || fail "a dead Orca remote probe must name the Herdr skip, got: $out"
 
   out=$(probe_remote "$w" poll FM_FAKE_REMOTE_REPLY=ambiguous)
-  case "$out" in
-    relaunchable\|*) fail "an ambiguous Orca remote endpoint must not relaunch onto Herdr, got: $out" ;;
-  esac
+  [ "$out" = 'skipped|ambiguous|0|||remote endpoint state is ambiguous on lab-host' ] \
+    || fail "an ambiguous Orca remote must remain unhealthy so it cannot rearm alerts, got: $out"
   pass "poll probe: an Orca remote secondmate is never relaunched onto Herdr"
 }
 
@@ -1053,7 +1067,7 @@ EOF
 # can live on under a new handle; only Orca listing no live terminal in the
 # home's entry lets the sweep relaunch it.
 test_orca_missing_seat_relaunches_only_when_proven_gone() {
-  local w meta fb mode out
+  local w meta fb mode out harness
   w=$(new_world orca-missing-seat)
   meta="$w/sm1.meta"
   fb="$w/orca-fakebin"
@@ -1078,6 +1092,8 @@ case "$1 $2" in
 esac
 SH
   chmod +x "$fb/orca-ide"
+  for harness in claude agy; do
+    printf 'window=fm-sm1\nendpoint_task_id=sm1\nharness=%s\nkind=secondmate\nbackend=orca\nterminal=term-old\norca_worktree_id=repo-home::/homes/sm1\n' "$harness" > "$meta"
   for mode in exited:0 stale:0 stale:1; do
     out=$(PATH="$fb:$PATH" FM_FAKE_ORCA_MODE=${mode%%:*} FM_FAKE_ORCA_LIVE=${mode#*:} bash -c '
       . "$1/bin/fm-secondmate-liveness-lib.sh"
@@ -1089,7 +1105,8 @@ SH
       *) [ "$out" = 'relaunchable|missing' ] || fail "a seat Orca proves gone ($mode) should be relaunchable, got: $out" ;;
     esac
   done
-  pass "poll probe: a missing Orca seat is relaunched only when Orca proves its terminal gone"
+  done
+  pass "poll probe: missing Claude and agy Orca seats are relaunched only when Orca proves their terminal gone"
 }
 
 test_tmux_agent_state_classifies

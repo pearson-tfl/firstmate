@@ -1921,14 +1921,21 @@ secondmate_watcher_tick() {
 }
 
 secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed post and always returns 0
-  local rc=0 noted="$STATE/.secondmate-down-noted-$1"
-  [ ! -e "$noted" ] || return 0
+  local rc=0 noted="$STATE/.secondmate-down-noted-$1" lock="$STATE/.secondmate-alert-$1.lock"
+  fm_lock_acquire_wait_bounded "$lock" 5 || return 0
+  if [ -e "$noted" ] || [ -L "$noted" ]; then
+    fm_lock_release "$lock" || true
+    return 0
+  fi
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-inbox.sh" note --request-id "secondmate-down-$1-$2" -- \
     "EMERGENCY: second mate $1 is down ($FM_SM_LIVE_CAUSE; $FM_SM_LIVE_WHERE); automatic relaunch is being attempted now and its outcome follows separately." \
     >/dev/null 2>&1 || rc=$?
   # Exit 3 means the note was saved but its wake was not announced.
-  case "$rc" in 0|3) : > "$noted" || true; return 0 ;; esac
+  case "$rc" in
+    0|3) : > "$noted" || true; fm_lock_release "$lock" || true; return 0 ;;
+  esac
+  fm_lock_release "$lock" || true
   echo "watcher: secondmate $1 liveness: emergency inbox note could not be posted" >&2
   triage_log "secondmate $1 liveness: emergency inbox note could not be posted" || true
   return 0
@@ -1941,7 +1948,8 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # cadence each registered mate's recorded endpoint is probed once; only a
 # recovery-grade `dead` or `missing` verdict relaunches, every relaunch
 # (success or failure) becomes exactly one durable `check` wake row, and every
-# other verdict lands only in the triage log. The tick finishes every mate's
+# inability to recover alerts main once per unhealthy episode through the
+# shared liveness library. The tick finishes every mate's
 # bounded recovery before it wakes once on the first outcome; the drain
 # surfaces every queued row. A mate that keeps
 # dying is parked after SECONDMATE_LIVENESS_MAX_ATTEMPTS ledgered attempts
@@ -1954,8 +1962,8 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # preceded by an emergency captain-inbox note in this home (fm-inbox.sh note),
 # so the down mate reaches the captain at detection without anyone noticing
 # it; a live probe ends the episode. Its outcome always follows: a relaunch
-# skipped because another relaunch holds the per-home lock is left to that
-# in-flight relaunch, and any other skip escalates as a failed relaunch.
+# deferred behind a lock or refused for any other reason alerts main once,
+# with no repeat until a positive healthy probe.
 # A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
@@ -1964,7 +1972,7 @@ secondmate_liveness_tick() {
   # shellcheck disable=SC2034 # read by fm_secondmate_liveness_probe: one down-host memo per pass
   FM_SM_LIVE_DOWN_HOSTS=
   local now=$(( $(date +%s) )) meta id kind
-  local bound_marker attempts notify_key reason queued err first_reason='' failed=0 noted escalate_once
+  local bound_marker attempts notify_key reason queued err first_reason='' failed=0 recovery_alert
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
@@ -1973,21 +1981,31 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     ! fm_secondmate_stopped "$id" || continue
-    fm_secondmate_liveness_lock "$id" || continue
+    if ! fm_secondmate_liveness_lock "$id"; then
+      reason="check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON"
+      if fm_secondmate_liveness_alert "$id" "$reason"; then
+        [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$reason; }
+      else
+        echo "watcher: secondmate $id recovery alert could not be queued or recorded" >&2
+        failed=1
+      fi
+      continue
+    fi
     fm_secondmate_liveness_probe "$meta" "$id" poll
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
-    noted="$STATE/.secondmate-down-noted-$id"
-    reason='' notify_key='' err='' escalate_once=0
+    reason='' notify_key='' err='' recovery_alert=0
     case "$FM_SM_LIVE_STATUS" in
       relaunchable)
         if [ -e "$bound_marker" ] || [ -L "$bound_marker" ]; then
-          :
+          reason="check: secondmate $id recovery unavailable: auto-relaunch is paused; endpoint still $FM_SM_LIVE_STATE"
+          recovery_alert=1
         elif ! attempts=$(fm_secondmate_liveness_recent_attempts "$id" "$SECONDMATE_LIVENESS_WINDOW_SECS"); then
           err="relaunch ledger is unreadable; endpoint left $FM_SM_LIVE_STATE"
         elif [ "$attempts" -ge "$SECONDMATE_LIVENESS_MAX_ATTEMPTS" ]; then
           if printf '%s\t%s\n' "$now" "$FM_SM_LIVE_STATE" > "$bound_marker"; then
             reason="check: secondmate $id auto-relaunch paused after $SECONDMATE_LIVENESS_MAX_ATTEMPTS attempts in ${SECONDMATE_LIVENESS_WINDOW_SECS}s; endpoint still $FM_SM_LIVE_STATE - relaunch it manually or retire the route"
             notify_key="secondmate-relaunch-bound-$id"
+            recovery_alert=1
           else
             err="relaunch park marker could not be written; endpoint left $FM_SM_LIVE_STATE"
           fi
@@ -1995,23 +2013,18 @@ secondmate_liveness_tick() {
           && fm_secondmate_liveness_relaunch "$meta" "$id" "$SECONDMATE_LIVENESS_TIMEOUT"; then
           reason="check: secondmate $id auto-relaunched after $FM_SM_LIVE_CAUSE ($FM_SM_LIVE_WHERE)"
           notify_key="secondmate-relaunch-$id-$now"
-        elif [ "$FM_SM_LIVE_BUSY" = 1 ]; then
-          triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
         elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
-          if [ "$(cat "$noted" 2>/dev/null || true)" = escalated ]; then
-            triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON (already escalated this down episode)"
-          else
-            reason="check: secondmate $id auto-relaunch failed after $FM_SM_LIVE_CAUSE: $FM_SM_LIVE_REASON"
-            notify_key="secondmate-relaunch-failed-$id-$now"
-            escalate_once=1
-          fi
+          reason="check: secondmate $id auto-relaunch failed after $FM_SM_LIVE_CAUSE: $FM_SM_LIVE_REASON"
+          notify_key="secondmate-relaunch-failed-$id-$now"
+          recovery_alert=1
         else
           reason="check: secondmate $id auto-relaunch failed after $FM_SM_LIVE_CAUSE: $(fm_sm_live_first_line "$FM_SM_LIVE_OUT")"
           notify_key="secondmate-relaunch-failed-$id-$now"
+          recovery_alert=1
         fi
         ;;
       alive)
-        rm -f "$noted"
+        fm_secondmate_liveness_healthy "$id" || err="recovery episode could not be rearmed"
         if [ -e "$bound_marker" ] || [ -L "$bound_marker" ]; then
           if ! fm_secondmate_liveness_ledger_add "$id" rearmed; then
             err="relaunch ledger is unwritable; auto-relaunch stays paused"
@@ -2022,18 +2035,33 @@ secondmate_liveness_tick() {
           fi
         fi
         ;;
-      skipped)
-        triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON"
+      skipped|silent)
+        [ "$FM_SM_LIVE_STATUS" != silent ] || FM_SM_LIVE_REASON='no recorded endpoint; provision or relaunch the seat'
+        reason="check: secondmate $id recovery unavailable: $FM_SM_LIVE_REASON"
+        recovery_alert=1
         ;;
     esac
-    if [ -n "$reason" ]; then
+    if [ -n "$err" ] && [ -z "$reason" ]; then
+      reason="check: secondmate $id recovery unavailable: $err"
+      recovery_alert=1
+    fi
+    if [ -n "$reason" ] && [ "$recovery_alert" = 1 ]; then
+      watcher_exit_if_ground_gone
+      if fm_secondmate_liveness_alert "$id" "$reason" "${notify_key:-secondmate-recovery-$id-$now-$RANDOM}"; then
+        if [ "$FM_SM_LIVE_ALERT_NEW" = 1 ]; then
+          [ -n "$first_reason" ] || first_reason=$reason
+        else
+          triage_log "secondmate $id liveness: ${FM_SM_LIVE_REASON:-$reason} (already escalated this down episode)"
+        fi
+      else
+        err="recovery alert could not be queued or recorded: $reason"
+      fi
+    elif [ -n "$reason" ]; then
       watcher_exit_if_ground_gone
       queued=$(fm_wake_queued_keys check)
       if printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1 \
         || fm_wake_append check "$notify_key" "$reason"; then
         [ -n "$first_reason" ] || first_reason=$reason
-        [ "$escalate_once" -eq 0 ] || printf 'escalated\n' > "$noted" \
-          || err="down-episode escalation could not be recorded"
       else
         err="check wake row could not be queued: $reason"
       fi

@@ -814,7 +814,7 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 # Probe classification, kill, and spawn live in fm-secondmate-liveness-lib.sh;
 # this function keeps this sweep's exact reporting.
 secondmate_liveness_one() {  # <meta> <id>
-  local meta=$1 id=$2
+  local meta=$1 id=$2 alert_reason=''
   # A standing park marker holds the mate down here too, which is how park
   # markers written by hand before the captain-stop record count as stopped.
   local held=
@@ -826,17 +826,25 @@ secondmate_liveness_one() {  # <meta> <id>
   if [ -n "$held" ]; then
     [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] \
       || echo "BOOTSTRAP_INFO: secondmate $id $held; not relaunched (wake: bin/fm-spawn.sh $id --secondmate)"
+    if [ "$held" = 'auto-relaunch parked' ]; then
+      fm_secondmate_liveness_alert "$id" "check: secondmate $id recovery unavailable: $held" \
+        || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued or recorded"
+    fi
     return 0
   fi
   if ! fm_secondmate_liveness_lock "$id"; then
     echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_LOCK_REASON"
+    fm_secondmate_liveness_alert "$id" "check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON" \
+      || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued or recorded"
     return 0
   fi
   fm_secondmate_liveness_probe "$meta" "$id" full
   case "$FM_SM_LIVE_STATUS" in
     silent)
+      alert_reason='no recorded endpoint; provision or relaunch the seat'
       ;;
     alive)
+      fm_secondmate_liveness_healthy "$id" || echo "SECONDMATE_LIVENESS: secondmate $id: recovery episode could not be rearmed"
       [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] || echo "BOOTSTRAP_INFO: $FM_SM_LIVE_LINE"
       ;;
     relaunchable)
@@ -845,14 +853,21 @@ secondmate_liveness_one() {  # <meta> <id>
         report_relaunch "$id" "$FM_SM_LIVE_CAUSE" "$FM_SM_LIVE_WHERE"
       elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
         echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
+        alert_reason=$FM_SM_LIVE_REASON
       else
-        echo "SECONDMATE_LIVENESS: secondmate $id: respawn failed after $FM_SM_LIVE_CAUSE: $(first_line "$FM_SM_LIVE_OUT")"
+        alert_reason="respawn failed after $FM_SM_LIVE_CAUSE: $(first_line "$FM_SM_LIVE_OUT")"
+        echo "SECONDMATE_LIVENESS: secondmate $id: $alert_reason"
       fi
       ;;
     skipped)
       echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
+      alert_reason=$FM_SM_LIVE_REASON
       ;;
   esac
+  if [ -n "$alert_reason" ]; then
+    fm_secondmate_liveness_alert "$id" "check: secondmate $id recovery unavailable: $alert_reason" \
+      || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued or recorded"
+  fi
   fm_secondmate_liveness_unlock "$id"
   return 0
 }

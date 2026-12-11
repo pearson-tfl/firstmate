@@ -3304,8 +3304,8 @@ test_drain_rotates_orphaned_scratch() {
 # supervision: only a positively dead or missing recorded endpoint relaunches
 # (through the same guarded fm-spawn.sh --secondmate path the session-start
 # sweep uses), every relaunch emits exactly one `check` wake plus a durable
-# ledger line, inconclusive verdicts are triage-only, an unreachable remote
-# route is preserved, and the attempt bound parks a mate that keeps dying.
+# ledger line, unavailable recovery alerts once per unhealthy episode, an
+# unreachable remote route is preserved, and the attempt bound parks flapping mates.
 
 # make_secondmate_liveness_case <name>: a watcher case dir carrying one local
 # secondmate whose tmux fixture answers the backend's agent-state probe AND the
@@ -3647,21 +3647,40 @@ test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched() {
   [ ! -e "$state/.secondmate-relaunch-sm1" ] || fail "an alive secondmate was ledgered"
   [ -e "$state/.secondmate-liveness-tick" ] || fail "the liveness tick did not stamp its cadence marker"
 
-  # An ambiguous existing process is evidence of nothing; it is triage-only
-  # and never a relaunch. Drain the killed leg's downtime marker first so the
-  # next watcher does not resurface instead of exercising the tick.
+  # Inconclusive evidence never licenses recovery, but must not leave main
+  # blind. Draining and restarting must not re-alert until a healthy probe.
   drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
   run_liveness_leg "$dir" ambiguous FM_FAKE_TMUX_CURRENT_COMMAND=node; pid=$LIVENESS_PID
+  wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "an inconclusive seat did not alert main"; }
+  assert_grep 'check: secondmate sm1 recovery unavailable: existing endpoint has ambiguous agent process' \
+    "$dir/watch-ambiguous.out" "the refusal must surface with its reason"
+  [ "$(grep -c 'secondmate-recovery-sm1-' "$state/.wake-queue")" -eq 1 ] \
+    || fail "the refusal must queue exactly one durable alert"
+  drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
+  # Change both the reason and harness mid-episode: that is still one outage.
+  printf 'window=firstmate:fm-sm1\nkind=secondmate\nharness=custom-agent\nbackend=tmux\n' > "$state/sm1.meta"
+  run_liveness_leg "$dir" unverified FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
   sleep 4
-  is_live_non_zombie "$pid" \
-    || fail "the watcher exited against an ambiguous secondmate endpoint: $(cat "$dir/watch-ambiguous.out" "$dir/watch-ambiguous.err")"
+  is_live_non_zombie "$pid" || fail "a changed refusal re-alerted before health returned"
   kill_liveness_leg "$pid"
-  [ ! -s "$dir/tmux.log" ] || fail "an ambiguous endpoint was killed or relaunched: $(cat "$dir/tmux.log")"
-  [ ! -s "$state/.wake-queue" ] || fail "an ambiguous endpoint queued a wake: $(cat "$state/.wake-queue")"
-  grep -F 'secondmate sm1 liveness: existing endpoint has ambiguous agent process (backend=tmux)' \
-    "$state/.watch-triage.log" >/dev/null \
-    || fail "the ambiguous probe did not land in the triage log: $(cat "$state/.watch-triage.log" 2>/dev/null)"
-  pass "watch liveness: alive and ambiguous endpoints are probed, logged, and never touched"
+  [ ! -s "$state/.wake-queue" ] || fail "a refusal after drain queued a duplicate alert"
+  assert_grep 'unverified for recovery' "$state/.watch-triage.log" "the second refusal must actually be probed"
+  drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
+  run_liveness_leg "$dir" healthy FM_FAKE_TMUX_CURRENT_COMMAND=claude; pid=$LIVENESS_PID
+  sleep 4
+  kill_liveness_leg "$pid"
+  drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
+  run_liveness_leg "$dir" again FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
+  wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "a new refusal after health did not alert"; }
+  assert_grep "recovery unavailable: recorded harness 'custom-agent' is unverified" \
+    "$dir/watch-again.out" "a new episode must name the unsupported harness"
+  [ ! -s "$dir/tmux.log" ] || fail "an inconclusive endpoint was killed or relaunched"
+  [ ! -e "$state/.secondmate-relaunch-sm1" ] || fail "an inconclusive endpoint gained a recovery attempt"
+  pass "watch liveness: refusals alert once across reasons and drains, and only health rearms"
 }
 
 test_secondmate_liveness_tick_cadence_gates_the_probe() {
@@ -3817,11 +3836,11 @@ test_secondmate_liveness_tick_fails_closed_on_ledger_errors() {
       [ "$(grep -c 'already escalated this down episode' "$state/.watch-triage.log")" -ge 2 ] \
         || fail "later skip ticks did not run against the unwritable ledger: $(cat "$state/.watch-triage.log")"
     else
-      [ "$rc" -eq 1 ] || fail "an unreadable relaunch ledger did not fail the watcher (rc=$rc): $(cat "$dir/watch-ledger.out" "$dir/watch-ledger.err")"
-      grep -F 'secondmate liveness check failed' "$dir/watch-ledger.err" >/dev/null \
-        || fail "an unreadable ledger failure was not reported: $(cat "$dir/watch-ledger.err")"
-      ! grep -F 'secondmate-relaunch' "$state/.wake-queue" >/dev/null 2>&1 \
-        || fail "an unreadable ledger failure queued a relaunch wake: $(cat "$state/.wake-queue")"
+      [ "$rc" -eq 0 ] || fail "an unreadable ledger did not alert main (rc=$rc): $(cat "$dir/watch-ledger.out" "$dir/watch-ledger.err")"
+      assert_grep 'recovery unavailable: relaunch ledger is unreadable' "$dir/watch-ledger.out" \
+        "an unreadable ledger must alert with the refusal reason"
+      [ "$(grep -c 'secondmate-recovery-sm1-' "$state/.wake-queue")" -eq 1 ] \
+        || fail "an unreadable ledger must queue one refusal alert"
       ! grep -rqF 'EMERGENCY' "$state/inbox" 2>/dev/null \
         || fail "an unreadable ledger posted an emergency note with no relaunch behind it"
     fi
@@ -3834,9 +3853,8 @@ test_secondmate_liveness_tick_busy_relaunch_lock_notes_once_and_stays_quiet() {
   dir=$(make_secondmate_liveness_case liveness-busy)
   state="$dir/state"
 
-  # Another relaunch holds the per-home relaunch lock: it owns the outcome, so
-  # the tick posts the episode's one emergency note and queues no wake, and a
-  # later tick on the same still-down mate posts no second note.
+  # Another relaunch holds the per-home lock. Main gets one alert that this
+  # seat's recovery is deferred, even across later ticks and queue drains.
   ( STATE="$state" bash -c '. "$1" && fm_lock_acquire_wait "$2" && sleep 60' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$state/.secondmate-relaunch.lock" ) &
   holder=$!
@@ -3852,8 +3870,12 @@ test_secondmate_liveness_tick_busy_relaunch_lock_notes_once_and_stays_quiet() {
     run_liveness_leg "$dir" "$leg" FM_FAKE_TMUX_CURRENT_COMMAND=zsh FM_SECONDMATE_LIVENESS_TIMEOUT=1; pid=$LIVENESS_PID
     sleep 5
     kill_liveness_leg "$pid"
-    ! grep -F 'check: secondmate sm1 auto-relaunch' "$dir/watch-$leg.out" >/dev/null \
-      || fail "a relaunch skipped behind a busy lock woke with an outcome: $(cat "$dir/watch-$leg.out")"
+    if [ "$leg" = busy1 ]; then
+      assert_grep 'auto-relaunch failed' "$dir/watch-$leg.out" "a busy-lock refusal must alert once"
+    else
+      ! grep -F 'check: secondmate sm1 auto-relaunch' "$dir/watch-$leg.out" >/dev/null \
+        || fail "a busy-lock refusal alerted again after drain"
+    fi
     drain_liveness_wakes "$dir"
   done
   kill "$holder" 2>/dev/null || true
@@ -3861,7 +3883,7 @@ test_secondmate_liveness_tick_busy_relaunch_lock_notes_once_and_stays_quiet() {
   ! grep -F 'secondmate-relaunch' "$state/.wake-queue" >/dev/null 2>&1 \
     || fail "a relaunch skipped behind a busy lock queued a wake: $(cat "$state/.wake-queue")"
   [ ! -e "$state/.secondmate-relaunch-sm1" ] || fail "a busy-lock skip ledgered an attempt"
-  [ "$(grep -c 'another secondmate relaunch still owns the per-home relaunch lock' "$state/.watch-triage.log")" -ge 2 ] \
+  [ "$(grep -c 'another secondmate relaunch still owns the per-home relaunch lock' "$state/.watch-triage.log")" -ge 1 ] \
     || fail "both ticks did not reach the busy relaunch lock: $(cat "$state/.watch-triage.log")"
   [ "$(grep -rlF 'EMERGENCY: second mate sm1 is down' "$state/inbox" 2>/dev/null | wc -l | tr -d ' ')" -eq 1 ] \
     || fail "a mate still down across ticks did not get exactly one emergency note: $(ls -R "$state/inbox" 2>&1)"
@@ -3878,7 +3900,7 @@ test_secondmate_liveness_tick_busy_relaunch_lock_notes_once_and_stays_quiet() {
   wait_for_exit "$pid" 300 || fail "the watcher did not relaunch the mate once the lock was free"
   [ "$(grep -rlF 'EMERGENCY: second mate sm1 is down' "$state/inbox" 2>/dev/null | wc -l | tr -d ' ')" -eq 2 ] \
     || fail "a new down episode after a live probe did not post a fresh emergency note"
-  pass "watch liveness: a busy relaunch lock leaves the outcome to the in-flight relaunch; one note per down episode"
+  pass "watch liveness: a busy relaunch lock alerts once, preserves the endpoint, and health rearms"
 }
 
 test_secondmate_liveness_tick_error_keeps_scanning_and_wakes() {
@@ -3907,8 +3929,8 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes() {
   chmod 644 "$state/.secondmate-relaunch-sm1"
   out="$dir/watch-mid-error.out"
   [ "$rc" -eq 0 ] || fail "a per-mate ledger error discarded the tick's pending wake (rc=$rc): $(cat "$out" "$dir/watch-mid-error.err")"
-  grep -F 'check: secondmate sm2 auto-relaunched' "$out" >/dev/null \
-    || fail "a mate after the ledger error was not recovered and surfaced: $(cat "$out" "$dir/watch-mid-error.err")"
+  assert_grep 'check: secondmate sm1 recovery unavailable: relaunch ledger is unreadable' "$out" \
+    "the first unavailable seat must alert without hiding later recovery rows"
   grep -F 'watcher: secondmate sm1 liveness: relaunch ledger is unreadable' "$dir/watch-mid-error.err" >/dev/null \
     || fail "the per-mate ledger error was not reported: $(cat "$dir/watch-mid-error.err")"
   [ "$(grep -c 'new-window' "$dir/tmux.log")" -eq 1 ] \
@@ -3962,15 +3984,14 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
   [ -d "$state/.secondmate-liveness-sm1.lock" ] || fail "the fixture never acquired the liveness lock"
 
   run_liveness_leg "$dir" locked FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
-  sleep 4
-  is_live_non_zombie "$pid" \
-    || fail "the watcher exited against a locked secondmate: $(cat "$dir/watch-locked.out" "$dir/watch-locked.err")"
-  kill_liveness_leg "$pid"
+  wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "a locked secondmate did not alert main"; }
+  assert_grep 'recovery unavailable: another liveness check is already in progress' "$dir/watch-locked.out" \
+    "lock contention must alert rather than silently skip"
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   [ ! -s "$dir/tmux.log" ] || fail "a locked mate was probed or relaunched: $(cat "$dir/tmux.log")"
-  [ ! -s "$state/.wake-queue" ] || fail "a locked mate queued a wake"
-  pass "watch liveness: a mate mid-episode under the shared liveness lock is skipped entirely"
+  [ "$(grep -c 'secondmate-recovery-sm1-' "$state/.wake-queue")" -eq 1 ] || fail "a locked mate must queue one refusal alert"
+  pass "watch liveness: a locked mate alerts once without probing a moving target"
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
@@ -4001,6 +4022,11 @@ SH
   : > "$dir/ssh.log"
 
   run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
+  wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "an unreachable remote did not alert main"; }
+  assert_grep 'recovery unavailable: remote host unavailable' "$dir/watch-unreachable.out" "transport refusal must alert"
+  drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
+  run_liveness_leg "$dir" unreachable-again FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
   # A down host is asked once per pass; each later pass must ask it again.
   local waited=0
   while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 2 ] && [ "$waited" -lt 100 ]; do
@@ -4015,7 +4041,7 @@ SH
   cmp -s "$dir/rsm1.meta.before" "$state/rsm1.meta" \
     || fail "an unreachable remote probe changed the route metadata"
   assert_grep '- rsm1 ' "$dir/data/secondmates.md" "an unreachable probe changed the registry route"
-  [ ! -s "$state/.wake-queue" ] || fail "an unreachable remote probe queued a wake"
+  [ ! -s "$state/.wake-queue" ] || fail "an unreachable remote probe queued a duplicate wake after drain"
   [ ! -e "$state/.secondmate-relaunch-rsm1" ] \
     || fail "an unreachable remote probe ledgered a relaunch attempt"
   [ ! -s "$dir/tmux.log" ] || fail "an unreachable remote probe touched a local endpoint"
@@ -4174,6 +4200,7 @@ test_secondmate_watcher_health_scope_and_marker_safety() {
   pass "secondmate: beacon monitoring excludes stopped, remote and mismatched homes and rejects unsafe markers"
 }
 
+test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched
 test_secondmate_mid_turn_defers_missing_watcher_alarm
 test_secondmate_busy_without_watcher_is_bounded
 test_secondmate_unproven_turn_keeps_missing_watcher_alarm
@@ -4248,7 +4275,6 @@ test_secondmate_liveness_tick_leaves_captain_stopped_mate_down
 test_secondmate_liveness_tick_relaunches_missing_endpoint
 test_secondmate_liveness_tick_rebinds_orca_seat_resumed_in_a_new_terminal
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking
-test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched
 test_secondmate_liveness_tick_cadence_gates_the_probe
 test_secondmate_liveness_tick_attempt_bound_parks_then_rearm_on_alive
 test_secondmate_liveness_tick_relaunch_failure_reports_once
