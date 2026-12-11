@@ -242,6 +242,59 @@ busy_gap=$(( BEATS[5] - BEATS[4] ))
 [ "$busy_gap" -le 3 ] || fail "the same churning pane with no declared wait should keep the 1s poll; beats: ${BEATS[*]}"
 pass "watcher: a churning busy pane past its turn bound under a declared wait keeps the idle backoff; with no declared wait it keeps FM_POLL"
 
+# --- busy declared waits recheck on their deadline, not each footer tick -----
+# The diagnostic stream reports each full pause recheck. A busy pane still has
+# its semantic liveness checked every poll, so an unchanged declaration needs
+# no repeated pause work until its clearing time or re-surface deadline.
+DIR=$(busy_churn_case bzrecheck paused)
+STATE="$DIR/state"
+watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_STALE_ESCALATE_SECS=999
+PID=$!
+collect_beats "$PID" "$STATE" 6
+rechecks=$(grep -c 'absorbed stale (paused, awaiting external' "$STATE/.watch-triage.log" || true)
+[ "$rechecks" -eq 1 ] \
+  || { reap "$PID"; fail "an unchanged busy wait should recheck once before its deadline, not on every footer tick; saw $rechecks rechecks"; }
+# Replacing the declaration must bypass the cached deadline on the next poll.
+printf 'paused [at=%s]: replacement wait, until 2000-01-01T00:00:00Z\n' "$(date +%s)" > "$STATE/bzrecheck.status"
+seen_sig "$STATE/bzrecheck.status" > "$STATE/.seen-bzrecheck_status"
+wait_wake "$PID" 300
+grep -q 'declared clearing time has passed' "$DIR/watch.out" \
+  || fail "a replacement declaration should bypass the cached recheck deadline; got: $(cat "$DIR/watch.out")"
+pass "watcher: a busy declared wait skips footer-only rechecks but a changed declaration is checked at once"
+
+# A timed wait must still wake on the first poll after its clearing time.
+DIR=$(busy_churn_case bzdeadline paused)
+STATE="$DIR/state"
+due=$(( $(date +%s) + 10 ))
+if until=$(date -u -r "$due" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then :
+else until=$(date -u -d "@$due" +%Y-%m-%dT%H:%M:%SZ); fi
+printf 'paused [at=%s]: build running, until %s\n' "$(date +%s)" "$until" > "$STATE/bzdeadline.status"
+seen_sig "$STATE/bzdeadline.status" > "$STATE/.seen-bzdeadline_status"
+watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_STALE_ESCALATE_SECS=999
+PID=$!
+wait_wake "$PID" 300
+[ "$(date +%s)" -ge "$due" ] || fail "the busy wait woke before its declared clearing time"
+grep -q 'declared clearing time has passed' "$DIR/watch.out" \
+  || fail "a cached busy wait must recheck when its until time arrives; got: $(cat "$DIR/watch.out")"
+pass "watcher: a cached busy wait still rechecks when its declared clearing time arrives"
+
+# The flat re-surface bound also expires without a status or pane-state change.
+DIR=$(busy_churn_case bzresurface paused)
+STATE="$DIR/state"
+watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_PAUSE_RESURFACE_SECS=8 FM_STALE_ESCALATE_SECS=999
+PID=$!
+wait_wake "$PID" 300
+grep -q 'declared pause, rechecked on a long cadence' "$DIR/watch.out" \
+  || fail "a cached busy pause must re-surface on the flat cadence; got: $(cat "$DIR/watch.out")"
+# After acknowledgement, the same declaration gets another bounded window.
+ack_stopped_cycle "$STATE" || fail "could not acknowledge the busy pause re-surface"
+watch_bg "$STATE" "$DIR/fakebin" "$DIR/watch.out" env FM_POLL_IDLE_MAX=0 FM_BUSY_TURN_MAX_SECS=1 FM_PAUSE_RESURFACE_SECS=8 FM_STALE_ESCALATE_SECS=999
+PID=$!
+wait_wake "$PID" 300
+grep -q 'declared pause, rechecked on a long cadence' "$DIR/watch.out" \
+  || fail "a cached busy pause must recheck again when its re-surface throttle expires; got: $(cat "$DIR/watch.out")"
+pass "watcher: a cached busy pause re-surfaces on the flat cadence, including after an earlier re-surface"
+
 # --- a skipped missing window is retried within four polls under backoff -----
 # A missing window may sit out a poll only while the next poll, at the longest
 # wait the backoff can pick, still comes within four 1s polls of its failed

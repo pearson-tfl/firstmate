@@ -1194,7 +1194,7 @@ watch_poll_stat() {
   local f out path mtime key
   local -a stat_files=()
   for f in "$STATE"/*.status "$STATE"/*.turn-ended "$STATE"/.seen-* "$STATE"/.*.home-appends \
-    "$STATE"/*.busy-state "$STATE"/*.busy-gen "$STATE"/*.meta; do
+    "$STATE"/*.busy-state "$STATE"/*.busy-gen "$STATE"/*.meta "$STATE"/.paused-resurfaced-*; do
     [ -e "$f" ] && stat_files+=("$f")
   done
   WPS_PATH=() WPS_KEY=()
@@ -3234,8 +3234,11 @@ paused_recheck_record() {  # <key> <hash> <task>
   PRC_WIN+=("$1") PRC_KEY+=("$k") PRC_AT+=("$SECONDS")
 }
 
+# PAUSE_RECHECK_AT is the next time this declaration can need a full recheck.
+# Zero refuses caching when a safe deadline cannot be established.
 handle_paused_stale() {  # <window> <task> <hash>
-  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age
+  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age throttle_mtime
+  PAUSE_RECHECK_AT=0
   key=$(window_key "$win")
   printf '%s' "$h" > "$STATE/.stale-$key"
   : > "$STATE/.paused-$key"
@@ -3259,6 +3262,8 @@ handle_paused_stale() {  # <window> <task> <hash>
   elif until=$(status_paused_until "$last"); then
     if [ "$now" -lt "$until" ] && [ "$age" -lt "$PAUSE_RESURFACE_SECS" ]; then
       triage_log "absorbed stale (paused until $(( until - now ))s from now, declared time not reached): $win"
+      PAUSE_RECHECK_AT=$((mtime + PAUSE_RESURFACE_SECS))
+      [ "$until" -ge "$PAUSE_RECHECK_AT" ] || PAUSE_RECHECK_AT=$until
       return 0
     elif [ "$now" -lt "$until" ]; then
       detail="paused, declared time beyond recheck cadence"
@@ -3277,6 +3282,50 @@ handle_paused_stale() {  # <window> <task> <hash>
   fi
   resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
   triage_log "absorbed stale ($detail, age ${age}s): $win"
+  # resurface_absorbed returned without waking: both its age gate and any
+  # existing throttle must expire before it can wake. A changed scope would
+  # already have woken instead of returning here.
+  PAUSE_RECHECK_AT=$((mtime + min_age))
+  if [ -e "$STATE/.paused-resurfaced-$key" ]; then
+    throttle_mtime=$(stat_mtime "$STATE/.paused-resurfaced-$key")
+    case "$throttle_mtime" in ''|*[!0-9]*) PAUSE_RECHECK_AT=0; return 0 ;; esac
+    throttle_mtime=$((throttle_mtime + PAUSE_RESURFACE_SECS))
+    [ "$throttle_mtime" -le "$PAUSE_RECHECK_AT" ] || PAUSE_RECHECK_AT=$throttle_mtime
+  fi
+}
+
+# A busy pane proves liveness afresh on every poll; unlike an idle pause's
+# crew-state probe, only the declaration's next deadline needs rechecking.
+# Ignore footer hashes, but invalidate on status, incarnation, metadata, or
+# throttle changes, a removed pause flag, or an away-posture transition.
+BPR_WIN=() BPR_KEY=() BPR_DUE=()
+busy_pause_recheck() {  # <window> <task> <hash>
+  local win=$1 task=$2 h=$3 key sk mk gk rk cache_key now i slot=${#BPR_WIN[@]}
+  window_key_to key "$win"
+  watch_stat_key sk "$STATE/$task.status"
+  watch_stat_key mk "$STATE/$task.meta"
+  watch_stat_key gk "$STATE/$task.busy-gen"
+  watch_stat_key rk "$STATE/.paused-resurfaced-$key"
+  cache_key="$sk|$mk|$gk|$rk"
+  if [ -z "$sk" ] || [ "$sk" = - ] || [ -z "$mk" ] || [ -z "$gk" ] || [ -z "$rk" ]; then
+    cache_key=
+  fi
+  fm_epoch_seconds_to now
+  for ((i = 0; i < ${#BPR_WIN[@]}; i++)); do
+    [ "${BPR_WIN[i]}" = "$key" ] || continue
+    slot=$i
+    if [ -n "$cache_key" ] && [ "${BPR_KEY[i]}" = "$cache_key" ] \
+      && [ "$now" -lt "${BPR_DUE[i]}" ] && [ -e "$STATE/.paused-$key" ] \
+      && ! away_record_present \
+      && watch_keys_hold "$sk" "$STATE/$task.status" "$mk" "$STATE/$task.meta" \
+        "$gk" "$STATE/$task.busy-gen" "$rk" "$STATE/.paused-resurfaced-$key"; then
+      printf '%s' "$h" > "$STATE/.stale-$key"
+      return 0
+    fi
+    break
+  done
+  handle_paused_stale "$win" "$task" "$h"
+  BPR_WIN[slot]=$key BPR_KEY[slot]=$cache_key BPR_DUE[slot]=$PAUSE_RECHECK_AT
 }
 
 # Apply the busy-pane completed-turn bound to a window whose bound has already
@@ -3304,7 +3353,8 @@ handle_paused_stale() {  # <window> <task> <hash>
 busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-file> [dialog-name]
   local win=$1 task=$2 h=$3 since_file=$4 escalation_file=$5 dialog=${6-} key statusf declared
   statusf="$STATE/$task.status"
-  if status_is_paused_or_captain_held "$(status_declared_wait_line "$statusf")"; then
+  watch_status_facts "$statusf"
+  if status_is_paused_or_captain_held "$WS_WAIT"; then
     if afk_present; then
       # Away mode is daemon-owned, so this bound hands off the PLAIN wake identity
       # and lets the daemon classify the declaration itself - the undecorated
@@ -3341,7 +3391,7 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
       fi
       return 0
     fi
-    handle_paused_stale "$win" "$task" "$h"
+    busy_pause_recheck "$win" "$task" "$h"
     return 0
   fi
   wedge_timer_check "$win" "$since_file" "busy (no completed turn)" "$escalation_file" "$task" "$h" "$dialog"
