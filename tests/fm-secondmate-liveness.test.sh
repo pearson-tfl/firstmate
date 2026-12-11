@@ -756,6 +756,7 @@ test_bot_alert_replays_uncertain_receipt
 
 # Recovery retires delivery state, not the undelivered message. Test both a
 # healthy-only retry and a new outage arriving while the old mail is pending.
+# shellcheck disable=SC2030 # Exported locals deliberately stay in this test's subshell.
 test_pending_bot_alert_survives_recovery() (
   local w mode STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_PENDING_MODE
   for mode in healthy-only next-outage receipt-replay; do
@@ -840,6 +841,7 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
 
 # A clock shim reports an actual contended-lock helper sleeping, rather than
 # assuming an arbitrary delay was long enough to reach the old guard.
+# shellcheck disable=SC2031 # These exported locals are independent of the preceding test.
 test_stop_during_alert_lock_waits() (
   local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING lock child ready unused
   for scope in main bot; do
