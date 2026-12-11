@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
-# tests/fm-omp-harness.test.sh - the portable regression for the omp (Oh My Pi)
-# adapter: detection, session-lock identity, tmux liveness classification, the
-# spawn launch line and worker posture overlay, pre-launch model validation, the
-# per-task busy-state extension, the extension supervision model and ownership
-# proof, and the two tracked primary extensions driven over a fake omp API.
-#
-# omp's identity, launch, and lifecycle checks are HARNESS-DEPENDENT: their
-# verdicts come from what the vendor emits (a process name, a settings schema,
-# an extension event). This suite pins the LOGIC with real processes, a fake
-# omp binary, and a plain Node host, so CI enforces it with no omp installed;
-# FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh is the live guard that
-# catches vendor drift against a real omp. Neither replaces the other.
+# Portable OMP regression: identity, launch/posture/model validation, busy state,
+# ownership and primary supervision with real processes and a fake OMP/Node API.
+# Vendor identity, settings and events also need the real drift guard:
+# FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh
+# Neither this logic suite nor that live guard replaces the other.
 #
 # The load-bearing contracts:
 #   1. omp publishes no marker; the anchored process name `omp` is the ancestry
@@ -1395,7 +1388,7 @@ SH
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$home/arms" \
     EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
-import { writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, watch } from "node:fs";
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const { default: bind } = await import(pathToFileURL(process.env.EXT).href);
 function seat() {
@@ -1405,7 +1398,6 @@ function seat() {
 }
 const parent = seat();
 await parent.handlers.get("session_start")({}, {});
-await new Promise(r => setTimeout(r, 100));
 const child = seat();
 if (!(await parent.arm()).details.ok) throw new Error("a task-agent factory invalidated the primary's repair tool");
 await child.handlers.get("session_start")({}, {});
@@ -1414,10 +1406,18 @@ await child.handlers.get("session_start")({}, { sessionManager: {
   getSessionFile: () => "/sessions/main/Task.jsonl",
   getHeader: () => ({ parentSession: "/sessions/main.jsonl" }),
 } });
-await new Promise(r => setTimeout(r, 100));
 if ((await child.arm()).details.ok) throw new Error("a nested task agent must not arm primary supervision");
 await child.handlers.get("session_shutdown")({}, {});
 if (!(await parent.arm()).details.ok) throw new Error("task-agent shutdown invalidated the primary's repair tool");
+await new Promise((resolve, reject) => {
+  const finish = error => { clearTimeout(timer); observer.close(); error ? reject(error) : resolve(); };
+  const ready = () => {
+    if (existsSync(process.env.FM_ARM_LOG) && readFileSync(process.env.FM_ARM_LOG, "utf8").endsWith("\n")) finish();
+  };
+  const observer = watch(process.env.FM_HOME, ready).on("error", finish);
+  const timer = setTimeout(() => finish(new Error("primary arm never published")), 5000);
+  ready();
+});
 if (readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n").length !== 1) throw new Error("a task agent replaced the primary watcher");
 await parent.handlers.get("session_shutdown")({}, {});
 if ((await parent.arm()).details.ok) throw new Error("a shutting-down primary must still refuse repair");
