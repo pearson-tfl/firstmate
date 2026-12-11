@@ -6,6 +6,27 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Orca agy secondmate recovery
+
+Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 and agy 1.5.29, using Gemini 4 Neon low in two disposable Firstmate homes.
+A scratch secondmate launched through `fm-spawn.sh --secondmate --backend orca` ran its own `fm-secondmate-report.sh` without a permission prompt and returned exit status 0.
+After `fm-control.sh agy-proof exit`, the real liveness probe returned `state=missing status=relaunchable kill=0`.
+The scratch parent's checkpoint recovered it without a manual spawn:
+
+```sh
+export FM_HOME="$scratch_parent" && "$scratch_parent/bin/fm-watch-checkpoint.sh" --seconds 300
+```
+
+```text
+check: secondmate agy-proof auto-relaunched after recorded endpoint confidently missing (backend=orca)
+```
+
+The replacement had a new terminal handle and spawn generation, with a completed `relaunched` ledger entry.
+Refresh only in authorized scratch homes; the checkpoint is an operational command, not an unattended live-seat fault injector.
+`tests/fm-secondmate-liveness.test.sh` and `tests/fm-wake-queue.test.sh` cover the eligibility gate, absence-proof refusal, unavailable-recovery alerts, deduplication across reasons and drains, and healthy-only rearming.
+This changes recovery eligibility, not the backend's existing process classifier; no native agy session-resume or restored-pane matching is claimed.
+The [agy verification record](agy.md) owns the existing harness-signal guards.
+
 ## Secondmate watcher busy gate
 
 Verified on Linux on 2026-12-11 with Claude Code 2.1.345 in Ubuntu 24.04, Bash 5.2.21 and a private tmux server.
