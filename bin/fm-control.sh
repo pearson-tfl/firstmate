@@ -1610,6 +1610,17 @@ resume_preflight() {
   [ "$TARGET_HARNESS" = "$HARNESS" ] \
     || die "task $ID's configured runtime is now $TARGET_HARNESS, not the recorded $HARNESS, so its session cannot be resumed there; relaunch it to switch runtime"
   if [ "$HARNESS" = claude ]; then
+    # The pointer is authoritative, not automatically valid. Refuse a malformed
+    # UUID before stopping the agent rather than repairing it from a receipt.
+    python3 - "$RESUME_SESSION_ID" <<'PY' || die "task $ID records an invalid Claude session id; reconcile $META before resuming"
+import sys
+import uuid
+try:
+    valid = str(uuid.UUID(sys.argv[1])) == sys.argv[1]
+except (ValueError, AttributeError):
+    valid = False
+sys.exit(0 if valid else 1)
+PY
     local recorded ordinary ord_canon root rc=0
     recorded=$(fm_meta_get "$META" account_root)
     [ -n "$recorded" ] || recorded=${TARGET_ACCOUNT_ROOT:-}

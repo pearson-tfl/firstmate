@@ -3994,11 +3994,10 @@ test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model() {
 
 # Rotation owns agent_session_id in the seat record; the launch receipt can
 # legitimately still describe the pre-/clear conversation in the same process.
-test_secondmate_resume_keeps_the_rotated_session() {
-  local dir sm gen out rc lit id=rs-rotated
+new_rotated_resume_seat() {  # <case> <id> <pointer>
+  local dir sm gen id=$2 current=$3
   local old=6cb92483-1111-4222-8333-444455556666
-  local current=270a83df-1111-4222-8333-444455556666
-  dir=$(new_move_seat resume-rotated "$id" "$old")
+  dir=$(new_move_seat "$1" "$id" "$old")
   sm=$(meta_field "$dir" "$id" worktree)
   gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" "$id") || fail 'arm rotation fixture'
   printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/$id.meta"
@@ -4014,6 +4013,14 @@ rows = path.read_text().splitlines()
 path.write_text('\n'.join('agent_session_id=' + sys.argv[2] if row.startswith('agent_session_id=') else row
                           for row in rows) + '\n')
 PY
+  printf '%s\n' "$dir"
+}
+
+test_secondmate_resume_keeps_the_rotated_session() {
+  local dir out rc lit id=rs-rotated
+  local old=6cb92483-1111-4222-8333-444455556666
+  local current=270a83df-1111-4222-8333-444455556666
+  dir=$(new_rotated_resume_seat resume-rotated "$id" "$current")
   out=$(run_control "$dir" "$id" resume); rc=$?
   expect_code 0 "$rc" "rotated secondmate resume should succeed: $out"
   assert_contains "$out" "session=$current" "resume must report the post-rotation conversation, not the launch receipt: $out"
@@ -4022,6 +4029,19 @@ PY
   assert_not_contains "$lit" "--resume '$old'" 'the pre-rotation session must not be reopened'
   assert_equals "$current" "$(meta_field "$dir" "$id" agent_session_id)" 'resume must preserve the rotation-owned pointer'
   pass 'secondmate resume keeps the rotated session despite a same-generation pre-rotation launch receipt'
+}
+
+test_secondmate_resume_refuses_a_malformed_pointer() {
+  local dir out rc id=rs-invalid-pointer
+  dir=$(new_rotated_resume_seat resume-invalid-pointer "$id" not-a-session)
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" resume); rc=$?
+  expect_code 1 "$rc" "malformed authoritative pointer must refuse: $out"
+  assert_contains "$out" 'invalid Claude session id' 'the refusal names the malformed pointer'
+  assert_equals claude "$(cat "$dir/fake/command")" 'a malformed pointer must not stop the live agent'
+  [ ! -s "$dir/fake/literal" ] || fail 'a malformed pointer must send no lifecycle input'
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail 'a refusal must not repair the pointer from the receipt'
+  pass 'secondmate resume refuses a malformed authoritative pointer before stopping the agent'
 }
 
 test_resume_of_a_stopped_agent_relaunches_its_session() {
@@ -4911,6 +4931,7 @@ test_relaunch_fixes_a_fresh_session_id_in_launch_and_record
 test_pi_relaunch_fixes_a_fresh_session_id
 test_resume_returns_the_recorded_session
 test_secondmate_resume_keeps_the_rotated_session
+test_secondmate_resume_refuses_a_malformed_pointer
 test_secondmate_plugins_survive_relaunch_and_resume
 test_secondmate_relaunch_and_resume_ignore_a_stale_journal_model
 test_resume_of_a_stopped_agent_relaunches_its_session
