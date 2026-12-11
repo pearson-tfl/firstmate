@@ -2541,12 +2541,11 @@ test_wedge_guard_critical_defers_one_window_at_a_time_up_to_the_cap() {
   window="test:fm-wedge"; key=$(printf '%s' "$window" | tr ':/.' '___')
   dir=$(wedge_threshold_fixture guards-critical 'working: running the remote suite' 0)
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
-  guard=$(make_wedge_guard "$dir" ticket "$WEDGE_GUARD_CRITICAL")
+  guard=$(make_wedge_guard "$dir" ticket "sleep 1; $WEDGE_GUARD_CRITICAL")
   arm_wedge_guards "$dir" "$guard"
   export FM_WEDGE_GUARD_DEFER_MAX=2
 
-  # Two thresholds are deferred, one window each, and the third escalates
-  # anyway: the guard is asked once per window, never twice in one.
+  # Defer two windows, then escalate; ask the guard once per window.
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" exit \
     || fail "a CRITICAL guard silenced the lane past its deferral cap: $(cat "$out")"
   ack_stopped_cycle "$state" || fail "could not acknowledge the capped escalation"

@@ -921,8 +921,8 @@ SH
 test_stop_during_alert_lock_waits
 
 test_bootstrap_failed_recovery_reaches_bot() {
-  local -x ORCA_CLI_COMMAND=false
-  local w fb tmuxfb out log
+  local w fb tmuxfb out log ORCA_CLI_COMMAND=false
+  export ORCA_CLI_COMMAND
   w=$(new_world bot-bootstrap-failure)
   add_sm_home "$w" sm1 firstmate:fm-sm1
   fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")

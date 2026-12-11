@@ -172,10 +172,9 @@ size_of() { LC_ALL=C wc -c < "$1" | tr -d '[:space:]'; }
 # wedge detection: the lane WITHOUT a declaration must keep the identical
 # schedule, escalation count, reason and demand-deep-inspection wording.
 
-# Run one watcher round against a lane whose pane is already stably stale at the
-# recorded hash - the population wedge_timer_check owns. FM_STALE_ESCALATE_SECS=1
-# puts every round at the threshold, so a round either escalates or is deferred;
-# the real 240s default only changes how long that takes.
+# Run one watcher round at a stable stale hash, with fixed one-second polls.
+# FM_STALE_ESCALATE_SECS=1 puts every round at the threshold: escalate or defer.
+# The real 240s default only changes the duration.
 # <mode> `exit` requires the watcher to surface and exit, `absorb` requires it to
 # survive whole poll cycles at the threshold. Returns 1 when it does the other.
 # The endpoint this lane's window resolves to is a live grok agent unless a case
@@ -191,7 +190,7 @@ wedge_threshold_round() {  # <state> <fakebin> <out> <capture> <window> <verdict
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_PAUSE_RESURFACE_SECS="${FM_TEST_PAUSE_RESURFACE:-999}" FM_STALE_ESCALATE_SECS="${FM_TEST_STALE_ESCALATE:-1}" \
-    FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_POLL=1 FM_POLL_IDLE_MAX=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
   pid=$!
   if [ "$mode" = exit ]; then
