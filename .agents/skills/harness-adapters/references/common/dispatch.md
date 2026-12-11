@@ -2,7 +2,7 @@
 
 Read this before task intake, authoring a brief, dispatch, start, or adapter verification.
 For a launch, add the selected tool reference and `references/common/model-and-effort.md` for either profile axis.
-`AGENTS.md` sections 4, 7 and 11 retain authority, safety and lifecycle invariants; this reference owns preparation procedures.
+`.agents/firstmate-supervisor.md` sections 4, 7 and 11 retain authority, safety and lifecycle invariants; this reference owns preparation procedures.
 
 ## Resolution
 
