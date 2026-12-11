@@ -109,6 +109,16 @@ case "$1 $2" in
     exit 0
     ;;
   "terminal send")
+    if [ "${FM_TEST_ORCA_ENTER_FAIL:-0}" = 1 ]; then
+      prev=
+      for a in "$@"; do
+        if [ "$prev" = --text ] && [ "$a" = $'\r' ]; then
+          printf '{"ok":false,"error":{"code":"invalid_argument","message":"synthetic Orca key send refused"}}\n'
+          exit 1
+        fi
+        prev=$a
+      done
+    fi
     [ -z "${FM_TEST_ORCA_SEND_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_TEST_ORCA_SEND_LOG"
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
@@ -222,6 +232,39 @@ EOF
     || fail "the recorded worktree is not the isolated worktree Orca created"
   assert_orca_codex_hook_flags "$case_dir/terminal.log"
   pass "an Orca-backed fresh spawn enters its isolated worktree with resume-safe Codex hook flags"
+}
+
+test_orca_failed_enter_surfaces_error_on_stderr() {
+  local case_dir home id=orca-enter-fail fb out status
+  case_dir="$TMP_ROOT/enter-fail"
+  home="$case_dir/home"
+  mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
+  touch "$home/state/.last-watcher-beat"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  fm_git_init_commit "$case_dir/project"
+  cat > "$home/data/$id/brief.md" <<'EOF'
+/implement
+
+# Task
+## Captain's intent
+Exercise an Orca key-send failure.
+
+## Firstmate spec
+Report the Orca error on stderr when launch Enter fails.
+EOF
+  fb=$(make_orca_fakebin "$case_dir")
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_ENTER_FAIL=1 PATH="$fb:$PATH" \
+    bash "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca --harness codex \
+    2>"$case_dir/stderr")
+  status=$?
+  expect_code 1 "$status" "a refused launch Enter must fail: $out"
+  assert_contains "$(cat "$case_dir/stderr")" "synthetic Orca key send refused" \
+    "spawn must print Orca's failed key-send error on stderr"
+  assert_not_contains "$out" "spawned $id" "a refused launch must not claim success"
+  pass "Orca launch Enter failure surfaces the CLI error on stderr"
 }
 
 assert_orca_codex_hook_flags() {
@@ -1450,6 +1493,7 @@ test_orca_control_unresolvable_pin_relaunch_refuses_before_stop() {
   pass "control rejects an unresolvable Orca Claude pin before stopping the worker"
 }
 
+test_orca_failed_enter_surfaces_error_on_stderr
 test_orca_control_unresolvable_pin_relaunch_refuses_before_stop
 
 test_orca_pinned_claude_relaunch_preserves_existing_work

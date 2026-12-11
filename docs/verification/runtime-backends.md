@@ -6,6 +6,25 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Orca standalone Enter
+
+Verified on 2026-12-11 on macOS arm64 with Orca 1.4.305, against a newly created scratch shell terminal.
+After typing a shell command without submitting it, this adapter call returned exit status 0 and the command created its expected marker file:
+
+```sh
+bash -c '. bin/backends/orca.sh; fm_backend_orca_send_key "$1" Enter' _ "$scratch_terminal"
+```
+
+```text
+live backend Enter exit=0
+marker exit=0
+close exit=0
+```
+
+The scratch terminal was closed after the check; no agent terminal received input.
+`tests/fm-backend-orca.test.sh` pins the raw CR mapping without `--enter`, and `tests/fm-spawn-orca-worktree.test.sh` requires a nonzero Orca key-send failure's JSON error message on spawn stderr.
+The [Orca backend guide](../orca-backend.md#setup) owns the current key-delivery behavior.
+
 ## Orca agy secondmate recovery
 
 Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 and agy 1.5.29, using Gemini 4 Neon low in two disposable Firstmate homes.

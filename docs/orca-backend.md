@@ -48,7 +48,7 @@ No manual repository registration is required.
 Open the Orca app to watch a task's terminal.
 Routine supervision uses the recorded endpoint through `bin/fm-peek.sh <id>` and `FM_HOME=<home> bin/fm-send.sh <id> '<text>'`.
 The adapter sends text and Enter in one send and sends Ctrl-C (real Orca).
-Its separate Enter key, which the submit retries use, sends empty text with Enter (code).
+Its separate Enter key, which the submit retries use, sends a raw carriage return without an appended Enter (real Orca).
 Orca itself writes raw control bytes such as Escape, Ctrl-U, and Ctrl-G when text is sent without Enter (real Orca).
 The adapter sends those keys through that path; Ctrl-G reaches Claude's external editor without submitting the composer (real Orca for Ctrl-G; code for Escape and Ctrl-U).
 The adapter's typed steer writes its text without Enter, so control bytes inside a steer's text pass through (code).

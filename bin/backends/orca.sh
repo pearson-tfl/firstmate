@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # bin/backends/orca.sh - the Orca terminal session-provider adapter.
 #
-# Orca owns both the task worktree and the terminal endpoint. Escape, Ctrl+U,
-# and Ctrl+G go as raw control bytes (fm_backend_orca_send_key). Agent state and busy come
+# Orca owns both the task worktree and the terminal endpoint. Enter, Escape,
+# Ctrl+U, and Ctrl+G go as raw control bytes (fm_backend_orca_send_key). Agent state and busy come
 # from Orca's own agent listing (fm_backend_orca_agent_probe).
 #
 # Target string shape: the Orca terminal id accepted by `orca terminal ...`.
@@ -218,7 +218,12 @@ if (data.ok === false) {
 
 fm_backend_orca_run_json() {
   local out
-  out=$("$@") || return 1
+  out=$("$@") || {
+    # Orca also returns error JSON on stdout with a nonzero exit; preserve its
+    # diagnostic before callers such as fm-spawn abort the failed send.
+    [ -z "$out" ] || printf '%s' "$out" | fm_backend_orca_json_ok >&2
+    return 1
+  }
   printf '%s' "$out" | fm_backend_orca_json_ok
 }
 
@@ -966,11 +971,11 @@ fm_backend_orca_send_key() {  # <terminal-id> <key>
     C-c|ctrl+c|Ctrl-c|Ctrl-C)
       fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --interrupt --json
       ;;
-    Enter|enter)
-      fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --text "" --enter --json
-      ;;
     # Without --enter Orca writes --text to the PTY verbatim, so a control byte
     # is the key itself (orca terminal send --help, Orca 1.4.271).
+    Enter|enter)
+      fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --text $'\r' --json
+      ;;
     Escape|escape)
       fm_backend_orca_run_json fm_backend_orca_cli terminal send --terminal "$terminal" --text $'\x1b' --json
       ;;
