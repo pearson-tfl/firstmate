@@ -276,6 +276,7 @@ SH
     [ -n "$line" ] || continue
     case "$line" in
       SECONDMATE_LIVENESS:\ secondmate\ [A-Za-z0-9._-]*:*|SECONDMATE_SYNC:\ secondmate\ [A-Za-z0-9._-]*:*) ;;
+      'SECONDMATE_LIVENESS: check: secondmate machine host-bravo unreachable; seats: bravo;'*) ;;
       *) fail "a per-mate line was interleave-corrupted: $line" ;;
     esac
     n=0
