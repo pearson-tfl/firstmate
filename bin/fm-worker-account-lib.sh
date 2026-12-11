@@ -524,8 +524,7 @@ fm_account_rules_pick() {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
-  # Same file and 25-minute age as usage-monitor's best-login.py (MAX_AGE).
-  # UM_DIR selects the directory; otherwise $HOME/.orca/bots/usage-monitor.
+  # best-login.py's logins.json: $UM_DIR or $HOME/.orca/bots/usage-monitor.
   um_dir="${UM_DIR:-${HOME:-}/.orca/bots/usage-monitor}"
   um_file="$um_dir/logins.json"
   now=$(date +%s) || now=
@@ -566,15 +565,14 @@ fm_account_rules_pick() {
         | (($five | type) == "number") as $cswap5
         | (($seven | type) == "number") as $cswap7
         | ($um[($a.number|tostring)] // {}) as $umrow
-        | (if $cswap5 and $cswap7 then
-             {five: $five, seven: $seven}
-           elif (($umrow.five | type) == "number") and (($umrow.seven | type) == "number") then
-             {five: $umrow.five, seven: $umrow.seven}
-           else
-             {five: $five, seven: $seven}
-           end) as $win
-        | $win.five as $five
-        | $win.seven as $seven
+        | (if (($cswap5 and $cswap7) | not)
+             and (($umrow.five | type) == "number")
+             and (($umrow.seven | type) == "number")
+           then $umrow
+           else {five: $five, seven: $seven}
+           end) as $windows
+        | $windows.five as $five
+        | $windows.seven as $seven
         | (($five | type) == "number") as $has5
         | (($seven | type) == "number") as $has7
         | ($limits[($a.number|tostring)] // 95) as $mark

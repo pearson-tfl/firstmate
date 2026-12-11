@@ -49,8 +49,7 @@ spawn_ship() {
   fm_test_spawn_brief "$HOME_DIR" "$id"
   : > "$CASE/launch.log"
   HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
-    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off \
-      --mac-reason 'macOS Keychain credential fixture' "$@"
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" "$id" "$PROJ" --mode no-mistakes --yolo off "$@"
 }
 
 run_pane() {
@@ -582,7 +581,7 @@ test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero() {
   new_case idle-five
   fm_test_cswap_accounts "$CASE" 1 1:90:90 4:-:6
   write_rules 'forbid 3'
-  out=$(spawn_ship "$id"); rc=$?
+  out=$(spawn_ship "$id" --mac-reason 'macOS Keychain credential fixture'); rc=$?
   expect_code 0 "$rc" "an idle ok login with weekly room and no five-hour window should launch: $out"
   assert_contains "$out" "account=cswap:4" \
     "missing fiveHour on an ok login must count as 0% session used, not as unread"
@@ -608,7 +607,7 @@ json.dump({"epoch": time.time() - age, "read": "t", "logins": [
     {"number": 10, "five": 2.0, "seven": 2.0},
 ]}, open(path, "w"))
 PY
-  out=$(spawn_ship "$id" 2>&1); rc=$?
+  out=$(spawn_ship "$id" --mac-reason 'macOS Keychain credential fixture' 2>&1); rc=$?
   expect_code 1 "$rc" "a stale usage-monitor reading must not count as room: $out"
   assert_refused_before_launch "$id" "$out" "allows no cswap account with headroom"
 
@@ -619,7 +618,7 @@ json.dump({"epoch": time.time() - age, "read": "t", "logins": [
     {"number": 10, "five": 2.0, "seven": 2.0},
 ]}, open(path, "w"))
 PY
-  out=$(spawn_ship "$id"); rc=$?
+  out=$(spawn_ship "$id" --mac-reason 'macOS Keychain credential fixture'); rc=$?
   expect_code 0 "$rc" "a fresh usage-monitor reading should launch when cswap has none: $out"
   assert_contains "$out" "account=cswap:10" \
     "cswap unread must use a fresh usage-monitor reading within best-login.py's age limit"
