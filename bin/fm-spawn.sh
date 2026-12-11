@@ -4738,7 +4738,6 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
-# Placement before creation; relaunch and absent briefs do not probe worker hosts.
 SPAWN_MAC_REASON='' SPAWN_LOCAL_HOST=$(uname -s)
 [ "$SPAWN_LOCAL_HOST" = Darwin ] || SPAWN_LOCAL_HOST=$(hostname -s)
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
@@ -8728,8 +8727,7 @@ if [ "$SPAWN_LOCAL_HOST" = dell-v100 ] && [ "$KIND" != secondmate ]; then
     --log "$STATE/mac-placement.log" --check-dell-load || exit 1
 fi
 if [ "$BACKEND" = t3code ]; then
-  # No pane: the first message carries the encoded brief; MODEL/EFFORT were
-  # fixed as thread model selection, so nothing is staged for a shell to source.
+  # No pane: the first message carries the brief; MODEL/EFFORT are thread settings.
   T3CODE_BRIEF_TEXT=$("$FM_ROOT/bin/fm-skill-opener.sh" "$HARNESS" encode "$BRIEF") || exit 1
   SPAWN_LAUNCH_SENT=1
   fm_backend_t3code_turn_start "$T" "$T3CODE_BRIEF_TEXT" "$T3CODE_MODEL_SELECTION" || {
