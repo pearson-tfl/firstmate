@@ -135,6 +135,70 @@ list_out=$(run_inbox "$home" list) || fail "list should succeed"
 assert_contains "$list_out" "hello from the terminal" "list should show the body"
 pass "plain note, list, and wake stay on the historical human path"
 
+# Large external batches must finish well inside the poller's 30-second limit,
+# including on stock macOS /bin/bash 3.2. Use stdin, as the real caller does.
+home=$(make_home large-body)
+python3 - "$INBOX_BIN" "$home" <<'PY' || fail "large-body delivery or empty-body refusal failed"
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+inbox, home = sys.argv[1:]
+env = dict(os.environ, FM_HOME=home, FM_STATE_OVERRIDE=home + "/state",
+           FM_DATA_OVERRIDE=home + "/data", FM_CONFIG_OVERRIDE=home + "/config")
+body = (b" \tbatch line\n" * 24000)[:259999] + b"X"
+
+
+def call(*args, body=None):
+    started = time.monotonic()
+    proc = subprocess.Popen(["/bin/bash", inbox, *args], env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = proc.communicate(body, timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise SystemExit(f"{args[0]} did not finish within 5 seconds")
+    return proc.returncode, out, err, time.monotonic() - started
+
+
+rc, out, err, elapsed = call("note", "--request-id", "large-batch", "--json", "-", body=body)
+assert rc == 0, err.decode()
+result = json.loads(out)
+assert result["saved"] and result["announced"], result
+note_id = result["id"]
+print(f"260000-byte note queued in {elapsed:.3f}s via /bin/bash", flush=True)
+
+# Rejections must not reserve request ids, queue wakes, or consume the reply slot.
+for blank in (b"", b"   ", b"\t\r\n\v\f", b" \t\r\n" * 65000):
+    for args, message in (
+        (("note", "--request-id", "blank-batch", "--json", "-"),
+         b"refusing to queue an empty note"),
+        (("reply", "--json", note_id, "-"), b"refusing to record an empty reply"),
+    ):
+        rc, out, err, _ = call(*args, body=blank)
+        assert rc == 1 and message in err, (args[0], rc, err.decode())
+
+rc, out, err, elapsed = call("reply", "--json", note_id, "-", body=body)
+assert rc == 0, err.decode()
+assert json.loads(out)["outcome"] == "created"
+print(f"260000-byte reply recorded in {elapsed:.3f}s via /bin/bash", flush=True)
+rc, out, err, _ = call("receipts", "--all-pending", "--all-replies")
+assert rc == 0, err.decode()
+receipts = json.loads(out)
+assert len(receipts["pending"]) == 1, "blank notes must not be queued"
+assert receipts["pending"][0]["body"] == body.decode(), "note body changed"
+assert receipts["replies"][0]["body"] == body.decode(), "reply body changed"
+rc, out, err, _ = call("note", "--request-id", "blank-batch", "--json", "now valid")
+assert rc == 0 and json.loads(out)["outcome"] == "created", "blank note reserved its request id"
+PY
+assert_equals "2" "$(count_wakes "$home")" "refused blank notes must not queue wakes"
+pass "260 KB notes and replies finish promptly, preserve text, and refuse blank bodies"
+
 # A saved note whose wake fails still exits 1 for callers that omit the new flags.
 isolated="$TMP_ROOT/isolated"
 mkdir -p "$isolated/bin"

@@ -459,7 +459,9 @@ queue_note() {
   if [ -n "$request_id" ] || [ "$json" -eq 1 ]; then
     strict=1
   fi
-  [ -n "${body//[[:space:]]/}" ] || die "refusing to queue an empty note"
+  # Match once instead of stripping whitespace: substitution is super-linear
+  # on stock macOS Bash 3.2 for the large batches external callers submit.
+  [[ $body == *[![:space:]]* ]] || die "refusing to queue an empty note"
   mkdir -p "$INBOX"
 
   local tmp id summary staging_name reserved
@@ -638,7 +640,7 @@ cmd_reply() {
   else
     body="$*"
   fi
-  [ -n "${body//[[:space:]]/}" ] || die "refusing to record an empty reply"
+  [[ $body == *[![:space:]]* ]] || die "refusing to record an empty reply"
   mkdir -p "$REPLIES"
   load_wake_lib || die "the reply sequence needs $FM_ROOT/bin/fm-wake-lib.sh"
   fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
@@ -1065,7 +1067,7 @@ PY
     --query 'output.message.content[0].text' --output text) \
     || die "transcription failed"
 
-  [ -n "${transcript//[[:space:]]/}" ] || die "transcription came back empty"
+  [[ $transcript == *[![:space:]]* ]] || die "transcription came back empty"
   printf 'fm-inbox: heard: %s\n' "$transcript" >&2
   queue_note voice "$transcript" "transcript_model=$STT_MODEL
 audio_seconds=$secs"
