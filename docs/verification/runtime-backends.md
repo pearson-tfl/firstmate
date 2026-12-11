@@ -72,6 +72,13 @@ Refresh the portable routing, retry, receipt-replay, stop, grouping, and rearmin
 bash bin/fm-test-run.sh tests/fm-secondmate-liveness.test.sh tests/fm-wake-queue.test.sh
 ```
 
+The portable Ubuntu 24.04.5 / Bash 5.2.21 run includes:
+
+```text
+ok - shared sender replays an uncertain Orca receipt without duplicate delivery
+ok - one unreachable machine groups both recipients, late seats stay silent, positive contact rearms
+```
+
 The [liveness library](../../bin/fm-secondmate-liveness-lib.sh) owns recovery episode grouping; the [shared bot sender](../../bin/fm-bot-alert-lib.sh) owns handoff transport and durable retry receipts.
 No harness classifier or remote lifecycle behavior changed.
 

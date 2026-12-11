@@ -135,8 +135,10 @@ fm_secondmate_stopped() {  # <id>
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
-# Host keys encode every byte, so distinct route names cannot share an episode.
-fm_sm_live_host_key() { printf 'host-%s' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+# A full SHA-256 keeps long machine routes within the state filename limit.
+fm_sm_live_host_key() {
+  printf '%s' "$1" | python3 -c 'import hashlib, sys; print("host-" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
 
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   local id=$1 reason=$2 marker key lock saved='' rc=0 host='' meta seat seats='' subject='Secondmate recovery unavailable'
@@ -155,7 +157,7 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
       fm_secondmate_stopped "$seat" && continue
       seats="${seats:+$seats, }$seat"
     done
-    id=$(fm_sm_live_host_key "$host")
+    id=$(fm_sm_live_host_key "$host") || return 1
     reason="check: secondmate machine $host unreachable; seats: $seats; recovery unavailable: $2"
     subject="Secondmate machine unreachable: $host"
     FM_SM_LIVE_ALERT_REASON=$reason
@@ -202,7 +204,7 @@ fm_secondmate_liveness_observe_host() {
 
 fm_secondmate_liveness_host_healthy() {  # <host>; only a successful remote contact ends this episode
   local id lock rc=0
-  id=$(fm_sm_live_host_key "$1")
+  id=$(fm_sm_live_host_key "$1") || return 1
   lock="$STATE/.secondmate-alert-$id.lock"
   fm_sm_live_require_locks || return 1
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1

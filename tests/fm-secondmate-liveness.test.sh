@@ -689,7 +689,7 @@ done
 printf '\n' >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-secondmate-liveness-lib.sh"
     fm_secondmate_liveness_alert sm1 "seat sm1 recovery failed: forced test failure" || exit
     fm_secondmate_liveness_alert sm1 "seat sm1 still down" || exit
@@ -714,7 +714,7 @@ printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
 [ -e "$FM_TEST_BOT_LOG.available" ]
 SH
   chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-secondmate-liveness-lib.sh"
     fm_secondmate_liveness_alert sm1 "sm1 recovery failed" && exit 7
     fm_secondmate_liveness_alert sm1 "sm1 still down" && exit 8
@@ -744,7 +744,7 @@ printf '{"ok":false,"error":{"data":{"orchestrationRequestId":"proof-request"}}}
 exit 1
 SH
   chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-bot-alert-lib.sh"
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
@@ -763,7 +763,7 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot() {
 printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-secondmate-liveness-lib.sh"
     touch "$STATE/.secondmate-stopped-sm1"
     fm_secondmate_liveness_alert sm1 "deliberately stopped" || exit
@@ -1238,7 +1238,7 @@ done
 printf '\n' >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$w/fakebin/orca"
-  out=$(env PATH="$w/fakebin:$BASE_PATH" STATE="$w/home/state" FM_HOME="$w/home" \
+  out=$(env PATH="$w/fakebin:$BASE_PATH" ORCA_CLI_COMMAND="$w/fakebin/orca" STATE="$w/home/state" FM_HOME="$w/home" \
     FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
     FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_REMOTE_RC=255 FM_TEST_BOT_LOG="$w/bot.log" \
     bash -c '
@@ -1276,6 +1276,31 @@ SH
   pass 'one unreachable machine groups both recipients, late seats stay silent, positive contact rearms'
 }
 test_unreachable_machine_groups_all_seats_until_contact_recovers
+
+test_long_machine_route_can_still_alert() {
+  local w fb host id out
+  w=$(new_world long-machine-route)
+  fb=$(fm_fakebin "$w")
+  host=$(printf 'node.%060d.%060d.example' 0 0)
+  for id in sm1 sm2; do
+    printf 'kind=secondmate\nremote_host=%s\n' "$host" > "$w/home/state/$id.meta"
+  done
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$fb/orca"
+  out=$(STATE="$w/home/state" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" \
+    FM_SM_LIVE_UNREACHABLE_HOST="$host" bash -c '
+      . "$1/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_alert sm1 "forced unreachable long route" || exit
+      fm_secondmate_liveness_alert sm2 "same machine outage" || exit
+    ' _ "$ROOT" 2>&1) || fail "long machine route failed: $out"
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'long machine route did not deduplicate delivery'
+  assert_contains "$(cat "$w/home/state/.wake-queue")" "$host unreachable; seats: sm1, sm2" 'the full machine route and seats must remain visible'
+  pass 'a long machine route delivers once without exceeding state filename limits'
+}
+test_long_machine_route_can_still_alert
 
 # A stale Orca handle reads missing, but after an Orca desktop restart the seat
 # can live on under a new handle; only Orca listing no live terminal in the
