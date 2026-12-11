@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Behavior tests for the per-adapter semantic busy-state wiring that
-# bin/fm-spawn.sh installs under the contract owned by bin/fm-busy-lib.sh.
-#
-# These tests run the REAL fm-spawn against a fake tmux pane and an isolated
-# git worktree, then drive the generated adapter artifact (the Pi extension,
-# the OpenCode plugin) in a plain Node host, so the artifact, the real
-# bin/fm-busy-event.sh writer, and the real classifier are exercised together
-# with no live harness session.
+# Exercise real spawn, generated busy adapters and classifier in isolated homes.
+# Pi/OpenCode artifacts run in Node against fake tmux; no live harness session.
 set -u
+# The invoking worker's home must not redirect fixture Stop/checkpoint state.
+unset FM_HOME FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_ROOT_OVERRIDE \
+  FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE FM_BACKEND FM_LOCK_RECEIPT
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
