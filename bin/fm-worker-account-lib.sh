@@ -571,11 +571,43 @@ fm_account_rules_pick() {
   printf '%s\n' "$picked"
 }
 
+# fm_account_rules_stored_login_refused <num>
+# Return 0 when this HOME's cswap store marks <num> as a dead stored copy:
+# a .*.cswap-stale-credentials marker next to its one session folder, and
+# `cswap list --json` usageStatus stored_credential_stale. `cswap run` can
+# still reuse a live session and pass a relaunch pre-check; this is the
+# check that must run before the agent is stopped (#7098).
+fm_account_rules_stored_login_refused() {
+  local num=$1 sessions folder marker list status d
+  sessions="${HOME:-}/.claude-swap-backup/sessions"
+  [ -n "$num" ] && [ -d "$sessions" ] || return 1
+  folder=
+  for d in "$sessions/$num-"*; do
+    [ -d "$d" ] || return 1
+    [ -z "$folder" ] || return 1
+    folder=$d
+  done
+  [ -n "$folder" ] || return 1
+  marker="$sessions/.$(basename "$folder").cswap-stale-credentials"
+  [ -e "$marker" ] || return 1
+  list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || return 1
+  status=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
+    select(.schemaVersion == 1)
+    | [.accounts[] | select(.number == $n) | .usageStatus] | first // empty
+  ' 2>/dev/null) || return 1
+  [ "$status" = stored_credential_stale ]
+}
+
 # fm_account_rules_profile <num> <claude-executable>
 # Prints the Claude config root `cswap run <num>` launches that account on,
 # empty when it is the default login. On failure prints one error, return 1.
+# A stale stored login is refused before `cswap run`.
 fm_account_rules_profile() {
   local num=$1 executable=$2 real probe rc name
+  if fm_account_rules_stored_login_refused "$num"; then
+    echo "error: config/account-rules chose cswap account $num, but its stored login is refused (usageStatus=stored_credential_stale)" >&2
+    return 1
+  fi
   real=$(command -v "$executable") || {
     echo "error: config/account-rules launches Claude through cswap, but $executable is not on PATH" >&2
     return 1

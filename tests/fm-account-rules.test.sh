@@ -73,6 +73,32 @@ switch_lines() {
   fi
 }
 
+test_a_stale_stored_login_is_not_treated_as_signed_in() {
+  local out rc sm
+  new_case stale-stored
+  fm_test_cswap_accounts "$CASE" 1 4:0:0 5:10:20
+  python3 - "$CASE/cswap-list.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+for a in data["accounts"]:
+    if a["number"] == 4:
+        a["usageStatus"] = "stored_credential_stale"
+        a["lastGoodUsage"] = a.pop("usage")
+json.dump(data, open(path, "w"))
+PY
+  mkdir -p "$HOME_DIR/user-home/.claude-swap-backup/sessions/4-a4_example.test"
+  : > "$HOME_DIR/user-home/.claude-swap-backup/sessions/.4-a4_example.test.cswap-stale-credentials"
+  write_rules 'project demo 4 5'
+  sm="$CASE/homes/demo"
+  make_rules_secondmate_home "$sm" demo
+  out=$(spawn_rules_secondmate demo "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a stale stored login should fall back without a shell: $out"
+  assert_contains "$out" 'account=cswap:5' 'fallback must skip the login cswap would refuse after stop'
+  assert_no_grep '^4$' "$CASE/cswap-runs" "a stale stored login must not be prepared through cswap"
+  pass 'a stale stored login is not treated as signed in even when cswap run reuses a live session'
+}
+
 test_a_signin_refusal_tries_the_next_allowed_login_with_room() {
   local out rc id=rules-signin
   new_case signin
@@ -649,6 +675,11 @@ PY
   pass 'default model and effort pins are unrequested; a concrete mismatch still reports LAUNCH MISMATCH'
 }
 
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit 0
+fi
+
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
 test_readback_treats_default_model_and_effort_as_unrequested
@@ -658,6 +689,7 @@ test_orca_launch_readback_stops_a_mismatched_worker
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
 test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
 test_a_project_rule_limits_the_choice_to_its_accounts
+test_a_stale_stored_login_is_not_treated_as_signed_in
 test_a_signin_refusal_tries_the_next_allowed_login_with_room
 test_the_per_home_claude_setting_is_refused_under_rules
 test_rules_apply_without_terminal_approval

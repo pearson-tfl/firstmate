@@ -537,6 +537,48 @@ test_secondmate_relaunch_pre_check_and_launch_match_the_same_project_rule() {
   pass "a secondmate relaunch's pre-check and launch match the same project rule"
 }
 
+test_secondmate_relaunch_refuses_a_stale_stored_login_before_stop() {
+  local dir out rc sm id=vcpr
+  dir=$(new_case acct-stale-stop "$id")
+  add_ship_task "$dir" "$id" claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 10:2:47 9:9:83
+  python3 - "$dir/cswap-list.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+for a in data["accounts"]:
+    if a["number"] == 10:
+        a["usageStatus"] = "stored_credential_stale"
+        a["lastGoodUsage"] = a.pop("usage")
+json.dump(data, open(path, "w"))
+PY
+  mkdir -p "$dir/user-home/.claude-swap-backup/sessions/10-a10_example.test"
+  : > "$dir/user-home/.claude-swap-backup/sessions/.10-a10_example.test.cswap-stale-credentials"
+  sm="$dir/homes/vcpr"
+  mkdir -p "$sm/state" "$sm/data" "$sm/bin" "$dir/home/config"
+  git init -q -b main "$sm"
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf '# agents\n' > "$sm/AGENTS.md"
+  printf '# charter\n' > "$sm/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  { printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$sm" "$sm" "$sm"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\naccount=cswap:10\n'
+  } > "$dir/home/state/$id.meta"
+  printf '%s' "$sm" > "$dir/fake/cwd"
+  mkdir -p "$dir/user-home/.claude"
+  printf '{}\n' > "$dir/user-home/.claude/.credentials.json"
+  printf '%s\n' 'project vcpr 10' > "$dir/home/config/account-rules"
+  before=$(cat "$dir/home/state/$id.meta")
+  out=$(run_control "$dir" "$id" relaunch --note "stale stored login"); rc=$?
+  expect_code 1 "$rc" "a stale stored login must refuse relaunch"$'\n'"$out"
+  assert_contains "$out" "stored login" "the refusal should name the stored login that cswap would refuse after stop"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
+  [ "$(cat "$dir/home/state/$id.meta")" = "$before" ] || fail "a refused relaunch must leave the durable record untouched"
+  pass "a secondmate relaunch refuses a stale stored login before the agent is stopped"
+}
+
 # An omp secondmate's profile selects a different model catalog from the
 # unprofiled CLI. Drive the real control -> spawn chain, not a launch stub.
 make_omp_relaunch_secondmate() {
@@ -652,6 +694,11 @@ test_secondmate_preflight_cannot_bypass_worker_launch_guards() {
   [ "$(cat "$dir/fake/command")" = claude ] || fail "preflight touched the worker"
   pass "secondmate preflight cannot waive worker or fresh-spawn launch guards"
 }
+
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit 0
+fi
 
 test_secondmate_omp_relaunch_preconditions_preserve_the_running_agent
 test_secondmate_omp_relaunch_uses_its_profile_and_keeps_its_endpoint
@@ -3723,6 +3770,7 @@ test_relaunch_revives_a_pane_the_exit_left_dead
 test_relaunch_refuses_when_the_dead_pane_came_back
 test_relaunch_under_account_rules_reports_the_switch
 test_secondmate_relaunch_pre_check_and_launch_match_the_same_project_rule
+test_secondmate_relaunch_refuses_a_stale_stored_login_before_stop
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_clears_a_leftover_doorbell_before_exit

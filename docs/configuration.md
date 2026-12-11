@@ -1648,6 +1648,7 @@ A home whose Claude workers spread across several subscriptions held by the `csw
 When `config/account-rules` exists, a Claude spawn from that home picks its account from `cswap list --json` unless that lane's record already holds `account_override` from an account move.
 Backend compatibility is subject to the [launch scope limits](#launch-scope-and-sign-in-checks).
 Both profile preparation and the actual Claude launch use `cswap run <num> --share-history --`, including secondmates and resumed sessions.
+A login whose stored cswap copy is marked stale is refused before that probe, so a relaunch does not stop the running agent on a login that cannot re-seed.
 The global login is never switched, so other sessions and background jobs that use their own saved tokens are unaffected.
 `config/claude-account`, or a per-secondmate Claude pin, beside the rules file refuses the launch rather than being used.
 Other runners keep their own pins.
