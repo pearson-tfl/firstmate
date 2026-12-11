@@ -358,10 +358,7 @@ fm_worker_account_select() {
         ;;
       *) echo "error: malformed lane account $account" >&2; return 1 ;;
     esac
-    if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
-      fm_account_rules_parse "$config/account-rules" >/dev/null || return 1
-    fi
-    root=$(fm_account_rules_profile "${account#cswap:}" "$executable") || return 1
+    root=$(fm_account_rules_allowed_profile "$config" "${account#cswap:}" "$executable") || return 1
     selection=$(printf '%s\t%s\t' "$account" "$root")
     setting="lane account $account"
   elif [ "$harness" = claude ] && { [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; }; then
@@ -670,6 +667,30 @@ fm_account_rules_profile() {
   rm -rf "$probe"
 }
 
+# fm_account_rules_allowed_profile <config-dir> <num> <claude-executable>
+# The shared pre-profile guard for ranked and explicit accounts. Explicit
+# accounts bypass preference ordering, but never a forbidden-account rule.
+# An absent rules file keeps explicit lane accounts available without rules.
+fm_account_rules_allowed_profile() {
+  local config=$1 num=$2 executable=$3 rules line
+  if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
+    rules=$(fm_account_rules_parse "$config/account-rules") || return 1
+    while IFS= read -r line; do
+      case "$line" in
+      "forbid "*)
+        case " ${line#forbid } " in
+        *" $num "*)
+          echo "error: config/account-rules forbids cswap account $num" >&2
+          return 1
+          ;;
+        esac
+        ;;
+      esac
+    done <<<"$rules"
+  fi
+  fm_account_rules_profile "$num" "$executable"
+}
+
 # fm_account_rules_resolve <config-dir> <project-name> <claude-executable> <pin-config-dir> [<secondmate-id>]
 # The rules counterpart of fm_worker_account_resolve: prints
 # "cswap:<num><TAB>root<TAB>" or prints one error and returns 1. Refuses when
@@ -683,7 +704,7 @@ fm_account_rules_resolve() {
   # Keep the existing headroom ranking, excluding each failed login for this
   # attempt only. Never change global credentials or retry a forbidden login.
   while num=$(fm_account_rules_pick "$config" "$project" "$excluded" "$mate"); do
-    if root=$(fm_account_rules_profile "$num" "$executable") \
+    if root=$(fm_account_rules_allowed_profile "$config" "$num" "$executable") \
       && fm_worker_account_check claude "cswap:$num" "$root" "$executable" '' config/account-rules; then
       printf 'cswap:%s\t%s\t\n' "$num" "$root"
       return 0

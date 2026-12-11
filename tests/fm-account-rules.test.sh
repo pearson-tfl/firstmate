@@ -111,6 +111,42 @@ SH
   chmod +x "$FAKEBIN/cswap"
 }
 
+test_explicit_forbidden_account_refuses_before_profile_preparation() {
+  local out rc
+  new_case explicit-forbidden
+  fm_test_cswap_accounts "$CASE" 1 1:10:10 3:0:0
+  write_rules 'forbid 13' 'forbid 2 3' 'project demo 3 1'
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "" demo cswap:3
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" 'an explicit forbidden account must refuse'
+  assert_equals 'error: config/account-rules forbids cswap account 3' "$out" \
+    'the account resolver refusal must name the forbidden account'
+  assert_absent "$CASE/cswap-runs" 'a forbidden account must not reach profile preparation'
+  assert_absent "$CASE/claude-checks" 'a forbidden account must not reach the sign-in check'
+  pass 'an explicit forbidden account refuses before profile preparation'
+}
+
+test_explicit_allowed_account_keeps_its_choice_despite_preferences() {
+  local out rc mode
+  new_case explicit-allowed
+  fm_test_cswap_accounts "$CASE" 1 1:0:0 3:90:90
+  # Account 13 must not forbid 3; ordering and headroom are not explicit pins.
+  write_rules 'forbid 13' 'project demo 1' 'pool 1' 'limit 3 20'
+  for mode in rules absent; do
+    if [ "$mode" = absent ]; then rm "$HOME_DIR/config/account-rules"; fi
+    out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "" demo cswap:3
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 0 "$rc" "an allowed explicit account must succeed ($mode): $out"
+    assert_equals "$(printf 'cswap:3\t%s\t' "$CASE/sessions/3")" "$out" \
+      'an explicit allowed account must not be replaced by a preferred one'
+  done
+  pass 'an allowed explicit account ignores preferences and still works without rules'
+}
+
 test_modern_preparation_uses_selected_root_and_default() {
   local out rc id=modern-profile
   new_case modern-profile
@@ -757,6 +793,8 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 
+test_explicit_forbidden_account_refuses_before_profile_preparation
+test_explicit_allowed_account_keeps_its_choice_despite_preferences
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
 test_readback_treats_default_model_and_effort_as_unrequested
