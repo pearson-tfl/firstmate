@@ -826,7 +826,7 @@ EOF
         if [ "$phase" = enter ]; then
           [ ! -e "$case_dir/text-delivered" ] || break
         elif [ -f "$case_dir/terminal.log" ] &&
-          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | sed -n 2p)" = '' ] &&
+          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | sed -n 2p)" = $'\r' ] &&
           [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | wc -l | tr -d ' ')" = 2 ]; then
           break
         fi
