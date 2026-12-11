@@ -213,6 +213,26 @@ run_scout_spawn() {  # <home> <wt> <fakebin> <launch-log> <spawn-args...>
   FM_FAKE_LAUNCH_LOG="$launchlog" fm_test_run_spawn "$home" "$wt" "$fakebin" "$@" --scout
 }
 
+test_worker_posture_overlay_pins() {
+  # The overlay is the public config artifact passed to omp, not shell source.
+  # Read its two-level scalar settings independently of ordering and comments.
+  local pins
+  pins=$(awk '
+    /^[a-zA-Z][a-zA-Z]*:/ { section=$1; sub(/:$/, "", section); next }
+    /^  [a-zA-Z][a-zA-Z]*:/ {
+      key=$1; sub(/:$/, "", key)
+      print section "." key "=" $2
+    }
+  ' "$ROOT/.omp/fm-worker-overlay.yml") || fail "could not read the omp worker posture overlay"
+  local pin
+  for pin in composer.shape=borderless composer.predictions=false \
+    plan.defaultOnStartup=false prewalk.enabled=false retry.usageReservePolicy=auto; do
+    printf '%s\n' "$pins" | grep -Fxq "$pin" \
+      || fail "omp worker posture must pin $pin, got: $pins"
+  done
+  pass "omp worker posture pins a readable, prediction-free composer and unattended execution"
+}
+
 test_spawn_launch_line_and_worker_wiring() {
   local rec id=omp-launch-q1 out status launch state
   rec=$(make_spawn_case launch omp "$id")
@@ -1358,6 +1378,7 @@ test_handoff_retry_queues_an_omp_delivery() {
   pass "omp hand-back: an unacknowledged hand-back retries through the extension's delivery queue"
 }
 
+test_worker_posture_overlay_pins
 test_secondmate_omp_launch_survives_a_minimal_terminal_path
 test_secondmate_omp_launch_survives_a_minimal_terminal_path default
 test_watch_extension_creates_safe_state_under_group_umask
