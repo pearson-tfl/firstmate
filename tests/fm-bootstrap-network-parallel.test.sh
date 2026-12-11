@@ -188,7 +188,7 @@ test_remote_probe_scheduling_keeps_per_mate_lines() { # <parallel|fallback>
   git -C "$primary" add AGENTS.md bin
   git -C "$primary" commit -qm 'seed primary default branch'
   fakebin=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$fakebin" gh treehouse tmux node
+  fm_fake_exit0 "$fakebin" gh treehouse tmux node orca orca-ide
   log="$dir/probe.log"
   : > "$log"
   install_fake_ssh "$fakebin"
@@ -243,8 +243,8 @@ SH
   )
 
   assert_contains "$out" \
-    "SECONDMATE_LIVENESS: secondmate bravo: skipped: remote host unavailable or endpoint state unknown; route preserved on host-bravo" \
-    "an unreachable mate must fail closed with its own liveness line"
+    "SECONDMATE_LIVENESS: check: secondmate machine host-bravo unreachable; seats: bravo;" \
+    "an unreachable mate must fail closed with a grouped machine liveness line"
   assert_contains "$out" \
     "SECONDMATE_SYNC: secondmate bravo: skipped:" \
     "an unreachable mate must also fail closed on convergence rather than disappearing"
@@ -254,7 +254,7 @@ SH
   assert_contains "$out" "dirty" \
     "the dirty mate's skip line must still name dirtiness"
 
-  n=$(printf '%s\n' "$out" | grep -c 'SECONDMATE_LIVENESS: secondmate bravo:' || true)
+  n=$(printf '%s\n' "$out" | grep -c 'SECONDMATE_LIVENESS: check: secondmate machine host-bravo unreachable;' || true)
   [ "$n" -eq 1 ] || fail "bravo liveness line was lost or duplicated (count=$n)"$'\n'"$out"
   n=$(printf '%s\n' "$out" | grep -c 'SECONDMATE_SYNC: secondmate charlie:' || true)
   [ "$n" -eq 1 ] || fail "charlie sync line was lost or duplicated (count=$n)"$'\n'"$out"
@@ -340,7 +340,7 @@ test_remote_inheritance_failure_names_its_own_error_not_an_unchanged_item() {
   git -C "$primary" add AGENTS.md bin
   git -C "$primary" commit -qm 'seed primary default branch'
   fakebin=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$fakebin" gh treehouse tmux node
+  fm_fake_exit0 "$fakebin" gh treehouse tmux node orca orca-ide
   log="$dir/probe.log"
   : > "$log"
   install_fake_ssh "$fakebin"
@@ -497,7 +497,7 @@ convergence_fixture() {
   git -C "$CF_PRIMARY" add AGENTS.md bin
   git -C "$CF_PRIMARY" commit -qm 'seed primary default branch'
   CF_FAKEBIN=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$CF_FAKEBIN" gh treehouse tmux node
+  fm_fake_exit0 "$CF_FAKEBIN" gh treehouse tmux node orca orca-ide
   CF_LOG="$dir/remote.log"
   : > "$CF_LOG"
   install_item_ssh "$CF_FAKEBIN"

@@ -5508,14 +5508,16 @@ assert_source_refusal_preserved_state() {  # <case-dir> <label> <stderr-needle>
 }
 
 test_missing_startup_source_refuses_before_cleanup() {
-  local case_dir rc
-  case_dir=$(make_case missing-startup-source)
-  write_meta "$case_dir" local-only ship
-  prepare_teardown_source_copy "$case_dir"
-  rm -f "$case_dir/test-root/bin/fm-nm-run-lib.sh"
-  rc=0
-  run_copied_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  assert_source_refusal_preserved_state "$case_dir" "missing-startup-source" "required source fm-nm-run-lib.sh"
+  local case_dir rc source
+  for source in fm-nm-run-lib.sh fm-bot-alert-lib.sh; do
+    case_dir=$(make_case "missing-startup-$source")
+    write_meta "$case_dir" local-only ship
+    prepare_teardown_source_copy "$case_dir"
+    rm -f "$case_dir/test-root/bin/$source"
+    rc=0
+    run_copied_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    assert_source_refusal_preserved_state "$case_dir" "missing-startup-source" "required source $source"
+  done
   pass "a missing teardown startup source refuses before cleanup"
 }
 

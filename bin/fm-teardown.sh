@@ -400,6 +400,7 @@ for _teardown_source in \
   fm-env-lib.sh \
   fm-secondmate-registry-lib.sh \
   fm-secondmate-parent-lib.sh \
+  fm-bot-alert-lib.sh \
   fm-pending-reply-lib.sh \
   fm-operational-input.sh \
   fm-skill-opener.sh \
