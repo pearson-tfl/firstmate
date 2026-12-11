@@ -196,8 +196,21 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   elif [ "$saved" != escalated ]; then
     key=${3:-secondmate-recovery-$id-$(date +%s)-$RANDOM}
     [ -z "$host" ] || key="secondmate-recovery-$id-$(date +%s)-$RANDOM"
-    if fm_wake_append check "$key" "$reason" && printf 'escalated\n' > "$marker"; then
-      FM_SM_LIVE_ALERT_NEW=1
+    # The queue has its own wait: re-read the stop after that lock too, and
+    # commit the episode marker while the drain cannot acknowledge the row.
+    if fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; then
+      if fm_secondmate_stopped "$1"; then
+        rc=0
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK" || rc=1
+        fm_lock_release "$lock" || rc=1
+        return "$rc"
+      fi
+      if fm_wake_append_locked check "$key" "$reason" && printf 'escalated\n' > "$marker"; then
+        FM_SM_LIVE_ALERT_NEW=1
+      else
+        rc=1
+      fi
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK" || rc=1
     else
       rc=1
     fi

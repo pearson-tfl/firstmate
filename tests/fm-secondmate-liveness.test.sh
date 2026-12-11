@@ -841,10 +841,11 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
 
 # A clock shim reports an actual contended-lock helper sleeping, rather than
 # assuming an arbitrary delay was long enough to reach the old guard.
-# shellcheck disable=SC2031 # These exported locals are independent of the preceding test.
+# shellcheck disable=SC2030,SC2031 # Each case intentionally isolates its exported locals.
 test_stop_during_alert_lock_waits() (
-  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING lock child ready unused
-  for scope in main bot; do
+  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready unused
+  for scope in main bot wake; do
+    (
     w=$(new_world "stop-wait-$scope")
     export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
     mkdir -p "$w/bin" || exit
@@ -852,15 +853,16 @@ test_stop_during_alert_lock_waits() (
     printf '#!/usr/bin/env bash\nprintf "delivered\\n" >> "$FM_TEST_BOT_LOG"\n' > "$ORCA_CLI_COMMAND" || exit
     # shellcheck disable=SC2016 # Probe the sleeping helper's own parent and lock.
     printf '%s\n' '#!/usr/bin/env bash' \
-      'case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac' \
+      'if [ "$FM_TEST_LOCK_SCOPE" = wake ]; then touch "$FM_TEST_WAITING"; else case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac; fi' \
       'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
     chmod +x "$ORCA_CLI_COMMAND" "$w/bin/sleep" || exit
     . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
     fm_sm_live_require_locks || exit
     lock="$STATE/.secondmate-alert-sm1.lock"
     [ "$scope" != bot ] || lock="$STATE/.bot-alert-secondmate-sm1.lock"
+    [ "$scope" != wake ] || lock="$FM_WAKE_QUEUE_LOCK"
     fm_lock_acquire_wait_bounded "$lock" 5 || exit
-    export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting"
+    export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting" FM_TEST_LOCK_SCOPE="$scope"
     PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$!
     ready=0
     for unused in $(seq 1 300); do
@@ -876,11 +878,12 @@ test_stop_during_alert_lock_waits() (
     fm_lock_release "$lock" || exit
     wait "$child" || fail "stopped $scope alert failed"
     [ ! -e "$FM_TEST_BOT_LOG" ] || fail "bot alerted after a stop during $scope contention"
-    if [ "$scope" = main ]; then
+    if [ "$scope" != bot ]; then
       [ ! -s "$STATE/.wake-queue" ] || fail 'main alerted after a stop during contention'
     fi
+    ) || exit
   done
-  pass 'captain stop during main or bot lock contention suppresses delivery'
+  pass 'captain stop during main, bot or wake-queue lock contention suppresses delivery'
 )
 test_stop_during_alert_lock_waits
 
