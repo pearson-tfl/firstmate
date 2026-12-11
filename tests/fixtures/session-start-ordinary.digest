@@ -7,12 +7,12 @@ fm-role: user (default)
 bootstrap (L25): 1 diagnostic line(s)
 wake queue (L29): skipped (read-only) - 0 record(s) remain queued; guard alarms printed there
 supervision (L40): the operating block for harness claude
-read-once contract (L95)
-backlog (L128): in flight: compact-startup; held: 1 (bin/fm-tasks-axi.sh list --state held); blocked queued: 1; ready queued: 2
-lanes (L161): lane=NO-WINDOW
+read-once contract (L96)
+backlog (L129): in flight: compact-startup; held: 1 (bin/fm-tasks-axi.sh list --state held); blocked queued: 1; ready queued: 2
+lanes (L162): lane=NO-WINDOW
 network checks: skipped (read-only session)
-context (L186): @HOME@/data/{projects.md=ABSENT,secondmates.md=ABSENT,captain.md,captain-shared.md=ABSENT,learnings.md=ABSENT}
-next step (L210)
+context (L187): @HOME@/data/{projects.md=ABSENT,secondmates.md=ABSENT,captain.md,captain-shared.md=ABSENT,learnings.md=ABSENT}
+next step (L211)
 
 ================================================================================
 SESSION START - @HOME@
@@ -92,7 +92,8 @@ See [`watcher-continuity.md`](../watcher-continuity.md) for the arm-layer succes
 Supervision host: on for this home (`config/supervision-host-off` turns it off; [`supervision-host.md`](../supervision-host.md) owns the design).
 The Stop hook runs the supervision host in the arm's place, and everything above still holds with these additions:
 1. Attended (no away record, including a quiet-mode record; see [Postures](../supervision-host.md#postures)): a headless supervision session takes the wakes the supervision branch may take and never wakes you for a routine outcome, so fewer wakes reach you; check wakes, decision wakes, and whatever it cannot take still reach you exactly as above.
-   `supervision-host: branch-outcome: ...` means it handled a wake and recorded captain outcomes for you: run `bin/fm-wake-drain.sh`, process each entry of its `BRANCH OUTCOMES` section as firstmate from the task's current state, because each entry says how long ago it was recorded (tell the captain, land or merge what is ready, answer or escalate a decision, or act on a blocker; your reply covers only entries still open, as if a settled one, such as a PR since merged, had never been listed), then run the `mark-processed` acknowledgement it prints; every drain presents them again until you do.
+   `supervision-host: branch-outcome: ...` means it handled a wake and recorded captain outcomes for you: run `bin/fm-wake-drain.sh`, process each entry of its `BRANCH OUTCOMES` section as firstmate from the task's current state, because each entry says how long ago it was recorded (land or merge what is ready, answer or escalate a decision, or act on a blocker; route a question or update for John to the owning bot unless it is already there; a settled entry, such as a PR since merged, needs only the acknowledgement), then run the `mark-processed` acknowledgement it prints; every drain presents them again until you do.
+   Follow section 9's pane close: never list or repeat questions for John in this pane; end the turn with at most one plain line in the pane.
    `supervision-host: the supervision session could not take this wake ...` means the wake is yours: handle it as above.
    A failing turn may include a `supervision-host:` health note about repeated engine errors: tell the captain when it matters and handle the handed-back wake as usual; during cooldown later attended closes reach you unchanged.
    Routine outcomes never wake you; your next drain lists only visible routine outcomes under `BRANCH OUTCOMES, ROUTINE` for awareness, with nothing to acknowledge. Silent rows do not appear there, but remain available through `bin/fm-branch-outcome.sh list`.
