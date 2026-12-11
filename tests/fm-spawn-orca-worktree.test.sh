@@ -427,10 +427,10 @@ test_orca_relaunch_refuses_a_terminal_orca_does_not_vouch_for() {
   out=$(run_orca_relaunch "$case_dir" "$id" FM_TEST_ORCA_STALE=1); status=$?
   expect_code 1 "$status" "a relaunch into a terminal Orca does not vouch for must refuse"$'\n'"$out"
   assert_contains "$out" "nothing was typed" "the refusal should come from the pre-key guard"
-  [ -e "$case_dir/terminal-closed" ] || fail "the refused relaunch left its new terminal open"
+  [ ! -e "$case_dir/terminal-closed" ] || fail "the refused relaunch closed a terminal whose placement and emptiness were unproven"
   assert_contains "$(cat "$case_dir/home/state/$id.meta")" "terminal=term-old" "a refused relaunch rewrote the record"
   [ "$(cat "$case_dir/wt/unlanded.txt")" = unlanded ] || fail "the refused relaunch touched the unlanded work"
-  pass "an Orca relaunch refuses, closing only its new terminal, when Orca does not vouch for that terminal"
+  pass "an Orca relaunch refuses without closing an unproven terminal when Orca does not vouch for its placement"
 }
 
 # Source values are synthetic and deliberately include shell syntax and trailing

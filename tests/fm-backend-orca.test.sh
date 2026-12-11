@@ -856,22 +856,26 @@ test_worktree_create_retains_identity_when_path_missing() {
 }
 
 # Orca's worktree create opens a first untitled terminal and does not return
-# its handle. Spawn then creates the worker terminal. The helper must close
-# only extras listed in that new worktree, never the worker, never a terminal
-# whose worktreeId is some other worktree.
+# its handle. Spawn then creates the worker terminal. Extras, including
+# disconnected ones, must be proven empty or retained with a single alert;
+# neither the worker nor a terminal under another worktree is a candidate.
 test_close_foreign_terminals_closes_only_extras_in_that_worktree() {
-  local out
+  local out home count
   orca_case close-foreign-same-wt
+  home="$CASE_DIR/home"
+  mkdir -p "$home/state"
   printf '%s\n' '{"ok":true,"result":{"terminals":[
-    {"handle":"term-companion","worktreeId":"wt-new::/orca/wt-new"},
+    {"handle":"term-companion","worktreeId":"wt-new::/orca/wt-new","connected":false},
     {"handle":"term-worker","worktreeId":"wt-new::/orca/wt-new"},
     {"handle":"term-other","worktreeId":"wt-other::/orca/wt-other"}
   ]}}' > "$RESP/1.out"
-  printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/3.out"
-  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker /orca/wt-new' "$ROOT" 2>&1 )
+  cp "$RESP/1.out" "$RESP/2.out"
+  cp "$RESP/1.out" "$RESP/3.out"
+  out=$( PATH="$FB:$PATH" FM_HOME="$home" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker /orca/wt-new; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker /orca/wt-new' "$ROOT" 2>&1 )
   expect_code 0 $? "unproven extras must be retained without failing safe cleanup"$'\n'"$out"
+  count=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  assert_equals 1 "$count" 'a retained disconnected companion must alert exactly once'
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-new::/orca/wt-new'$'\x1f''--json' \
     "close_foreign_terminals must list only the new worktree"
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion' \

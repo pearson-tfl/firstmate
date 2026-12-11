@@ -552,7 +552,7 @@ if __name__ == '__main__':
                 raise ValueError('incomplete terminal listing')
             handles = []
             for t in r['terminals']:
-                if t.get('handle') == sys.argv[4] or t.get('connected') is False:
+                if t.get('handle') == sys.argv[4]:
                     continue
                 if (t.get('worktreeId') == sys.argv[2] and isinstance(t.get('handle'), str)
                         and re.fullmatch(r'term[_-][A-Za-z0-9_-]+', t['handle'])):
