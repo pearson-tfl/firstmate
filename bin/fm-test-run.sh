@@ -1783,6 +1783,11 @@ families_for_changed_path() {
       printf '%s\n' snapshot-bearings
       printf '%s\n' live-harness-optin
       ;;
+    bin/fm-bot-alert-lib.sh)
+      printf '%s\n' secondmate
+      printf '%s\n' "__script__:fm-wake-queue.test.sh"
+      printf '%s\n' "__script__:fm-backend-orca.test.sh"
+      ;;
     bin/fm-secondmate*)
       printf '%s\n' secondmate
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"

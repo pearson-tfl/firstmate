@@ -815,6 +815,7 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 # this function keeps this sweep's exact reporting.
 secondmate_liveness_one() {  # <meta> <id>
   local meta=$1 id=$2 alert_reason=''
+  FM_SM_LIVE_UNREACHABLE_HOST=''
   # A standing park marker holds the mate down here too, which is how park
   # markers written by hand before the captain-stop record count as stopped.
   local held=
@@ -839,6 +840,11 @@ secondmate_liveness_one() {  # <meta> <id>
     return 0
   fi
   fm_secondmate_liveness_probe "$meta" "$id" full
+  if ! fm_secondmate_liveness_observe_host; then
+    fm_secondmate_liveness_unlock "$id"
+    echo "SECONDMATE_LIVENESS: secondmate $id: machine recovery episode could not be rearmed"
+    return 0
+  fi
   case "$FM_SM_LIVE_STATUS" in
     silent)
       alert_reason='no recorded endpoint; provision or relaunch the seat'
@@ -860,13 +866,16 @@ secondmate_liveness_one() {  # <meta> <id>
       fi
       ;;
     skipped)
-      echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
+      [ -n "$FM_SM_LIVE_UNREACHABLE_HOST" ] || echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
       alert_reason=$FM_SM_LIVE_REASON
       ;;
   esac
   if [ -n "$alert_reason" ]; then
     fm_secondmate_liveness_alert "$id" "check: secondmate $id recovery unavailable: $alert_reason" \
-      || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued or recorded"
+      || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued, delivered or recorded"
+    if [ -n "$FM_SM_LIVE_UNREACHABLE_HOST" ] && [ "$FM_SM_LIVE_ALERT_NEW" = 1 ]; then
+      echo "SECONDMATE_LIVENESS: $FM_SM_LIVE_ALERT_REASON"
+    fi
   fi
   fm_secondmate_liveness_unlock "$id"
   return 0

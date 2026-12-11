@@ -65,6 +65,8 @@ FM_SM_LIVE_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$FM_SM_LIVE_LIB_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$FM_SM_LIVE_LIB_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-bot-alert-lib.sh
+. "$FM_SM_LIVE_LIB_DIR/fm-bot-alert-lib.sh"
 
 # Per-task probe+kill+relaunch serialization. A busy lock means another
 # supervisor (the other sweep, or a racing tick) is mid-episode on this mate;
@@ -122,16 +124,42 @@ fm_secondmate_stopped() {  # <id>
   return 1
 }
 
-# Publish an inability to recover to the owning main's durable wake queue once
-# per unhealthy episode, shared by bootstrap and watcher. Only a positive
-# healthy probe rearms it, not a changed reason, a drain, or a successful spawn.
-# A separate alert lock also covers refusal to acquire the lifecycle lock.
+# Publish unavailable recovery to main's durable wake queue and bot:firstmate
+# once per episode, shared by bootstrap and watcher. A seat episode ends only
+# on a positive healthy probe, not a changed reason, drain, or successful spawn.
+# SSH transport failure groups every non-stopped mate recorded on that machine
+# under one host episode; a late join never resends it. Successful remote state
+# contact ends the host episode, independently of endpoint health.
+# Bot delivery/retry belongs to fm-bot-alert-lib.sh and cannot be suppressed by
+# main's receipt. A separate alert lock covers lifecycle-lock refusal too.
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
+# Host keys encode every byte, so distinct route names cannot share an episode.
+fm_sm_live_host_key() { printf 'host-%s' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
-  local id=$1 reason=$2 marker key lock saved='' rc=0
+  local id=$1 reason=$2 marker key lock saved='' rc=0 host='' meta seat seats='' subject='Secondmate recovery unavailable'
   FM_SM_LIVE_ALERT_NEW=0
+  FM_SM_LIVE_ALERT_REASON=$reason
+  fm_secondmate_stopped "$id" && return 0
+  # Group only a proven transport failure, never unrelated endpoint failures.
+  host=${FM_SM_LIVE_UNREACHABLE_HOST:-}
+  [ -z "$host" ] || [ "$(fm_meta_get "$STATE/$id.meta" remote_host)" = "$host" ] || host=''
+  if [ -n "$host" ]; then
+    for meta in "$STATE"/*.meta; do
+      [ -f "$meta" ] || continue
+      [ "$(fm_meta_get "$meta" kind)" = secondmate ] || continue
+      [ "$(fm_meta_get "$meta" remote_host)" = "$host" ] || continue
+      seat=${meta##*/}; seat=${seat%.meta}
+      fm_secondmate_stopped "$seat" && continue
+      seats="${seats:+$seats, }$seat"
+    done
+    id=$(fm_sm_live_host_key "$host")
+    reason="check: secondmate machine $host unreachable; seats: $seats; recovery unavailable: $2"
+    subject="Secondmate machine unreachable: $host"
+    FM_SM_LIVE_ALERT_REASON=$reason
+  fi
   fm_sm_live_require_locks || return 1
   lock="$STATE/.secondmate-alert-$id.lock"
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1
@@ -148,12 +176,38 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
     rc=1
   elif [ "$saved" != escalated ]; then
     key=${3:-secondmate-recovery-$id-$(date +%s)-$RANDOM}
+    [ -z "$host" ] || key="secondmate-recovery-$id-$(date +%s)-$RANDOM"
     if fm_wake_append check "$key" "$reason" && printf 'escalated\n' > "$marker"; then
       FM_SM_LIVE_ALERT_NEW=1
     else
       rc=1
     fi
   fi
+  # Main and bot delivery are independent: a queued main wake must not suppress
+  # a bot retry, and a successful bot send must not duplicate main's wake.
+  if [ "$rc" -eq 0 ]; then
+    fm_bot_alert "secondmate-$id" "$subject" "$reason" || rc=1
+    [ "$FM_BOT_ALERT_FAILURE_NEW" != 1 ] || FM_SM_LIVE_ALERT_NEW=1
+  fi
+  fm_lock_release "$lock" || rc=1
+  return "$rc"
+}
+
+# Call after the read-only probe; a reachable machine ends its outage even if
+# its individual endpoints still need recovery. No transport evidence is guessed.
+fm_secondmate_liveness_observe_host() {
+  [ -n "${FM_SM_LIVE_REACHABLE_HOST:-}" ] || return 0
+  fm_secondmate_liveness_host_healthy "$FM_SM_LIVE_REACHABLE_HOST"
+}
+
+fm_secondmate_liveness_host_healthy() {  # <host>; only a successful remote contact ends this episode
+  local id lock rc=0
+  id=$(fm_sm_live_host_key "$1")
+  lock="$STATE/.secondmate-alert-$id.lock"
+  fm_sm_live_require_locks || return 1
+  fm_lock_acquire_wait_bounded "$lock" 5 || return 1
+  rm -f "$STATE/.secondmate-down-noted-$id" || rc=1
+  fm_bot_alert_clear "secondmate-$id" || rc=1
   fm_lock_release "$lock" || rc=1
   return "$rc"
 }
@@ -163,6 +217,7 @@ fm_secondmate_liveness_healthy() {  # <id>
   fm_sm_live_require_locks || return 1
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1
   rm -f "$STATE/.secondmate-down-noted-$1" || rc=1
+  fm_bot_alert_clear "secondmate-$1" || rc=1
   fm_lock_release "$lock" || rc=1
   return "$rc"
 }
@@ -213,6 +268,8 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_WHERE   backend=<b> or host=<h>, on relaunchable
 #   FM_SM_LIVE_REASON  exact skip suffix, on skipped
 #   FM_SM_LIVE_LINE    verbose already-live line body, on alive
+#   FM_SM_LIVE_UNREACHABLE_HOST / FM_SM_LIVE_REACHABLE_HOST
+#                     transport evidence consumed by alert/observe_host
 #
 # `silent` means the meta records no endpoint at all - that shape is owned by
 # secondmate-provisioning recovery, not liveness; callers must alert main.
@@ -223,6 +280,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
+  FM_SM_LIVE_UNREACHABLE_HOST='' FM_SM_LIVE_REACHABLE_HOST=''
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] || { FM_SM_LIVE_STATUS=silent; return 0; }
@@ -234,6 +292,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     # long-lived caller (the watcher tick) clears FM_SM_LIVE_DOWN_HOSTS per pass.
     case " ${FM_SM_LIVE_DOWN_HOSTS:-} " in
       *" $remote_host "*)
+        FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
         FM_SM_LIVE_REASON="remote host unavailable earlier in this pass; route preserved on $remote_host"
         return 0
         ;;
@@ -243,6 +302,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       fm_remote_readiness_ensure "$FM_SM_LIVE_LIB_DIR" "$id" || remote_rc=$?
       if [ "$remote_rc" -eq 255 ]; then
         FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
+        FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
         FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
         return 0
       fi
@@ -262,6 +322,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     fi
     if [ "$remote_rc" -eq 255 ]; then
       FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
+      FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
       FM_SM_LIVE_REASON="remote host unavailable or endpoint state unknown; route preserved on $remote_host"
       return 0
     fi
@@ -269,6 +330,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       FM_SM_LIVE_REASON="remote endpoint probe unreadable on $remote_host"
       return 0
     fi
+    FM_SM_LIVE_REACHABLE_HOST=$remote_host
     agent_state=$(printf '%s\n' "$out" | tail -1)
     FM_SM_LIVE_STATE=$agent_state
     remote_backend=$(fm_meta_get "$meta" remote_backend)
@@ -282,6 +344,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
               remote_rc=$?
             fi
             if [ "$remote_rc" -eq 255 ]; then
+              FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
               FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
               return 0
             fi
@@ -316,6 +379,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
             remote_rc=$?
           fi
           if [ "$remote_rc" -eq 255 ]; then
+            FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
             FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
             return 0
           fi

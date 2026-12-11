@@ -1981,17 +1981,25 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     ! fm_secondmate_stopped "$id" || continue
+    FM_SM_LIVE_UNREACHABLE_HOST=''
     if ! fm_secondmate_liveness_lock "$id"; then
       reason="check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON"
       if fm_secondmate_liveness_alert "$id" "$reason"; then
-        [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$reason; }
+        [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON; }
       else
-        echo "watcher: secondmate $id recovery alert could not be queued or recorded" >&2
+        echo "watcher: secondmate $id recovery alert could not be queued, delivered or recorded" >&2
+        [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON; }
         failed=1
       fi
       continue
     fi
     fm_secondmate_liveness_probe "$meta" "$id" poll
+    if ! fm_secondmate_liveness_observe_host; then
+      fm_secondmate_liveness_unlock "$id"
+      echo "watcher: secondmate $id: machine recovery episode could not be rearmed" >&2
+      failed=1
+      continue
+    fi
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
     reason='' notify_key='' err='' recovery_alert=0
     case "$FM_SM_LIVE_STATUS" in
@@ -2049,12 +2057,13 @@ secondmate_liveness_tick() {
       watcher_exit_if_ground_gone
       if fm_secondmate_liveness_alert "$id" "$reason" "${notify_key:-secondmate-recovery-$id-$now-$RANDOM}"; then
         if [ "$FM_SM_LIVE_ALERT_NEW" = 1 ]; then
-          [ -n "$first_reason" ] || first_reason=$reason
+          [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON
         else
           triage_log "secondmate $id liveness: ${FM_SM_LIVE_REASON:-$reason} (already escalated this down episode)"
         fi
       else
-        err="recovery alert could not be queued or recorded: $reason"
+        err="recovery alert could not be queued, delivered or recorded: $reason"
+        [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON; }
       fi
     elif [ -n "$reason" ]; then
       watcher_exit_if_ground_gone

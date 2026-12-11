@@ -58,6 +58,23 @@ Refresh only in authorized scratch homes; the checkpoint is an operational comma
 This changes recovery eligibility, not the backend's existing process classifier; no native agy session-resume or restored-pane matching is claimed.
 The [agy verification record](agy.md) owns the existing harness-signal guards.
 
+## Secondmate recovery alert transport
+
+Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 using isolated scratch homes and bot mail readback.
+An exited scratch Orca terminal classified `missing` / `relaunchable`; a deliberately unusable relaunch ledger refused recovery before kill or spawn.
+The resulting `TEST`-subject bot mail was a `handoff`, named the scratch seat and refusal reason, and was read back with `read=1`.
+Two scratch remote seats behind one deliberately failed SSH boundary produced one `TEST` handoff naming the machine and both seats, and one matching main wake; a repeat pass and a late-joining seat sent nothing further.
+The bot acknowledged both as tests and took no operational action.
+Exact private scratch drivers, mail rows, and fault-injection chronology belong to the task report, not this reusable record.
+Refresh the portable routing, retry, receipt-replay, stop, grouping, and rearming checks with:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-secondmate-liveness.test.sh tests/fm-wake-queue.test.sh
+```
+
+The [liveness library](../../bin/fm-secondmate-liveness-lib.sh) owns recovery episode grouping; the [shared bot sender](../../bin/fm-bot-alert-lib.sh) owns handoff transport and durable retry receipts.
+No harness classifier or remote lifecycle behavior changed.
+
 ## Secondmate watcher busy gate
 
 Verified on Linux on 2026-12-11 with Claude Code 2.1.345 in Ubuntu 24.04, Bash 5.2.21 and a private tmux server.

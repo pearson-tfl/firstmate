@@ -208,7 +208,7 @@ test_agent_state_dispatcher_and_compatibility() {
 make_toolchain() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$fakebin" node chrome-devtools-axi pi-signed
+  fm_fake_exit0 "$fakebin" node chrome-devtools-axi pi-signed orca orca-ide
   fm_fake_version_tool "$fakebin" lavish-axi FM_FAKE_LAVISH_AXI_VERSION 0.1.80
   cat > "$fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
@@ -673,6 +673,134 @@ test_alert_refuses_unreadable_or_invalid_episode_marker() {
 }
 test_alert_refuses_unreadable_or_invalid_episode_marker
 
+# Public alert boundary: observe the bot transport and the owning main's queue.
+test_recovery_failure_alerts_bot_once() {
+  local w fb out
+  w=$(new_world bot-recovery)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(fm_fakebin "$w")
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s' "$*" >> "$FM_TEST_BOT_LOG"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --body-file ]; then cat "$2" >> "$FM_TEST_BOT_LOG"; break; fi
+  shift
+done
+printf '\n' >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$fb/orca"
+  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-secondmate-liveness-lib.sh"
+    fm_secondmate_liveness_alert sm1 "seat sm1 recovery failed: forced test failure" || exit
+    fm_secondmate_liveness_alert sm1 "seat sm1 still down" || exit
+  ' _ "$ROOT" 2>&1) || fail "alert failed: $out"
+  [ -f "$w/bot.log" ] || fail 'recovery failure never reached bot:firstmate'
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'repeated recovery check resent bot alert'
+  assert_contains "$(cat "$w/bot.log")" '--to bot:firstmate --type handoff' 'bot alert must wake firstmate'
+  assert_contains "$(cat "$w/bot.log")" 'sm1 recovery failed: forced test failure' 'bot alert must name seat and reason'
+  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 1 ] || fail 'main must hear once'
+  pass 'recovery failure reaches bot:firstmate as one handoff per episode'
+}
+test_recovery_failure_alerts_bot_once
+
+# Send failures cannot mark delivery complete or disappear behind main's dedup.
+test_bot_alert_retries_and_tells_main() {
+  local w fb out
+  w=$(new_world bot-retry)
+  fb=$(fm_fakebin "$w")
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
+[ -e "$FM_TEST_BOT_LOG.available" ]
+SH
+  chmod +x "$fb/orca"
+  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-secondmate-liveness-lib.sh"
+    fm_secondmate_liveness_alert sm1 "sm1 recovery failed" && exit 7
+    fm_secondmate_liveness_alert sm1 "sm1 still down" && exit 8
+    touch "$FM_TEST_BOT_LOG.available"
+    fm_secondmate_liveness_alert sm1 "sm1 still down" || exit
+    fm_secondmate_liveness_alert sm1 "sm1 still down" || exit
+  ' _ "$ROOT" 2>&1) || fail "retry failed: $out"
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 5 ] || fail 'failed bot delivery was not retried independently of main dedup'
+  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 2 ] || fail 'main must hear recovery failure and one delivery-failure notice'
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'bot:firstmate alert delivery failed' 'main must hear delivery failure'
+  pass 'failed bot delivery retries now and on later checks, with one failure notice to main'
+}
+test_bot_alert_retries_and_tells_main
+
+# An accepted send with a lost receipt must replay its request, not mail twice.
+test_bot_alert_replays_uncertain_receipt() {
+  local w fb out
+  w=$(new_world bot-replay)
+  fb=$(fm_fakebin "$w")
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *' --retry-request proof-request '*) printf '{"ok":true}\n'; exit 0 ;;
+esac
+printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
+printf '{"ok":false,"error":{"data":{"orchestrationRequestId":"proof-request"}}}\n'
+exit 1
+SH
+  chmod +x "$fb/orca"
+  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-bot-alert-lib.sh"
+    fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
+    fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
+  ' _ "$ROOT" 2>&1) || fail "receipt replay failed: $out"
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'uncertain receipt duplicated bot mail'
+  pass 'shared sender replays an uncertain Orca receipt without duplicate delivery'
+}
+test_bot_alert_replays_uncertain_receipt
+
+test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot() {
+  local w fb out
+  w=$(new_world bot-stop-rearm)
+  fb=$(fm_fakebin "$w")
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$fb/orca"
+  out=$(PATH="$fb:$BASE_PATH" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-secondmate-liveness-lib.sh"
+    touch "$STATE/.secondmate-stopped-sm1"
+    fm_secondmate_liveness_alert sm1 "deliberately stopped" || exit
+    [ ! -e "$FM_TEST_BOT_LOG" ] || exit 41
+    [ ! -e "$STATE/.wake-queue" ] || exit 42
+    rm "$STATE/.secondmate-stopped-sm1"
+    fm_secondmate_liveness_alert sm1 "recovery failed" || exit
+    fm_secondmate_liveness_healthy sm1 || exit
+    fm_secondmate_liveness_alert sm1 "new recovery failure" || exit
+  ' _ "$ROOT" 2>&1) || fail "stop/rearm failed: $out"
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 2 ] || fail 'positive recovery did not rearm the bot episode'
+  pass 'deliberately stopped seats send nothing; positive recovery rearms bot delivery'
+}
+test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
+
+test_bootstrap_failed_recovery_reaches_bot() {
+  local w fb tmuxfb out log
+  w=$(new_world bot-bootstrap-failure)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+  cat > "$fb/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$fb/orca-ide"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" \
+    FM_TEST_FAIL_NEW_WINDOW=1 FM_TEST_BOT_LOG="$w/bot.log")
+  assert_contains "$out" 'respawn failed' 'the scratch recovery attempt must really fail'
+  [ -f "$w/bot.log" ] || fail 'bootstrap recovery failure never reached bot transport'
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" \
+    FM_TEST_FAIL_NEW_WINDOW=1 FM_TEST_BOT_LOG="$w/bot.log")
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'bootstrap repeated the bot alert on its next sweep'
+  pass 'bootstrap failed recovery drives one bot handoff across repeated sweeps'
+}
+test_bootstrap_failed_recovery_reaches_bot
+
 test_sweep_leaves_captain_stopped_secondmate_down() {
   local w fb tmuxfb log out marker held stop reason
   for stop in modern legacy auto; do
@@ -1093,6 +1221,61 @@ EOF
     || fail "the second mate on a down host must be skipped with its route preserved, got: $out"
   pass "probe: a down host is asked once per pass, not once per mate"
 }
+
+test_unreachable_machine_groups_all_seats_until_contact_recovers() {
+  local w out
+  w=$(make_remote_probe_world grouped-outage)
+  sed 's/rsm1/rsm2/g' "$w/home/state/rsm1.meta" > "$w/home/state/rsm2.meta"
+  sed 's/rsm1/stopped/g' "$w/home/state/rsm1.meta" > "$w/home/state/stopped.meta"
+  touch "$w/home/state/.secondmate-stopped-stopped"
+  cat > "$w/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s' "$*" >> "$FM_TEST_BOT_LOG"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --body-file ]; then cat "$2" >> "$FM_TEST_BOT_LOG"; break; fi
+  shift
+done
+printf '\n' >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$w/fakebin/orca"
+  out=$(env PATH="$w/fakebin:$BASE_PATH" STATE="$w/home/state" FM_HOME="$w/home" \
+    FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_REMOTE_RC=255 FM_TEST_BOT_LOG="$w/bot.log" \
+    bash -c '
+      . "$1/bin/fm-secondmate-liveness-lib.sh"
+      for id in rsm1 rsm2; do
+        fm_secondmate_liveness_probe "$STATE/$id.meta" "$id" poll || exit
+        printf "seat=%s status=%s host=%s reason=%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_REASON"
+        fm_secondmate_liveness_alert "$id" "$FM_SM_LIVE_REASON" || exit
+      done
+      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 11
+      [ "$(wc -l < "$STATE/.wake-queue")" -eq 1 ] || exit 12
+      cp "$STATE/rsm1.meta" "$STATE/late.meta"
+      fm_secondmate_liveness_probe "$STATE/late.meta" late poll || exit
+      fm_secondmate_liveness_alert late "$FM_SM_LIVE_REASON" || exit
+      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 13
+      # A new process/pass must retain the outage, not just the in-pass memo.
+      FM_SM_LIVE_DOWN_HOSTS=
+      fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
+      fm_secondmate_liveness_alert rsm1 "$FM_SM_LIVE_REASON" || exit
+      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 14
+      FM_SM_LIVE_DOWN_HOSTS= FM_FAKE_REMOTE_RC=0 FM_FAKE_REMOTE_REPLY=dead
+      export FM_FAKE_REMOTE_RC FM_FAKE_REMOTE_REPLY
+      fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
+      fm_secondmate_liveness_observe_host || exit
+      FM_FAKE_REMOTE_RC=255
+      fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
+      fm_secondmate_liveness_alert rsm1 "$FM_SM_LIVE_REASON" || exit
+      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 2 ] || exit 15
+      [ "$(wc -l < "$STATE/.wake-queue")" -eq 2 ] || exit 16
+    ' _ "$ROOT" 2>&1) || fail "grouped outage failed (rc=$?): $out"
+  assert_contains "$(cat "$w/bot.log")" 'machine lab-host unreachable' 'alert names machine'
+  assert_contains "$(cat "$w/bot.log")" 'seats: rsm1, rsm2' 'first alert names every affected seat'
+  assert_not_contains "$(cat "$w/bot.log")" 'stopped' 'captain-stopped seats are excluded'
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'seats: rsm1, rsm2' 'main gets same grouped alert'
+  pass 'one unreachable machine groups both recipients, late seats stay silent, positive contact rearms'
+}
+test_unreachable_machine_groups_all_seats_until_contact_recovers
 
 # A stale Orca handle reads missing, but after an Orca desktop restart the seat
 # can live on under a new handle; only Orca listing no live terminal in the
