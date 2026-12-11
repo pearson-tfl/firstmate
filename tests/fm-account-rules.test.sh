@@ -264,6 +264,31 @@ PY
   pass 'Dell refuses unknown identity, source/table age, missing source and invalid readings without cache rescue'
 }
 
+test_dell_monitor_preserves_a_known_live_spend_block() {
+  local out rc
+  monitor_case dell-live-spend
+  python3 - "$CASE" <<'PY'
+import json, pathlib, sys
+case = pathlib.Path(sys.argv[1])
+p = case / 'cswap-list.json'
+d = json.loads(p.read_text())
+for a in d['accounts']:
+    if a['number'] == 8:
+        a.update(usageStatus='ok', usage=dict(fiveHour=dict(pct=1), spend=dict(pct=100)))
+p.write_text(json.dumps(d))
+p = case / 'monitor.json'
+d = json.loads(p.read_text())
+for r in d['logins']:
+    if r['email'] == 'a8@example.test': r['seven'] = 1
+    if r['email'] == 'a10@example.test': r['seven'] = 100
+p.write_text(json.dumps(d))
+PY
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 1 "$rc" "fresh monitor windows must not discard a live spend block: $out"
+  assert_contains "$out" 'allows no cswap account with headroom' 'the known spend block must still refuse'
+  pass 'Dell monitor fallback preserves a live cswap spend block'
+}
+
 test_dell_live_cswap_usage_does_not_need_the_monitor() {
   local out rc
   monitor_case dell-cswap-live
@@ -1016,6 +1041,7 @@ test_dell_picks_healthy_verified_identity_for_both_andrew_projects
 test_dell_follows_swapped_credential_identity_not_slot_metadata
 test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room
 test_dell_live_cswap_usage_does_not_need_the_monitor
+test_dell_monitor_preserves_a_known_live_spend_block
 test_explicit_forbidden_account_refuses_before_profile_preparation
 test_explicit_allowed_account_keeps_its_choice_despite_preferences
 test_launch_readback_rejects_the_served_root_not_the_requested_root

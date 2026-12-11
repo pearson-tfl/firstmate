@@ -525,22 +525,25 @@ fm_account_rules_pick() {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
+  # Filter once: monitor candidates and final ranking share the same policy.
+  list=$(printf '%s\n' "$list" | jq -ce --arg forbidden "$forbidden" --arg allowed "$allowed" '
+    if .schemaVersion != 1 then error("schema") else . end
+    | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
+    | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
+    | .accounts |= map(select((.number | IN($no[])) | not)
+      | select(($only | length) == 0 or (.number | IN($only[]))))
+  ' 2>/dev/null) || {
+    echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
+    return 1
+  }
   # Linux has no local monitor writer. Read the live Mac source only for
   # eligible unread accounts; never let lastGood or a project assignment
   # turn an unknown Linux reading into headroom. Mac selection is unchanged.
   platform=$(uname -s) || return 1
   if [ "$platform" = Linux ]; then
-    candidates=$(printf '%s\n' "$list" | jq -ce --arg forbidden "$forbidden" --arg allowed "$allowed" '
-      if .schemaVersion != 1 then error("schema") else . end
-      | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
-      | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
-      | .accounts |= map(select(.usageStatus != "ok" or (.usage.sevenDay.pct | type) != "number")
-        | select((.number | IN($no[])) | not)
-        | select(($only | length) == 0 or (.number | IN($only[]))))
-    ' 2>/dev/null) || {
-      echo "error: config/account-rules needs cswap's account list in schemaVersion 1" >&2
-      return 1
-    }
+    candidates=$(printf '%s\n' "$list" | jq -c '
+      .accounts |= map(select(.usageStatus != "ok" or (.usage.sevenDay.pct | type) != "number"))
+    ') || return 1
     if [ "$(printf '%s\n' "$candidates" | jq '.accounts | length')" -gt 0 ]; then
       helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-account-monitor.py"
       monitor=$(printf '%s\n' "$candidates" | fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" python3 "$helper") || {
@@ -566,18 +569,15 @@ fm_account_rules_pick() {
     [ -n "$um" ] || um='{}'
   fi
   picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
-    if .schemaVersion != 1 then error("schema") else . end
-    | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
-    | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
+    --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
+    ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
     | ($source == "project") as $assigned
     | [ .accounts[]
-        | select((.number | IN($no[])) | not)
-        | select(($only | length) == 0 or (.number | IN($only[])))
         | . as $a
         | ($monitor[($a.number|tostring)] // null) as $remote
         | select($remote == null or $remote.reason == null)
-        | (if $remote != null then {fiveHour: {pct: $remote.five}, sevenDay: {pct: $remote.seven}}
+        | (if $remote != null then {fiveHour: {pct: $remote.five}, sevenDay: {pct: $remote.seven},
+             spend: (if $a.usageStatus == "ok" then $a.usage.spend else null end)}
            elif $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
         | (($src // {}) | .fiveHour.pct) as $raw5
         | (($src // {}) | .sevenDay.pct) as $seven
