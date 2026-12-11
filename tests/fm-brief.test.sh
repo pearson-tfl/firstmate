@@ -879,6 +879,8 @@ test_secondmate_charter_names_paired_bot() {
   brief="$home/data/signal-pm/brief.md"
   assert_grep 'so bot:vc-virtuoso wakes' "$brief" \
     "Mac charter did not name the paired bot on the ready-for-human path"
+  assert_grep '"Questions for John"' "$brief" \
+    "Mac charter did not point at captain-shared Questions for John"
   assert_grep 'add ready-for-human as jeptech-looper' "$brief" \
     "Mac charter dropped the seat's own ready-for-human label step"
   assert_no_grep "so the project's bot wakes" "$brief" \

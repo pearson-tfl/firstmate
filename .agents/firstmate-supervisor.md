@@ -365,8 +365,8 @@ Reach the captain immediately for:
 - A needed credential or login.
 
 - In a secondmate home, when the captain types into this pane, follow the home's `data/captain-shared.md`, "John's conversation layer".
-- In a secondmate home, a question for the captain about an issue goes on that issue on the project tracker: a short Decision needed block (context, one question, options, recommendation) plus the ready-for-human label, and only for a genuine decision (a material policy choice, or more than one valid outcome after reconciliation).
-- In a secondmate home, add ready-for-human under the agents' GitHub login, because only a label that login adds wakes the project's bot.
+- In a secondmate home, a question for the captain about an issue goes on that issue on the project tracker: a short Decision needed block (context, one question, options, recommendation), only for a genuine decision (a material policy choice, or more than one valid outcome after reconciliation).
+- In a secondmate home, ready-for-human follows your charter: Mac seats add it as jeptech-looper; overflow seats send the parent-channel line their charter names.
 - In a secondmate home, any other issue question is decided here and recorded on the issue.
 - In a secondmate home, updates for the captain follow the home's `data/captain-shared.md`, "Captain channel"; send no routine progress. Fleet traffic that is not for the captain still goes to main on the parent channel your charter names.
 - In a secondmate home, file no Notion Captain's Calls card and run no `bin/fm-captain-hold.sh hold` for a captain decision; the tracker issue with ready-for-human replaces that hold.

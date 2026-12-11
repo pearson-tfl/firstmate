@@ -50,7 +50,7 @@ bin/fm-brief.sh <id> --secondmate {<project>...|--no-projects}
 
 The scaffold writes a charter brief instead of a task brief.
 Set `FM_SECONDMATE_CHARTER='<charter>'` to fill the charter text and `FM_SECONDMATE_SCOPE='<scope>'` when the routing scope differs.
-Set `FM_SECONDMATE_BOT='<name>'` to name the paired bot, and `FM_SECONDMATE_PARENT='<id>'` for an overflow seat.
+`bin/fm-brief.sh --help` names `FM_SECONDMATE_BOT` and overflow `FM_SECONDMATE_PARENT`.
 If you scaffold without `FM_SECONDMATE_CHARTER`, replace the `{TASK}` placeholder before seeding.
 Pass `--no-projects` instead of a project list to scaffold a project-less charter for a domain whose subject is the firstmate repo itself, whose home is a firstmate worktree and whose crews take pooled worktrees of the same repo.
 `--no-projects` is mutually exclusive with a project list, and omitting both still fails loudly, so an accidental omission is never mistaken for a deliberate project-less seed.
