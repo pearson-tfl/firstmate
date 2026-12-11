@@ -175,6 +175,9 @@
 #                          inbox and a fresh child beacon are not idle proof;
 #                          the foreign queue itself stays read-only, and one
 #                          parent notification covers each no-progress episode
+#   check: secondmate watcher unhealthy: mate=<id> no fresh beat for <seconds>s; ...
+#                          read-only local beacon alarm; docs/watcher-continuity.md
+#                          "Secondmate watcher health" owns its scope and bound
 #   check: secondmate <id> auto-relaunched after <cause> (<where>)
 #                          the liveness tick probed a registered secondmate's
 #                          recorded endpoint, got the recovery-grade `dead` or
@@ -1847,6 +1850,58 @@ EOF
     fm_wake_secondmate_stall_marker_write "$task" "$row_key" || return 1
     wake "$reason"
   done
+  return 0
+}
+
+# Endpoint presence and an empty foreign queue cannot prove supervision lives.
+# Read local mates' watcher-only beacons every poll, independent of pane busy
+# state. A never-seen beacon gets one full stale grace from first observation.
+# One durable parent check per outage; a fresh beacon resets the episode.
+# No child state or endpoint is changed, including during a lifecycle action.
+secondmate_watcher_tick() {
+  local meta task home marker observed beat age have_beat reason queued first_reason=''
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind)" = secondmate ] || continue
+    [ -z "$(fm_meta_get "$meta" remote_host)" ] || continue
+    task=${meta##*/}; task=${task%.meta}
+    case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    ! fm_secondmate_stopped "$task" || continue
+    home=$(fm_meta_get "$meta" home)
+    [ -n "$home" ] || continue
+    [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
+    [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null)" = "$task" ] || continue
+    marker="$STATE/.secondmate-watcher-down-$task"
+    observed="$STATE/.secondmate-watcher-observed-$task"
+    for beat in "$marker" "$observed"; do
+      [ ! -e "$beat" ] && [ ! -L "$beat" ] && continue
+      [ -f "$beat" ] && [ ! -L "$beat" ] || return 1
+    done
+    beat="$home/state/.last-watcher-beat"
+    have_beat=0
+    if [ -f "$beat" ] && [ ! -L "$beat" ]; then
+      have_beat=1
+      age=$(age_of "$beat")
+      rm -f "$observed" || return 1
+    else
+      [ -f "$observed" ] || touch "$observed" || return 1
+      age=$(age_of "$observed")
+    fi
+    if [ "$age" -lt "$WATCHER_STALE_GRACE" ]; then
+      if [ "$have_beat" -eq 1 ]; then rm -f "$marker" || return 1; fi
+      continue
+    fi
+    [ ! -f "$marker" ] || continue
+    reason="check: secondmate watcher unhealthy: mate=$task no fresh beat for ${age}s; inspect and repair its supervision"
+    watcher_exit_if_ground_gone
+    queued=$(fm_wake_queued_keys check)
+    if ! printf '%s\n' "$queued" | grep -Fx "secondmate-watcher-$task" >/dev/null 2>&1; then
+      fm_wake_append check "secondmate-watcher-$task" "$reason" || return 1
+    fi
+    printf '%s\n' "$age" > "$marker" || return 1
+    [ -n "$first_reason" ] || first_reason=$reason
+  done
+  [ -z "$first_reason" ] || wake "$first_reason"
   return 0
 }
 
@@ -4692,6 +4747,7 @@ while :; do
   # Observe the foreign queue before the rest of this cycle so an aged row wakes
   # the parent without consuming or rewriting the receiving home's record.
   secondmate_wake_stall_tick || watcher_fail_exit 'watcher: secondmate wake-loop observation failed'
+  secondmate_watcher_tick || watcher_fail_exit 'watcher: secondmate watcher-beat observation failed'
 
   # Process-to-event liveness repair. This never discovers a result by polling:
   # each registered source has its own child blocking on that source, and this

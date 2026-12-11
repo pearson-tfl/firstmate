@@ -45,6 +45,7 @@ omp auto-discovers `<cwd>/.omp/extensions/*.ts` (top level only, cwd only, no an
 A file that is both auto-discovered and named with `-e` loads twice, so the per-task busy extension lives in `state/` and is the only `-e` a secondmate launch names.
 The primary extensions stay auto-discovered and are not named again.
 There is no `agent_settled` event; `agent_end` plus `willContinue` replaces it.
+The watcher extension's header owns same-process primary replacement versus nested task-agent binding; the [current live evidence](../../../../../docs/verification/runtime-backends.md#omp-primary-generation-isolation) covers both a real task agent and context compaction.
 
 ## Primary integration
 

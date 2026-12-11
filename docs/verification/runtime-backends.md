@@ -4671,6 +4671,31 @@ A throwaway scout was spawned through `bin/fm-spawn.sh --scout --harness omp --m
 
 `FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh` refreshes the primary evidence; the worker path above is refreshed by repeating the scout dispatch after any omp upgrade.
 
+### omp primary generation isolation
+
+Verified on 2026-12-11 with omp 19.3.0 on Ubuntu 24.04 x86_64 using `anthropic/claude-opus-5-5` over the real RPC protocol.
+A real in-process task agent, including a pathless parent session, and a real context compaction preserved the primary watcher and its repair tool.
+With only that watcher's process frozen and omp still alive, a separate parent watcher produced a durable missing-beat check independently of child queued work.
+The laboratory shortens only the beacon grace and poll interval; [Watcher continuity](../watcher-continuity.md#secondmate-watcher-health) owns the production bound and exclusions.
+
+Refresh with the installed harness and an authorized provider login:
+
+```sh
+FM_OMP_LIVE_E2E=1 FM_OMP_LIVE_MODEL=anthropic/claude-opus-5-5 bash tests/fm-omp-primary-live-e2e.test.sh
+```
+
+The generation and parent-observation assertions report:
+
+```text
+ok - omp omp/19.3.0: real task-agent bind and context compaction preserve the primary watcher and its repair tool
+ok - omp omp/19.3.0: parent detects a frozen watcher on a live seat independently of queued work
+```
+
+The portable `tests/fm-omp-harness.test.sh` also isolates child bind, pathless and nested session start, child shutdown, terminal primary shutdown, and legitimate primary replacement.
+The guard still checks auto-discovery, native session-start delivery, successor ordering, and the compelled turn-end continuation.
+The generation change is omp-only; Pi, OpenCode, Cursor, Claude, Codex, and Grok retain their existing continuity integrations.
+The parent observation reads the shared local-home beacon without consulting a harness or runtime endpoint adapter; it adds no backend lifecycle operation and leaves remote routes unobserved.
+
 ### Profile flag
 
 Verified on 2026-10-24 against omp 18.4.3 (`~/.bun/bin/omp`, a Bun package install) on macOS 15 arm64, for the [per-secondmate omp profile](../configuration.md#per-secondmate-omp-profile) pin.

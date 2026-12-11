@@ -13,6 +13,7 @@ In this document, an arm is one run of `bin/fm-watch-arm.sh`, which starts a wat
 | What happens between an actionable close and the wake reaching the model | [Actionable wake ordering](#actionable-wake-ordering) |
 | How a watcher-downtime episode is announced and retired | [Recovery episode acknowledgement](#recovery-episode-acknowledgement) |
 | How each actor consumes the wake queue | [Per-actor acknowledgement](#per-actor-acknowledgement) |
+| How a parent notices a live secondmate with no watcher beat | [Secondmate watcher health](#secondmate-watcher-health) |
 | What `bin/fm-watch-arm.sh` guarantees about each cycle | [Arm-layer cycle contract](#arm-layer-cycle-contract) |
 | Which test suites pin these contracts | [Regression coverage](#regression-coverage) |
 | What is not guaranteed, and where live evidence lives | [Active limits and verification](#active-limits-and-verification) |
@@ -214,6 +215,24 @@ The Claude hook's detached handling successor is launched by the hook itself, wh
 
 The turn-end guard remains the final backstop rather than the normal continuity mechanism.
 In its `--claude` mode it cooperates with the auto-arm.
+
+## Secondmate watcher health
+
+A live secondmate endpoint does not prove that its supervision is running.
+`bin/fm-watch.sh` independently checks each local, matching secondmate home's watcher beacon on every parent poll, even when the child has no actionable queue rows.
+Endpoint liveness and foreign-queue stall detection retain their separate jobs.
+
+A beacon older than the watcher stale grace produces one durable parent `check` per outage; a genuinely fresh beacon resets that outage.
+If no beacon has ever been seen, the parent grants a full stale grace from its first observation rather than alarming during startup.
+Only the watcher writes the child's beacon; this check changes neither the child home nor its endpoint or queue.
+Captain-stopped mates, mismatched homes, and remote routes are excluded from this local observation.
+A missing beat alone does not authorize relaunching a live seat.
+
+The normal detection bound is the stale grace plus one parent poll wait and ordinary poll processing time.
+With defaults, that is 300 seconds plus at most 60 seconds of idle-backoff wait, not a 30-minute blind spot.
+The watcher's header owns the cadence knobs and their caps.
+`tests/fm-wake-queue.test.sh` covers empty queues, outage deduplication and positive recovery, never-seen beacon grace, exclusions, and unsafe observation markers.
+The omp live guard below freezes a throwaway seat's watcher while its real omp process remains alive and checks the parent's durable alarm.
 
 ## Recovery episode acknowledgement
 
@@ -422,6 +441,12 @@ The bounded wait allows itself one extra lock-freshness window past the bound wh
 A published numeric pid, live or dead, grants no extension to the original wait bound.
 
 ## Regression coverage
+
+### omp watch extension
+
+`tests/fm-omp-harness.test.sh` binds the real extension against primary and nested task-agent APIs in one process.
+It proves that a task-agent factory and its shutdown cannot steal primary ownership, that the child cannot arm, and that primary replacement and terminal shutdown keep their distinct behavior.
+`FM_OMP_LIVE_E2E=1 bash tests/fm-omp-primary-live-e2e.test.sh` refreshes the real task-agent, compaction, repair-tool and parent missing-beat checks.
 
 ### Pi and OpenCode watch extension
 

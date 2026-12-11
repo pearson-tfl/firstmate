@@ -1378,7 +1378,61 @@ test_handoff_retry_queues_an_omp_delivery() {
   pass "omp hand-back: an unacknowledged hand-back retries through the extension's delivery queue"
 }
 
+# omp loads in-process task agents from the same cached extension module.
+# A nested session must not replace the primary's generation or own its arm.
+test_watch_extension_isolates_in_process_task_agents() {
+  local repo home out status
+  repo="$TMP_ROOT/watch-task-agent/repo"; home="$TMP_ROOT/watch-task-agent/home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state" "$home/config"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "$FM_ARM_LOG"
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture\n' "$$"
+exec sleep 30
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$home/arms" \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { writeFileSync, readFileSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const { default: bind } = await import(pathToFileURL(process.env.EXT).href);
+function seat() {
+  const handlers = new Map(); let tool;
+  bind({ on(e, h) { handlers.set(e, h); }, registerCommand() {}, registerTool(t) { tool = t; }, sendUserMessage() {} });
+  return { handlers, arm: () => tool.execute() };
+}
+const parent = seat();
+await parent.handlers.get("session_start")({}, {});
+await new Promise(r => setTimeout(r, 100));
+const child = seat();
+if (!(await parent.arm()).details.ok) throw new Error("a task-agent factory invalidated the primary's repair tool");
+await child.handlers.get("session_start")({}, {});
+if (!(await parent.arm()).details.ok) throw new Error("a pathless task-agent start invalidated the primary's repair tool");
+await child.handlers.get("session_start")({}, { sessionManager: {
+  getSessionFile: () => "/sessions/main/Task.jsonl",
+  getHeader: () => ({ parentSession: "/sessions/main.jsonl" }),
+} });
+await new Promise(r => setTimeout(r, 100));
+if ((await child.arm()).details.ok) throw new Error("a nested task agent must not arm primary supervision");
+await child.handlers.get("session_shutdown")({}, {});
+if (!(await parent.arm()).details.ok) throw new Error("task-agent shutdown invalidated the primary's repair tool");
+if (readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n").length !== 1) throw new Error("a task agent replaced the primary watcher");
+await parent.handlers.get("session_shutdown")({}, {});
+if ((await parent.arm()).details.ok) throw new Error("a shutting-down primary must still refuse repair");
+await parent.handlers.get("session_start")({}, {});
+if (!(await parent.arm()).details.ok) throw new Error("a replacement primary must automatically regain repair");
+await parent.handlers.get("session_shutdown")({}, {});
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp in-process task-agent isolation: $out"
+  pass ".omp watch extension: task-agent bind/shutdown cannot steal primary watcher ownership"
+}
+
 test_worker_posture_overlay_pins
+test_watch_extension_isolates_in_process_task_agents
 test_secondmate_omp_launch_survives_a_minimal_terminal_path
 test_secondmate_omp_launch_survives_a_minimal_terminal_path default
 test_watch_extension_creates_safe_state_under_group_umask

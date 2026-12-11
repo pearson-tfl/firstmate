@@ -53,11 +53,15 @@
 // omp emits session_shutdown for ordinary same-process replacements (/new,
 // /resume, /fork) as well as terminal quit. This extension binds one generation
 // per session activation. Only the active live generation may start, stop,
-// rearm, or clear the arm child. An owning replacement session_start (or fresh
-// factory bind) arms its new generation without a model turn. A replacement
+// rearm, or clear the arm child. An owning replacement session_start arms its
+// new generation without a model turn; a factory bind alone never replaces an
+// established owner. A replacement
 // handoff carries actionable closes that were still pending delivery; its
 // durable state lives at state/extensions/omp-primary-watch/session-replacement-actionable.json.
 // Stale callbacks from a prior generation are no-ops against the active replacement.
+// omp also binds this cached module for in-process task agents. Their session
+// file is nested below the parent session's artifact directory; they must not
+// activate a primary generation or replace the parent's watcher.
 //
 // Delivery versus consumption (stated once here):
 // A main follow-up is delivered once omp accepts it (sendUserMessage returns).
@@ -624,7 +628,9 @@ process.once("exit", cleanupOnProcessExit);
 
 export default function (pi: ExtensionAPI) {
   let generation = createGeneration();
-  activateGeneration(generation);
+  // A factory bind is not an activation: omp's task agents share this module.
+  // Keep an established primary live until a primary session_start replaces it.
+  if (!activeGeneration) activateGeneration(generation);
 
   async function sendWake(
     owner: SessionGeneration,
@@ -1235,7 +1241,17 @@ export default function (pi: ExtensionAPI) {
     consumeWake(generation, userMessageText(message.content));
   });
 
-  pi.on?.("session_start", async () => {
+  pi.on?.("session_start", async (_event, ctx) => {
+    // A pathless (--no-session) task has no parent header to inspect. A second
+    // factory still cannot take a live primary's slot; replacement follows its
+    // predecessor's shutdown, not an unrelated task's start.
+    if (activeGeneration && activeGeneration !== generation && !activeGeneration.stopping) return;
+    const sessionFile = ctx?.sessionManager?.getSessionFile?.();
+    const parentFile = ctx?.sessionManager?.getHeader?.()?.parentSession;
+    // A normal /fork may have a parent header too, but lives beside its parent,
+    // not in the parent's artifact directory like an in-process task agent.
+    if (typeof sessionFile === "string" && typeof parentFile === "string" &&
+        resolve(dirname(sessionFile)) === resolve(parentFile.replace(/\.jsonl$/, ""))) return;
     if (generation.stopping) generation = createGeneration();
     activateGeneration(generation);
     markLoaded();

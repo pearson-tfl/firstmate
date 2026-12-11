@@ -4019,6 +4019,84 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed each pass, preserved, and never failed over"
 }
 
+test_secondmate_missing_watcher_beats_alert_with_an_empty_queue() {
+  local dir home pid
+  dir=$(make_secondmate_liveness_case liveness-no-watcher-beat)
+  home="$TMP_ROOT/liveness-no-watcher-beat-mate"
+  touch -t 202001010000 "$home/state/.last-watcher-beat"
+  run_liveness_leg "$dir" stale-beat FM_FAKE_TMUX_CURRENT_COMMAND=claude FM_WATCHER_STALE_GRACE=3 FM_POLL_IDLE_MAX=1
+  pid=$LIVENESS_PID
+  if ! wait_for_exit "$pid" 60; then
+    kill_liveness_leg "$pid"
+    fail "a live secondmate with an empty queue and stale watcher beat stayed invisible"
+  fi
+  assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-stale-beat.out" "parent must report lost monitoring, not endpoint death"
+  assert_grep $'\tcheck\tsecondmate-watcher-sm1\t' "$dir/state/.wake-queue" "missing monitoring must be durable"
+  [ ! -s "$dir/tmux.log" ] || fail "a missing beat must not kill or relaunch a live seat"
+  [ ! -e "$home/state/.wake-queue" ] || fail "parent must leave the child's empty queue untouched"
+  drain_liveness_wakes "$dir"
+  run_liveness_leg "$dir" dedup FM_FAKE_TMUX_CURRENT_COMMAND=claude FM_WATCHER_STALE_GRACE=30 FM_POLL_IDLE_MAX=1
+  pid=$LIVENESS_PID
+  sleep 2
+  is_live_non_zombie "$pid" || fail "an acknowledged missing-beat outage must not repeat"
+  # Removing the stale beacon is not positive recovery and must not reset it.
+  rm "$home/state/.last-watcher-beat"
+  sleep 2
+  is_live_non_zombie "$pid" || fail "a missing beacon must not reset an existing outage"
+  touch "$home/state/.last-watcher-beat"
+  sleep 2
+  touch -t 202001010000 "$home/state/.last-watcher-beat"
+  wait_for_exit "$pid" 60 || fail "a genuinely fresh beat must allow a later outage to alert again"
+  assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-dedup.out" "positive recovery must reset missing-beat deduplication"
+  pass "secondmate: an empty-queue watcher outage alerts once, resets only on a fresh beat, and alerts again"
+}
+
+test_secondmate_never_seen_beacon_gets_startup_grace() {
+  local dir home pid
+  dir=$(make_secondmate_liveness_case liveness-never-beat)
+  home="$TMP_ROOT/liveness-never-beat-mate"
+  run_liveness_leg "$dir" never-beat FM_FAKE_TMUX_CURRENT_COMMAND=claude FM_WATCHER_STALE_GRACE=3 FM_POLL_IDLE_MAX=1
+  pid=$LIVENESS_PID
+  sleep 1
+  is_live_non_zombie "$pid" || fail "a new seat must receive its full missing-beat startup grace"
+  wait_for_exit "$pid" 80 || fail "a seat that never publishes a beat must eventually alert"
+  assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-never-beat.out" "never-started watcher must not stay invisible"
+  [ ! -e "$home/state/.last-watcher-beat" ] || fail "parent must not manufacture a child beacon"
+  pass "secondmate: never-seen beacons receive startup grace but still produce a durable alarm"
+}
+
+test_secondmate_watcher_health_scope_and_marker_safety() {
+  local dir home pid mode
+  for mode in stopped remote mismatched unsafe; do
+    dir=$(make_secondmate_liveness_case "liveness-beat-$mode")
+    home="$TMP_ROOT/liveness-beat-$mode-mate"
+    touch -t 202001010000 "$home/state/.last-watcher-beat"
+    touch "$dir/state/.secondmate-liveness-tick"
+    case "$mode" in
+      stopped) touch "$dir/state/.secondmate-stopped-sm1" ;;
+      remote) printf 'remote_host=lab-host\n' >> "$dir/state/sm1.meta" ;;
+      mismatched) printf 'another-mate\n' > "$home/.fm-secondmate-home" ;;
+      unsafe) printf 'keep\n' > "$dir/target"; ln -s "$dir/target" "$dir/state/.secondmate-watcher-down-sm1" ;;
+    esac
+    run_liveness_leg "$dir" "$mode" FM_FAKE_TMUX_CURRENT_COMMAND=claude FM_WATCHER_STALE_GRACE=1 FM_POLL_IDLE_MAX=1 FM_SECONDMATE_LIVENESS_SECS=999999
+    pid=$LIVENESS_PID
+    if [ "$mode" = unsafe ]; then
+      wait_for_exit "$pid" 40 && fail "an unsafe observation marker must fail closed"
+      [ "$(cat "$dir/target")" = keep ] || fail "watcher overwrote a symlink's target"
+      assert_grep 'watcher: secondmate watcher-beat observation failed' "$dir/watch-$mode.err" "unsafe marker must name the observation failure"
+    else
+      sleep 2
+      is_live_non_zombie "$pid" || fail "$mode mate must not produce a local missing-beat check"
+      kill_liveness_leg "$pid"
+    fi
+    [ ! -s "$dir/state/.wake-queue" ] || fail "$mode mate produced a spurious missing-beat wake"
+  done
+  pass "secondmate: beacon monitoring excludes stopped, remote and mismatched homes and rejects unsafe markers"
+}
+
+test_secondmate_missing_watcher_beats_alert_with_an_empty_queue
+test_secondmate_never_seen_beacon_gets_startup_grace
+test_secondmate_watcher_health_scope_and_marker_safety
 test_branch_grant_requires_lock_acquisition
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_lock_wait_returns_when_its_directory_is_removed
