@@ -589,8 +589,9 @@ test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero() {
   pass "an idle ok login with no five-hour window counts as 0% session used"
 }
 
-# pearson-tfl/Agent-Harness-Reconfig#7150: cswap unavailable with no last-good
-# still skipped even when usage-monitor has a fresh reading for that login.
+# pearson-tfl/Agent-Harness-Reconfig#7150: when cswap has no reading, a
+# usage-monitor logins.json younger than best-login.py's age limit supplies
+# both windows; a stale file does not.
 test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login() {
   local out rc id=rules-um-fallback
   new_case um-fallback
