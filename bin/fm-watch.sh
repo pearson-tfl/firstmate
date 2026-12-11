@@ -1682,15 +1682,17 @@ secondmate_in_active_turn() {  # <window> <idle>
   window_is_busy "$w" "$tail40"
 }
 
-# Set SECONDMATE_BUSY_CLASS to the first token of the semantic busy
-# classification for <window>: busy, idle, unknown, or dead. Capture failure and
-# a missing window are unknown, never idle. Empty inbox and a fresh watcher
+# Set SECONDMATE_BUSY_CLASS and SECONDMATE_BUSY_SOURCE from the semantic busy
+# classification for <window>: busy, idle, unknown, or dead plus its source.
+# Capture failure and a missing window are unknown, never idle. Empty inbox and a fresh watcher
 # beacon are not consulted. Call it directly, never in $(...), so its pane
 # capture runs in the watcher's own shell.
 SECONDMATE_BUSY_CLASS=
+SECONDMATE_BUSY_SOURCE=
 secondmate_busy_class() {  # <window>
   local w=$1 task meta tail40 verdict
   SECONDMATE_BUSY_CLASS=unknown
+  SECONDMATE_BUSY_SOURCE=
   task=$(window_to_task "$w" "$STATE")
   meta="$STATE/$task.meta"
   if [ -z "$w" ] || [ -z "$task" ] || [ ! -f "$meta" ]; then
@@ -1700,6 +1702,7 @@ secondmate_busy_class() {  # <window>
   tail40=$WATCHER_CAPTURE
   verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
   SECONDMATE_BUSY_CLASS=${verdict%% *}
+  SECONDMATE_BUSY_SOURCE=${verdict#* }
 }
 
 # 0 iff a child ring is authorized: exact idle, a live agent, and a composer
@@ -1854,12 +1857,14 @@ EOF
 }
 
 # Endpoint presence and an empty foreign queue cannot prove supervision lives.
-# Read local mates' watcher-only beacons every poll, independent of pane busy
-# state. A never-seen beacon gets one full stale grace from first observation.
+# Read local mates' watcher-only beacons every poll. A harness-proven active
+# turn defers an alarm only up to BUSY_TURN_MAX_SECS without a beat; seeds and
+# recovery records are not harness proof. A never-seen beacon gets one full
+# stale grace from first observation.
 # One durable parent check per outage; a fresh beacon resets the episode.
 # No child state or endpoint is changed, including during a lifecycle action.
 secondmate_watcher_tick() {
-  local meta task home marker observed beat age have_beat reason queued first_reason=''
+  local meta task home marker observed beat age have_beat reason queued w first_reason=''
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     [ "$(fm_meta_get "$meta" kind)" = secondmate ] || continue
@@ -1892,6 +1897,16 @@ secondmate_watcher_tick() {
       continue
     fi
     [ ! -f "$marker" ] || continue
+    if [ "$age" -lt "$BUSY_TURN_MAX_SECS" ]; then
+      w=$(fm_backend_target_of_meta "$meta")
+      secondmate_busy_class "$w"
+      if [ "$SECONDMATE_BUSY_CLASS" = busy ]; then
+        case "$SECONDMATE_BUSY_SOURCE" in
+          ''|fm-spawn|fm-recovery|fm-interrupt) ;; # Not the harness's own turn evidence.
+          *) continue ;;
+        esac
+      fi
+    fi
     reason="check: secondmate watcher unhealthy: mate=$task no fresh beat for ${age}s; inspect and repair its supervision"
     watcher_exit_if_ground_gone
     queued=$(fm_wake_queued_keys check)

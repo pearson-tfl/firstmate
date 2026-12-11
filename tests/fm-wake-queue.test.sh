@@ -3361,7 +3361,10 @@ case "${1:-}" in
       fi
     fi
     exit 0 ;;
-  capture-pane) [ -z "${FM_FAKE_TMUX_CAPTURE:-}" ] || cat "$FM_FAKE_TMUX_CAPTURE"; exit 0 ;;
+  capture-pane)
+    [ "${FM_FAKE_TMUX_CAPTURE_FAIL:-0}" != 1 ] || exit 1
+    [ -z "${FM_FAKE_TMUX_CAPTURE:-}" ] || cat "$FM_FAKE_TMUX_CAPTURE"
+    exit 0 ;;
   new-window)
     printf '%s\n' "$*" >> "$log"
     [ "${FM_TEST_FAIL_NEW_WINDOW:-0}" = 1 ] && exit 1
@@ -4019,6 +4022,83 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed each pass, preserved, and never failed over"
 }
 
+test_secondmate_mid_turn_defers_missing_watcher_alarm() {
+  local dir home pid
+  dir=$(make_secondmate_liveness_case liveness-busy-no-beat)
+  home="$TMP_ROOT/liveness-busy-no-beat-mate"
+  # A real lifecycle event, not a rendered spinner or the fm-spawn seed,
+  # proves this seat is in a turn. No child watcher has ever published a beat.
+  "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" sm1 >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" sm1 busy --current-gen \
+    --source claude-hook --event UserPromptSubmit \
+    || fail "could not open the mate's turn"
+  run_liveness_leg "$dir" busy-no-beat FM_FAKE_TMUX_CURRENT_COMMAND=claude \
+    FM_WATCHER_STALE_GRACE=2 FM_BUSY_TURN_MAX_SECS=60 FM_POLL_IDLE_MAX=1
+  pid=$LIVENESS_PID
+  wait_for_watcher_lock "$pid" "$dir/state" || fail "parent watcher never started"
+  sleep 4
+  if ! is_live_non_zombie "$pid"; then
+    fail "a proven mid-turn mate raised a missing-beat alarm: $(cat "$dir/watch-busy-no-beat.out")"
+  fi
+  [ ! -s "$dir/state/.wake-queue" ] || fail "mid-turn mate queued a missing-beat check"
+  [ ! -e "$home/state/.last-watcher-beat" ] || fail "parent manufactured a child beat"
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" sm1 idle --current-gen \
+    --source claude-hook --event Stop || fail "could not close the mate's turn"
+  wait_for_exit "$pid" 60 || fail "idle mate with no watcher stayed invisible after turn end"
+  assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-busy-no-beat.out" \
+    "idle without watcher must still alarm"
+  pass "secondmate: a proven active turn defers missing-beat alarms, but idle without a watcher alarms"
+}
+
+test_secondmate_busy_without_watcher_is_bounded() {
+  local dir pid
+  dir=$(make_secondmate_liveness_case liveness-busy-beat-bound)
+  "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" sm1 >/dev/null || fail "busy arm failed"
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" sm1 busy --current-gen \
+    --source claude-hook --event UserPromptSubmit || fail "busy event failed"
+  run_liveness_leg "$dir" busy-bound FM_FAKE_TMUX_CURRENT_COMMAND=claude \
+    FM_WATCHER_STALE_GRACE=1 FM_BUSY_TURN_MAX_SECS=4 FM_POLL_IDLE_MAX=1
+  pid=$LIVENESS_PID
+  wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "an endless turn hid a watcher outage"; }
+  assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-busy-bound.out" \
+    "busy evidence must not hide missing supervision forever"
+  assert_grep 'state=busy source=claude-hook' "$dir/state/sm1.busy-state" \
+    "the bound must alarm while the same turn is still busy"
+  pass "secondmate: an endless busy turn cannot hide a missing watcher beyond the turn bound"
+}
+
+test_secondmate_unproven_turn_keeps_missing_watcher_alarm() {
+  local dir pid mode source capture_fail
+  for mode in unknown malformed unreadable generation source seed recovery capture; do
+    capture_fail=0
+    dir=$(make_secondmate_liveness_case "liveness-unproven-$mode")
+    "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" sm1 >/dev/null || fail "busy arm failed"
+    "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" sm1 busy --current-gen \
+      --source claude-hook --event UserPromptSubmit || fail "busy event failed"
+    case "$mode" in
+      unknown) rm "$dir/state/sm1.busy-state" ;;
+      malformed) printf 'invalid\n' > "$dir/state/sm1.busy-state" ;;
+      unreadable) chmod 000 "$dir/state/sm1.busy-state" ;;
+      generation) "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" sm1 >/dev/null || fail "rearm failed" ;;
+      source|seed|recovery)
+        case "$mode" in source) source=pi-ext ;; seed) source=fm-spawn ;; recovery) source=fm-recovery ;; esac
+        "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" sm1 busy --current-gen \
+          --source "$source" --event proof || fail "source fixture failed" ;;
+      capture) capture_fail=1 ;;
+    esac
+    run_liveness_leg "$dir" "$mode" FM_FAKE_TMUX_CURRENT_COMMAND=claude \
+      FM_WATCHER_STALE_GRACE=1 FM_BUSY_TURN_MAX_SECS=60 FM_POLL_IDLE_MAX=1 \
+      FM_FAKE_TMUX_CAPTURE_FAIL="$capture_fail"
+    pid=$LIVENESS_PID
+    wait_for_exit "$pid" 80 || { kill_liveness_leg "$pid"; fail "$mode busy proof suppressed a missing-beat alarm"; }
+    chmod u+r "$dir/state/sm1.busy-state" 2>/dev/null || true
+    assert_grep 'check: secondmate watcher unhealthy: mate=sm1' "$dir/watch-$mode.out" \
+      "$mode must preserve the missing-beat alarm"
+  done
+  pass "secondmate: unknown, unreadable, invalid, untrusted, seeded and uncapturable turns keep the missing-beat alarm"
+}
+
 test_secondmate_missing_watcher_beats_alert_with_an_empty_queue() {
   local dir home pid
   dir=$(make_secondmate_liveness_case liveness-no-watcher-beat)
@@ -4094,6 +4174,9 @@ test_secondmate_watcher_health_scope_and_marker_safety() {
   pass "secondmate: beacon monitoring excludes stopped, remote and mismatched homes and rejects unsafe markers"
 }
 
+test_secondmate_mid_turn_defers_missing_watcher_alarm
+test_secondmate_busy_without_watcher_is_bounded
+test_secondmate_unproven_turn_keeps_missing_watcher_alarm
 test_secondmate_missing_watcher_beats_alert_with_an_empty_queue
 test_secondmate_never_seen_beacon_gets_startup_grace
 test_secondmate_watcher_health_scope_and_marker_safety

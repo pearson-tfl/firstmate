@@ -6,6 +6,28 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Secondmate watcher busy gate
+
+Verified on Linux on 2026-12-11 with Claude Code 2.1.345 in Ubuntu 24.04, Bash 5.2.21 and a private tmux server.
+The prompt-submitting guard keeps one real foreground condition-monitor turn open until the external test releases it, reads the seat's own semantic busy verdict past the no-beat horizon, then observes the same generation become idle through the real Stop hook.
+The child never publishes a watcher beat.
+The scaled check used:
+
+```sh
+FM_SECONDMATE_WATCHER_LIVE=1 FM_SECONDMATE_WATCHER_LIVE_GRACE=3 bash bin/fm-test-run.sh tests/fm-secondmate-watcher-busy-live-e2e.test.sh
+```
+
+```text
+# after 8s: busy-lib=busy claude-hook, queued checks=0, child beacon=absent
+ok - 2.1.345 (Claude Code): 8s real busy turn without a watcher beat raises no alarm (grace=3s)
+ok - 2.1.345 (Claude Code): real idle with no watcher raises one durable alarm
+```
+
+Omit the grace override to refresh the production-sized 300-second horizon.
+This guard verifies Claude only; no new live claim is made for other harnesses or backends.
+The existing semantic-source trust and backend classifiers are unchanged.
+[Secondmate watcher health](../watcher-continuity.md#secondmate-watcher-health) owns the decision procedure and endless-turn bound; `tests/fm-wake-queue.test.sh` exercises unproven-state refusal and bounded busy turns through the watcher executable.
+
 ## Read-only secondmate context source
 
 Verified on Linux on 2026-12-09 with Claude Code 2.1.340.

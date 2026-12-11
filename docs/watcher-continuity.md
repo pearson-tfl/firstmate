@@ -222,16 +222,21 @@ A live secondmate endpoint does not prove that its supervision is running.
 `bin/fm-watch.sh` independently checks each local, matching secondmate home's watcher beacon on every parent poll, even when the child has no actionable queue rows.
 Endpoint liveness and foreign-queue stall detection retain their separate jobs.
 
-A beacon older than the watcher stale grace produces one durable parent `check` per outage; a genuinely fresh beacon resets that outage.
+A beacon older than the watcher stale grace produces one durable parent `check` per outage unless the seat's own harness busy source positively proves an active turn; a genuinely fresh beacon resets that outage.
+Claude's watcher arms at turn end, so a long turn can legitimately have no current beat.
+Idle, unknown, unreadable, failed-capture, and launch-seed or recovery-only busy evidence do not defer the alarm.
 If no beacon has ever been seen, the parent grants a full stale grace from its first observation rather than alarming during startup.
 Only the watcher writes the child's beacon; this check changes neither the child home nor its endpoint or queue.
 Captain-stopped mates, mismatched homes, and remote routes are excluded from this local observation.
 A missing beat alone does not authorize relaunching a live seat.
 
-The normal detection bound is the stale grace plus one parent poll wait and ordinary poll processing time.
+Without positive busy proof, the detection bound is the stale grace plus one parent poll wait and ordinary poll processing time.
 With defaults, that is 300 seconds plus at most 60 seconds of idle-backoff wait, not a 30-minute blind spot.
+Busy proof may defer the alarm only while the missing-beat age is below `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds), measured from the last beat or, when absent, the parent's first observation.
+Changing busy events or restarting the parent does not restart that interval; this conservative no-beat bound notices even an endless turn without relying on a hook eventually closing it.
 The watcher's header owns the cadence knobs and their caps.
-`tests/fm-wake-queue.test.sh` covers empty queues, outage deduplication and positive recovery, never-seen beacon grace, exclusions, and unsafe observation markers.
+`tests/fm-wake-queue.test.sh` covers busy-to-idle transitions, bounded endless turns, unproven busy states, empty queues, outage deduplication and positive recovery, never-seen beacon grace, exclusions, and unsafe observation markers.
+`tests/fm-secondmate-watcher-busy-live-e2e.test.sh` refreshes the real Claude mid-turn and idle-no-watcher proof; [runtime verification](verification/runtime-backends.md#secondmate-watcher-busy-gate) records its current result.
 The omp live guard below freezes a throwaway seat's watcher while its real omp process remains alive and checks the parent's durable alarm.
 
 ## Recovery episode acknowledgement
