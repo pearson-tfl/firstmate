@@ -1916,7 +1916,7 @@ Without one, absent partners, unavailable probes, full hosts and tool gaps refus
 Nothing declares which lane tools a task needs, so a tool gap counts only when `--needs-tool` names it; this filters remote candidates but does not authorize a Mac fallback.
 Mac and Dell placement decisions are appended to `state/mac-placement.log`, in the line format the script's header states.
 A Dell home with no usable remote helper may launch locally without `mac_reason=`, but its local 1-minute load must read below 12 at admission and again just before launch; an unreadable load refuses, and `--mac-reason` cannot bypass the check.
-A relaunch is never placed and keeps its recorded `mac_reason=`; other worker hosts and secondmate launches are never placed.
+A relaunch is never placed and keeps its recorded `mac_reason=`, but a Dell relaunch still rechecks local load before delivery; other worker hosts and secondmate launches are never placed.
 Mac-only lane preference is not yet built: once Suzy's MacBook is set up and in the worker pool, use it first when it has plenty of capacity, and John's Mac otherwise.
 No MacBook hostname or capacity-selection logic is configured here yet.
 

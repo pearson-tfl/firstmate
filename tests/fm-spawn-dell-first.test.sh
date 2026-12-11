@@ -245,6 +245,12 @@ for fault in full unreachable; do
 done
 pass 'full or unreadable Hetzner helpers allow a low-load Dell fallback'
 
+make_case dell-unknown-tool
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 ship --needs-tool nosuchtool)
+STATUS=$?
+refused 'correct or omit --needs-tool'
+pass 'unknown-tool advice on Dell does not suggest an ignored Mac reason'
+
 make_case non-resource-reason
 OUT=$(ship --mac-reason 'no Hetzner partner home')
 STATUS=$?
@@ -564,19 +570,39 @@ refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'known tool with no partners needs no remote probes'
 pass 'a known tool does not authorize the no-partner Mac fallback'
 
+agent_free_endpoint() {
+  # The relaunch preflight needs a positively agent-free endpoint.
+  mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
+  cat > "$FAKEBIN/tmux" <<'SH'
+#!/bin/sh
+case "$*" in *'#{pane_current_command}'*) printf 'bash\n'; exit 0 ;; esac
+exec "$(dirname "$0")/tmux-inner" "$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
+make_case dell-relaunch
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 ship)
+STATUS=$?
+expect_code 0 "$STATUS" "initial Dell launch: $OUT"
+: > "$LAUNCH_LOG"
+rm "$PROBE_LOG.load"
+agent_free_endpoint
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=26 spawn "$ID" --relaunch)
+STATUS=$?
+[ "$STATUS" -ne 0 ] || fail "high-load Dell relaunch should refuse: $OUT"
+assert_contains "$OUT" 'Dell 1-minute load 26' 'Dell relaunch rechecks load'
+[ ! -s "$LAUNCH_LOG" ] || fail 'high-load Dell relaunch received a launch'
+[ -e "$HOME_DIR/state/$ID.meta" ] || fail 'refused relaunch lost its existing task record'
+[ "$(tr '\n' ' ' < "$PROBE_LOG.load")" = '26 ' ] || fail 'relaunch did not read fresh local load'
+pass 'Dell relaunch retains placement but refuses a fresh high load before delivery'
+
 make_case relaunch
 OUT=$(ship --mac-reason 'Outlook mailbox session on this Mac')
 STATUS=$?
 launched_with 'Outlook mailbox session on this Mac'
 : > "$LAUNCH_LOG"
-# The relaunch preflight needs a positively agent-free endpoint.
-mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
-cat > "$FAKEBIN/tmux" <<'SH'
-#!/bin/sh
-case "$*" in *'#{pane_current_command}'*) printf 'bash\n'; exit 0 ;; esac
-exec "$(dirname "$0")/tmux-inner" "$@"
-SH
-chmod +x "$FAKEBIN/tmux"
+agent_free_endpoint
 OUT=$(spawn "$ID" --relaunch)
 STATUS=$?
 expect_code 0 "$STATUS" "relaunch is never placed: $OUT"

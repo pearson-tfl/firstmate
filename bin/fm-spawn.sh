@@ -4739,12 +4739,13 @@ else
   BRIEF="$DATA/$ID/brief.md"
 fi
 # Placement before creation; relaunch and absent briefs do not probe worker hosts.
-SPAWN_MAC_REASON='' SPAWN_DELL_PLACEMENT=0
+SPAWN_MAC_REASON='' SPAWN_LOCAL_HOST=$(uname -s)
+[ "$SPAWN_LOCAL_HOST" = Darwin ] || SPAWN_LOCAL_HOST=$(hostname -s)
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$BRIEF" ] &&
-  { [ "$(uname -s)" = Darwin ] || [ "$(hostname -s)" = dell-v100 ]; }; then
+  { [ "$SPAWN_LOCAL_HOST" = Darwin ] || [ "$SPAWN_LOCAL_HOST" = dell-v100 ]; }; then
   placement_args=(--project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" --mac-reason "$MAC_REASON"
     --log "$STATE/mac-placement.log")
-  [ "$(uname -s)" = Darwin ] || { placement_args+=(--dell); SPAWN_DELL_PLACEMENT=1; }
+  [ "$SPAWN_LOCAL_HOST" = Darwin ] || placement_args+=(--dell)
   for needs_tool in ${NEEDS_TOOL_ARGS[@]+"${NEEDS_TOOL_ARGS[@]}"}; do
     placement_args+=(--needs-tool "$needs_tool")
   done
@@ -8722,8 +8723,9 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
 fi
-if [ "$SPAWN_DELL_PLACEMENT" = 1 ]; then
-  python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}" --check-dell-load || exit 1
+if [ "$SPAWN_LOCAL_HOST" = dell-v100 ] && [ "$KIND" != secondmate ]; then
+  python3 "$SCRIPT_DIR/fm-dell-first.py" --project "$PROJ_ABS" --task "$ID" --home "$FM_HOME" \
+    --log "$STATE/mac-placement.log" --check-dell-load || exit 1
 fi
 if [ "$BACKEND" = t3code ]; then
   # No pane: the first message carries the encoded brief; MODEL/EFFORT were

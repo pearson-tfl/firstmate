@@ -58,7 +58,7 @@ def whose(placement, host):
     return "the Dell's" if host == placement.DELL else f"{host}'s"
 
 
-def validate_tools(tools):
+def validate_tools(tools, local_dell=False):
     """Reject unknown tool names even when no remote partner needs probing."""
     if not tools:
         return
@@ -69,8 +69,9 @@ def validate_tools(tools):
         raise ValueError(f"cannot read the lane-tools list {path}: {exc}") from exc
     unknown = [t for t in tools if t not in known]
     if unknown:
+        remedy = "correct or omit --needs-tool" if local_dell else "give --mac-reason instead"
         raise ValueError(f"--needs-tool {', '.join(unknown)} is not in the lane-tools "
-                         f"list ({', '.join(sorted(known))}); give --mac-reason instead")
+                         f"list ({', '.join(sorted(known))}); {remedy}")
 
 
 def host_lacks(placement, tools, host):
@@ -210,12 +211,12 @@ def ordered_hosts(home, routes):
 def refuse(placement, host, route, local_dell=False):
     where = "the Dell" if host == placement.DELL else host
     how = f"hand it to the {name(placement, host)} partner with {route}"
-    if local_dell:
-        raise ValueError(f"{where} has room, so this worker belongs there: {how}")
-    raise ValueError(f"{where} has room, so this worker belongs there: {how}. "
-                     "To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
-                     "identifying a Mac-only resource. Use --needs-tool <tool> to "
-                     "filter remote hosts by a required lane tool, not to authorize the Mac")
+    message = f"{where} has room, so this worker belongs there: {how}"
+    if not local_dell:
+        message += (". To start it on the Mac, give --mac-reason '<why it needs the Mac>' "
+                    "identifying a Mac-only resource. Use --needs-tool <tool> to "
+                    "filter remote hosts by a required lane tool, not to authorize the Mac")
+    raise ValueError(message)
 
 
 def mac_resource(reason):
@@ -293,7 +294,7 @@ def place(args):
                          "report the missing Hetzner/Dell partner instead of launching "
                          "ordinary work on the Mac; --mac-reason must name a Mac-only resource")
     placement, cfg = load_placement() if hosts else (None, None)
-    validate_tools(args.needs_tool)
+    validate_tools(args.needs_tool, args.dell)
     reasons = []
     for host in hosts:
         label = name(placement, host)
