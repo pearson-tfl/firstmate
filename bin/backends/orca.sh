@@ -350,6 +350,20 @@ fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
   fm_backend_orca_kill "$1"
 }
 
+# Namespace removal can close terminals too. Only a complete, empty inventory
+# permits it; even a disconnected terminal prevents abort-time removal.
+fm_backend_orca_workspace_empty() {  # <worktree-id>
+  local out
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+  printf '%s' "$out" | node -e '
+const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const r = d.result;
+if (d.ok !== true || !r || !Array.isArray(r.terminals) || r.terminals.length !== 0 ||
+    d.truncated || d.limited || r.truncated || r.limited ||
+    (r.totalCount !== undefined && r.totalCount !== 0)) process.exit(1);
+'
+}
+
 # Retain any unprovable pane and send a single durable alert for the episode.
 # A successful later proof clears the episode marker so another loss can alert.
 fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]

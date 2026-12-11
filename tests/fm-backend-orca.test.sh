@@ -1466,7 +1466,8 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails() {
   printf '{"ok":true,"result":{"worktree":{"id":"wt-terminal-fail::/orca/wt-terminal-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
   printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
   printf '1\n' > "$RESP/5.exit"
-  printf '{"ok":true}\n' > "$RESP/6.out"
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/6.out"
+  printf '{"ok":true}\n' > "$RESP/7.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1484,41 +1485,55 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails() {
 }
 
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails() {
-  local proj wt data state config id out status
+  local proj wt data state config id out status variant=${1:-remove-failure}
   id="orcacleanupleakz0"
-  proj="$TMP_ROOT/cleanup-fail-project"
-  wt="$TMP_ROOT/cleanup-fail-wt"
-  data="$TMP_ROOT/cleanup-fail-data"
-  state="$TMP_ROOT/cleanup-fail-state"
-  config="$TMP_ROOT/cleanup-fail-config"
+  proj="$TMP_ROOT/cleanup-fail-project-$variant"
+  wt="$TMP_ROOT/cleanup-fail-wt-$variant"
+  data="$TMP_ROOT/cleanup-fail-data-$variant"
+  state="$TMP_ROOT/cleanup-fail-state-$variant"
+  config="$TMP_ROOT/cleanup-fail-config-$variant"
   fm_git_worktree "$proj" "$wt" "fm/$id"
   mkdir -p "$data/$id" "$state" "$config"
   write_spawn_brief "$data" "$id"
   touch "$state/.last-watcher-beat"
-  orca_case cleanup-fail
+  orca_case "cleanup-fail-$variant"
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-cleanup-fail"}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"worktree":{"id":"wt-cleanup-fail::/orca/wt-cleanup-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
   printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
   printf '1\n' > "$RESP/5.exit"
-  printf '1\n' > "$RESP/6.exit"
+  case "$variant" in
+    remove-failure)
+      printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/6.out"
+      printf '1\n' > "$RESP/7.exit" ;;
+    disconnected)
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term-disconnected","connected":false}]}}\n' > "$RESP/6.out" ;;
+    truncated)
+      printf '{"ok":true,"result":{"terminals":[],"truncated":true}}\n' > "$RESP/6.out" ;;
+    unreadable) printf '1\n' > "$RESP/6.exit" ;;
+  esac
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
     "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "Orca spawn should fail when terminal creation and abort cleanup fail"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-cleanup-fail::/orca/wt-cleanup-fail'$'\x1f''--force'$'\x1f''--json' \
-    "Orca spawn should attempt helper cleanup before preserving metadata"
+  if [ "$variant" = remove-failure ]; then
+    assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-cleanup-fail::/orca/wt-cleanup-fail'$'\x1f''--force'$'\x1f''--json' \
+      "Orca spawn should attempt helper cleanup for a proven-empty workspace"
+  else
+    assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
+      "Orca spawn should retain the $variant workspace without removal"
+  fi
   assert_present "$state/$id.meta" "failed Orca abort cleanup should preserve metadata"
   assert_grep "window=fm-$id" "$state/$id.meta" "preserved metadata missing stable window alias"
   assert_grep "backend=orca" "$state/$id.meta" "preserved metadata missing backend=orca"
   assert_grep "orca_worktree_id=wt-cleanup-fail::/orca/wt-cleanup-fail" "$state/$id.meta" "preserved metadata missing Orca worktree id"
   assert_no_grep "terminal=" "$state/$id.meta" "preserved metadata should not invent a terminal handle"
-  pass "fm-spawn.sh --backend orca: preserves metadata when abort cleanup fails"
+  pass "fm-spawn.sh --backend orca: preserves metadata after $variant abort"
 }
 
-test_spawn_releases_orca_resources_when_metadata_write_fails() {
+test_spawn_retains_unproven_orca_resources_on_metadata_abort() {
   local proj wt data state config id out status
   id="orcametafailz9"
   proj="$TMP_ROOT/meta-fail-project"
@@ -1547,12 +1562,12 @@ test_spawn_releases_orca_resources_when_metadata_write_fails() {
   [ "$status" -ne 0 ] || fail "Orca spawn should fail when metadata cannot be written"
   assert_contains "$out" "task record for $id could not be published" \
     "spawn should report metadata publication failure without relying on platform-specific mv output"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-meta-fail'$'\x1f''--json' \
-    "Orca spawn should close the recorded terminal when a later abort occurs"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-meta-fail::/orca/wt-meta-fail'$'\x1f''--force'$'\x1f''--json' \
-    "Orca spawn should remove the recorded worktree when a later abort occurs"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
+    "Orca spawn abort must retain a terminal whose emptiness cannot be proven"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
+    "Orca spawn abort must not remove a workspace containing an unproven terminal"
   [ ! -f "$state/$id.meta" ] || fail "metadata-write abort should not publish a regular metadata file"
-  pass "fm-spawn.sh --backend orca: releases terminal and worktree on later aborts"
+  pass "fm-spawn.sh --backend orca: retains unproven terminal and workspace after metadata abort"
 }
 
 test_peek_send_and_crew_state_route_through_orca_meta() {
@@ -2964,7 +2979,10 @@ test_spawn_refuses_orca_when_runtime_not_ready
 test_spawn_refuses_orca_nonisolated_worktree
 test_spawn_removes_orca_worktree_when_terminal_create_fails
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails
-test_spawn_releases_orca_resources_when_metadata_write_fails
+test_spawn_preserves_orca_metadata_when_abort_cleanup_fails disconnected
+test_spawn_preserves_orca_metadata_when_abort_cleanup_fails truncated
+test_spawn_preserves_orca_metadata_when_abort_cleanup_fails unreadable
+test_spawn_retains_unproven_orca_resources_on_metadata_abort
 test_peek_send_and_crew_state_route_through_orca_meta
 test_send_explicit_orca_handle_without_meta
 test_send_refuses_dead_explicit_orca_handle

@@ -72,7 +72,7 @@ Before its first key, spawn checks terminal placement, listed agents, and screen
 These screen and placement checks alone cannot prove the foreground process is a shell: a tmux client with its status row off whose attached pane shows only a bare prompt would pass (code).
 A prompt the shared classifier reads as an agent composer (a lone `❯`, as some themes draw) or one drawn over more than two nonblank lines refuses (code).
 
-A refused spawn closes that terminal and releases the worktree it just created, like any other failed Orca spawn (code).
+A refused spawn follows the [read-only cleanup policy](#shell-ownership), rather than treating terminal creation as proof of emptiness (code).
 `bin/backends/orca.sh` (`fm_backend_orca_fresh_shell`) owns those checks and the screen-read wait.
 A fresh terminal's local create PID and kernel birth are saved for later read-only empty-shell proof (real Orca).
 Orca 1.4.271's `orca terminal create` has no option to set or clear a terminal's environment, so spawn cannot open a terminal without inherited `SSH_*` or `TMUX` (Orca help): `--command` is typed into the login shell after its startup files ran, and `--shell` applies only on Windows hosts.
@@ -82,6 +82,7 @@ Restored-shell adoption and leftover cleanup never type a probe (real PTY shell,
 They require exact connected local placement, no listed agent, a login shell with no child or session peer bound through the terminal handle's readable kernel environment or its saved create PID/birth, and a known bare rendered prompt with no draft (real PTY shell, synthetic Orca).
 History above the prompt is allowed; unknown prompts, unreadable identity, jobs, and unsaved text refuse (real PTY shell, synthetic Orca).
 Unprovable terminals remain open with one durable alert per episode; only a successful empty-shell proof permits closing one (code).
+Launch-abort cleanup follows the same proof and removes a newly created task workspace only after a complete terminal inventory proves it empty (code).
 The checker header in `bin/fm-orca-agent-check.py` owns the proof interfaces; [read-only cleanup verification](verification/runtime-backends.md#orca-read-only-empty-shell-cleanup) records the evidence.
 
 ## Task shape and metadata
@@ -126,7 +127,7 @@ Rows the shell printed between recorded agents are not recorded, so after a rela
 A proven close drops the terminal's recording; a terminal lost any other way, such as an Orca restart, leaves its bounded recording behind (code).
 The composer read declares those omitted blank rows to the shared classifier (`blanks=elided` in `bin/fm-composer-lib.sh`), so a known agent footer such as `? for shortcuts` that sat one blank row below an empty composer does not make it read stale, while a shell prompt or transcript below a stale composer still does; the steering inbox reads a held composer's text with the same declaration (fake Orca).
 Without a row limit that read is the viewport, so Orca serves the viewport-only read the Kimi trust gate requires (fake Orca); the interrupt screen checks do not rely on it, because it has never been verified with a real Devin or Command Code on it (code).
-An ordinary metadata-routed `fm-send.sh` text steer becomes a durable steering-inbox record, and only its best-effort constant doorbell passes through Orca's submit machinery (fake Orca).
+An ordinary metadata-routed `fm-send.sh` steer becomes a durable instruction; [native doorbell delivery](#second-mate-seats) owns its Orca wake path (fake Orca).
 On the typed plane, `fm-send.sh` verifies composer clearance through the fleet-wide classifier in `bin/fm-composer-lib.sh`, retrying Enter without retyping when a slash popup first fills an argument placeholder (fake Orca).
 The composer read is the bottom rows of the drawn screen, so a stale startup banner cannot compete with the bottom-anchored composer (fake Orca).
 Orca's native draft field can veto an empty drawn composer when held text is absent from those rows (real Orca); malformed draft metadata reads `unknown` and cannot permit an exit (fake Orca).
@@ -162,7 +163,7 @@ A second mate on Orca runs in one Orca terminal opened in its home rather than i
 Spawn registers the home as an Orca folder project, git or not, when Orca does not know it yet, opens the terminal in that project's root entry, and records the entry's id, `<repo id>::<home>`, as `orca_worktree_id=` (fake Orca).
 That registration, the root entry, a terminal opening in the home with `ORCA_TERMINAL_HANDLE` and `ORCA_WORKTREE_ID` set, and Orca refusing to delete a project root were [exercised on a disposable runtime](verification/runtime-backends.md#orca-second-mate-home-terminal) (real Orca).
 Spawn refuses when Orca resolves the home to an entry at another path, and the new terminal passes the same [shell-ownership check](#shell-ownership) as a task terminal before any key (fake Orca).
-A refused seat spawn closes only that terminal (code).
+A refused seat spawn follows the [read-only empty-shell policy](#shell-ownership) and never removes the home (code).
 Retiring the second mate closes its terminal and never asks Orca to remove the home's entry (fake Orca).
 `fm-control.sh <seat> resume --backend orca` moves a seat onto Orca on its recorded session through this same seat-terminal path ([`agent-control.md`](agent-control.md) `resume`); a [real-Orca move](verification/runtime-backends.md#orca-second-mate-backend-move) from tmux kept the conversation (real Orca).
 Steering doorbells use Orca native status mail after positive listed-agent evidence, never PTY text or Enter, so an agent exiting between the check and delivery cannot leave shell input (real Orca).
@@ -206,7 +207,7 @@ Waiting for input is unsupported for Pi on Orca; its busy, idle, and gone states
 ## Exit and relaunch
 
 `fm-control.sh exit` types the harness's exit command only after its existing agent, busy, and composer checks pass, then waits for a proven stop (code).
-A running local terminal reads `dead` when Orca lists no agent and the process tree for that handle is a login shell with no non-shell child, or when the kernel validates the shell identity recorded by that terminal's own login shell before its first standard adapter launch (real PTY shell, synthetic Orca).
+A running local terminal reads `dead` when Orca lists no agent and the process tree for that handle is a login shell with no non-shell child, or when the kernel validates its saved create identity or the shell identity recorded before its first standard adapter launch (real PTY shell, synthetic Orca).
 The handle-named tree finds processes that carry `ORCA_TERMINAL_HANDLE`; when none do, the Orca-host process tree in the terminal's folder is the fallback, so a Mac login shell that hides its environment can still prove idle (code).
 That folder fallback still requires a login argv (a leading `-`) and refuses any non-shell sibling (code).
 The launch-record proof binds the exact handle and workspace to the recorded shell PID, boot, start time, and tty, requires the idle shell to hold the foreground, and refuses every other live tty/session peer or descendant (code).

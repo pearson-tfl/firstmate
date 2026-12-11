@@ -1985,10 +1985,7 @@ spawn_orca_reclaim_launch_file() {
 }
 
 spawn_abort_cleanup() {
-  local status=$?
-  if [ -n "${FM_ORCA_PIN_WORKTREE:-}" ]; then
-    fm_backend_orca_pin_end || true
-  fi
+  local status=$? orca_retained=0
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2032,17 +2029,23 @@ spawn_abort_cleanup() {
     HERDR_PRESENTATION_ORDER_LOCK_HELD=0
     fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
   fi
-  if [ "$ORCA_TERMINAL_ABORT_CLEANUP" = 1 ]; then
+  if [ "$ORCA_TERMINAL_ABORT_CLEANUP" = 1 ] || [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_TERMINAL_ABORT_CLEANUP=0
-    fm_backend_kill orca "$ORCA_TERMINAL" 2>/dev/null && SPAWN_ENDPOINT_CLOSED=1 || true
+    if [ -n "${ORCA_TERMINAL:-}" ]; then
+      if fm_backend_orca_close_empty "$ORCA_TERMINAL" "$ORCA_WORKTREE_ID" "${WT:-$PROJ_ABS}" "$STATE/$ID.orca-process.json"; then
+        SPAWN_ENDPOINT_CLOSED=1
+      else
+        orca_retained=1
+        fm_backend_orca_seat_alert empty "$ORCA_TERMINAL" \
+          "Orca seat $ID workspace $ORCA_WORKTREE_ID retained terminal $ORCA_TERMINAL after launch abort: its empty shell could not be proven; no close was sent." >&2 || true
+      fi
+    fi
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
-    if [ -n "${ORCA_TERMINAL:-}" ]; then
-      fm_backend_kill orca "$ORCA_TERMINAL" 2>/dev/null && SPAWN_ENDPOINT_CLOSED=1 || true
-    fi
     if [ -n "${ORCA_WORKTREE_ID:-}" ]; then
-      if ! fm_backend_remove_worktree orca "$ORCA_WORKTREE_ID" 2>/dev/null; then
+      if [ "$orca_retained" = 1 ] || ! fm_backend_orca_workspace_empty "$ORCA_WORKTREE_ID" ||
+        ! fm_backend_remove_worktree orca "$ORCA_WORKTREE_ID" 2>/dev/null; then
         if [ "$SPAWN_FRESH_COMMIT_PENDING" = 1 ]; then
           if ! spawn_fresh_commit_rollback; then
             status=1
@@ -2258,6 +2261,9 @@ spawn_abort_cleanup() {
       rm -rf "$GIT_HOOKS_DIR" 2>/dev/null || true
     fi
     fm_lock_release "$SPAWN_TASK_LOCK" || true
+  fi
+  if [ -n "${FM_ORCA_PIN_WORKTREE:-}" ]; then
+    fm_backend_orca_pin_end || true
   fi
   return "$status"
 }
