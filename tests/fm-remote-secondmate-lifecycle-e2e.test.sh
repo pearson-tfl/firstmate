@@ -19,6 +19,8 @@ REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
 LOCAL_HOME="$TMP_ROOT/local-home"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/fake")
+# Remote lifecycle proof keeps bot transport at the external fake boundary.
+fm_fake_exit0 "$FAKEBIN" orca orca-ide
 SSH_COUNT="$TMP_ROOT/ssh.count"
 DOCTOR_LOG="$TMP_ROOT/doctor.log"
 HERDR_STATE="$TMP_ROOT/remote-herdr.state"
@@ -1416,10 +1418,10 @@ sleep 3
   || fail "the stopped unreachable watcher kept probing the remote endpoint"
 [ -z "$(find "$WATCH_STATE_UNREACHABLE" -newer "$TMP_ROOT/watch-unreachable.stopped" -print)" ] \
   || fail "the stopped unreachable watcher kept writing its state"
-[ "$(grep -c 'secondmate-recovery-ios-' "$WATCH_STATE_UNREACHABLE/.wake-queue")" -eq 1 ] \
+[ "$(wc -l < "$WATCH_STATE_UNREACHABLE/.wake-queue" | tr -d ' ')" -eq 1 ] \
   || fail "an unreachable remote probe must queue one alert: $(cat "$WATCH_STATE_UNREACHABLE/.wake-queue")"
-assert_contains "$(cat "$TMP_ROOT/watch-unreachable.out")" 'secondmate ios recovery unavailable: remote host unavailable' \
-  'the unavailable remote recovery alert must name its cause'
+assert_contains "$(cat "$TMP_ROOT/watch-unreachable.out")" 'secondmate machine remote-mac unreachable; seats: ios;' \
+  'the unavailable remote recovery alert must name its machine and affected seats'
 assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-relaunch-ios" \
   "an unreachable remote probe ledgered a relaunch attempt"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE_UNREACHABLE/ios.meta" \
