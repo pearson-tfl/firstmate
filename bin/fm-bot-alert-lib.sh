@@ -77,7 +77,7 @@ fm_bot_alert_remove_state() {
 
 # Caller holds the active-key or retired-event lock throughout this operation.
 fm_bot_alert_deliver_locked() {
-  local base=$1 key subject body seat='' request='' cli out attempt rc=1
+  local base=$1 key subject body seat='' request='' cli out attempt receipt_status rc=1
   local -a retry=()
   fm_bot_alert_state_valid "$base" || return 1
   [ ! -e "$base/sent" ] || return 0
@@ -103,22 +103,35 @@ fm_bot_alert_deliver_locked() {
       if printf '%s\n' "$out" > "$base/sent"; then rc=0; fi
       break
     fi
-    # Notify independently of receipt parsing, including an unavailable parser.
+    # Receipt identity must survive every notification failure/stop/lock wait.
+    # A parser failure still owes main a notice, but cannot safely retry now.
+    receipt_status=0
+    if [ -z "$request" ]; then
+      if request=$(printf '%s' "$out" | fm_bot_alert_request_id); then
+        if [ -n "$request" ] && ! printf '%s\n' "$request" > "$base/request"; then
+          receipt_status=1
+        fi
+      else
+        receipt_status=1
+      fi
+    fi
     if [ ! -e "$base/failure-noted" ]; then
-      if fm_wake_append check "bot-alert-failed-$key-$(date +%s)-$RANDOM" \
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || break
+      if ! fm_bot_alert_seat_allowed "$seat"; then
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
+        return 0
+      fi
+      if fm_wake_append_locked check "bot-alert-failed-$key-$(date +%s)-$RANDOM" \
         "check: bot:firstmate alert delivery failed; retry pending: $subject; $body" \
         && printf 'notified\n' > "$base/failure-noted"; then
         FM_BOT_ALERT_FAILURE_NEW=1
       else
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
         break
       fi
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK" || break
     fi
-    if [ -z "$request" ]; then
-      request=$(printf '%s' "$out" | fm_bot_alert_request_id) || break
-      if [ -n "$request" ]; then
-        printf '%s\n' "$request" > "$base/request" || break
-      fi
-    fi
+    [ "$receipt_status" = 0 ] || break
   done
   return "$rc"
 }

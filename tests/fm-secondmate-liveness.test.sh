@@ -731,8 +731,9 @@ test_bot_alert_retries_and_tells_main
 
 # An accepted send with a lost receipt must replay its request, not mail twice.
 test_bot_alert_replays_uncertain_receipt() {
-  local w fb out
-  w=$(new_world bot-replay)
+  local w fb out mode
+  for mode in ready main-unavailable; do
+  w=$(new_world "bot-replay-$mode")
   fb=$(fm_fakebin "$w")
   cat > "$fb/orca" <<'SH'
 #!/usr/bin/env bash
@@ -744,13 +745,19 @@ printf '{"ok":false,"error":{"data":{"orchestrationRequestId":"proof-request"}}}
 exit 1
 SH
   chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" FM_TEST_NOTICE_MODE="$mode" bash -c '
     . "$1/bin/fm-bot-alert-lib.sh"
+    if [ "$FM_TEST_NOTICE_MODE" = main-unavailable ]; then
+      mkdir "$STATE/.wake-queue" || exit
+      fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" && exit 7
+      rmdir "$STATE/.wake-queue" || exit
+    fi
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
-  ' _ "$ROOT" 2>&1) || fail "receipt replay failed: $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'uncertain receipt duplicated bot mail'
-  pass 'shared sender replays an uncertain Orca receipt without duplicate delivery'
+  ' _ "$ROOT" 2>&1) || fail "receipt replay failed ($mode): $out"
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail "uncertain receipt duplicated bot mail ($mode)"
+  done
+  pass 'shared sender preserves an uncertain receipt even when main notification fails'
 }
 test_bot_alert_replays_uncertain_receipt
 
@@ -844,46 +851,72 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
 # shellcheck disable=SC2030,SC2031 # Each case intentionally isolates its exported locals.
 test_stop_during_alert_lock_waits() (
   local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready unused
-  for scope in main bot wake; do
+  for scope in main bot wake notice-rejected notice-uncertain; do
     (
-    w=$(new_world "stop-wait-$scope")
-    export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
-    mkdir -p "$w/bin" || exit
-    # shellcheck disable=SC2016 # Variables belong to the generated child scripts.
-    printf '#!/usr/bin/env bash\nprintf "delivered\\n" >> "$FM_TEST_BOT_LOG"\n' > "$ORCA_CLI_COMMAND" || exit
-    # shellcheck disable=SC2016 # Probe the sleeping helper's own parent and lock.
-    printf '%s\n' '#!/usr/bin/env bash' \
-      'if [ "$FM_TEST_LOCK_SCOPE" = wake ]; then touch "$FM_TEST_WAITING"; else case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac; fi' \
-      'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
-    chmod +x "$ORCA_CLI_COMMAND" "$w/bin/sleep" || exit
-    . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
-    fm_sm_live_require_locks || exit
-    lock="$STATE/.secondmate-alert-sm1.lock"
-    [ "$scope" != bot ] || lock="$STATE/.bot-alert-secondmate-sm1.lock"
-    [ "$scope" != wake ] || lock="$FM_WAKE_QUEUE_LOCK"
-    fm_lock_acquire_wait_bounded "$lock" 5 || exit
-    export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting" FM_TEST_LOCK_SCOPE="$scope"
-    PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$!
-    ready=0
-    for unused in $(seq 1 300); do
-      if [ -e "$w/waiting" ]; then ready=1; break; fi
-      /bin/sleep 0.01 || exit
-    done
-    if [ "$ready" != 1 ]; then
-      fm_lock_release "$lock" || true
-      wait "$child" || true
-      fail "did not observe contended $scope alert lock"
+      w=$(new_world "stop-wait-$scope")
+      export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
+      mkdir -p "$w/bin" || exit
+      cat > "$ORCA_CLI_COMMAND" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *' --retry-request proof-request '*) printf '{"ok":true}\n'; exit 0 ;; esac
+case "$FM_TEST_LOCK_SCOPE" in
+  notice-*)
+    printf 'attempt\n' >> "$FM_TEST_BOT_LOG.attempts"
+    if [ "$FM_TEST_LOCK_SCOPE" = notice-uncertain ]; then
+      printf 'accepted\n' >> "$FM_TEST_BOT_LOG"
+      printf '{"error":{"data":{"orchestrationRequestId":"proof-request"}}}\n'
     fi
-    touch "$STATE/.secondmate-stopped-sm1" || exit
-    fm_lock_release "$lock" || exit
-    wait "$child" || fail "stopped $scope alert failed"
-    [ ! -e "$FM_TEST_BOT_LOG" ] || fail "bot alerted after a stop during $scope contention"
-    if [ "$scope" != bot ]; then
-      [ ! -s "$STATE/.wake-queue" ] || fail 'main alerted after a stop during contention'
-    fi
+    exit 1 ;;
+  *) printf 'delivered\n' >> "$FM_TEST_BOT_LOG" ;;
+esac
+SH
+      # shellcheck disable=SC2016 # Probe the sleeping helper's own parent and lock.
+      printf '%s\n' '#!/usr/bin/env bash' \
+        'case "$FM_TEST_LOCK_SCOPE" in wake|notice-*) touch "$FM_TEST_WAITING" ;; *) case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac ;; esac' \
+        'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
+      chmod +x "$ORCA_CLI_COMMAND" "$w/bin/sleep" || exit
+      . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
+      fm_sm_live_require_locks || exit
+      case "$scope" in
+        bot) lock="$STATE/.bot-alert-secondmate-sm1.lock" ;;
+        wake|notice-*) lock="$FM_WAKE_QUEUE_LOCK" ;;
+        *) lock="$STATE/.secondmate-alert-sm1.lock" ;;
+      esac
+      fm_lock_acquire_wait_bounded "$lock" 5 || exit
+      export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting" FM_TEST_LOCK_SCOPE="$scope"
+      case "$scope" in
+        notice-*) PATH="$w/bin:$PATH" fm_bot_alert secondmate-sm1 'forced failure' 'forced failure' sm1 > "$w/child.log" 2>&1 & child=$! ;;
+        *) PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$! ;;
+      esac
+      ready=0
+      for unused in $(seq 1 300); do
+        if [ -e "$w/waiting" ]; then ready=1; break; fi
+        /bin/sleep 0.01 || exit
+      done
+      if [ "$ready" != 1 ]; then
+        fm_lock_release "$lock" || true
+        wait "$child" || true
+        fail "did not observe contended $scope alert lock"
+      fi
+      touch "$STATE/.secondmate-stopped-sm1" || exit
+      fm_lock_release "$lock" || exit
+      wait "$child" || fail "stopped $scope alert failed"
+      if [ "$scope" != bot ]; then
+        [ ! -s "$STATE/.wake-queue" ] || fail 'main alerted after a stop during contention'
+      fi
+      case "$scope" in
+        notice-*) [ "$(wc -l < "$FM_TEST_BOT_LOG.attempts" | tr -d ' ')" = 1 ] || fail 'notice test must reach a failed transport' ;;
+      esac
+      if [ "$scope" = notice-uncertain ]; then
+        rm "$STATE/.secondmate-stopped-sm1" || exit
+        fm_bot_alert secondmate-sm1 'forced failure' 'forced failure' sm1 || exit
+        [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 1 ] || fail 'stop during notice discarded the accepted request identity'
+      else
+        [ ! -e "$FM_TEST_BOT_LOG" ] || fail "bot alerted after a stop during $scope contention"
+      fi
     ) || exit
   done
-  pass 'captain stop during main, bot or wake-queue lock contention suppresses delivery'
+  pass 'all alert and failed-delivery notice locks recheck stop; uncertain receipts survive a withheld notice'
 )
 test_stop_during_alert_lock_waits
 
