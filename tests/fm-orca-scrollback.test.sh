@@ -69,9 +69,8 @@ test_alternate_screen_has_no_history() {
   out=$(python3 "$REC" history "$dir" 50); rc=$?
   expect_code 0 "$rc" "an alternate-screen recording should replay"
   assert_equals '' "$out" "an alternate screen must yield no history rows"
-  # Rotation must not lose the switch: later segments replay on the alternate screen too.
-  # shellcheck disable=SC2016 # The recorded shell expands its own script.
-  FM_ORCA_SCROLLBACK_SEGMENT=2048 on_pty 80 10 python3 "$REC" record "$TMP_ROOT/alt-rotated" /bin/sh -c 'printf "\033[?1049h"; for i in $(seq 1 400); do printf "\033[%d;1Halt-%03d\n" $(( i % 10 + 1 )) "$i"; done' >/dev/null
+  # Split the switch across capped reads; rotated segments must retain alternate mode.
+  FM_ORCA_SCROLLBACK_SEGMENT=64 on_pty 80 10 python3 "$REC" record "$TMP_ROOT/alt-rotated" python3 -c 'import os; os.write(1, b"x" * 52 + b"\x1b[?1049h" + b"alt\n" * 1000)' >/dev/null
   [ -f "$TMP_ROOT/alt-rotated/out.1" ] || fail "the alternate-screen recording should have rotated"
   assert_equals '' "$(python3 "$REC" history "$TMP_ROOT/alt-rotated" 50)" "a rotated alternate-screen recording must still yield no history"
   pass "fm-orca-scrollback.py: an alternate-screen program yields no history, as in tmux, across rotation"

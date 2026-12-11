@@ -56,6 +56,7 @@ class Log:
         self.root = root
         self.out = None
         self.alt = False
+        self.tail = b''
         try:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.open()
@@ -79,7 +80,9 @@ class Log:
                 os.replace(self.root / 'out.0', self.root / 'out.1')
                 self.open()
             self.out.write(data)
-            switch = ALT_SCREEN.findall(data)
+            scan = self.tail + data
+            self.tail = scan[-7:]
+            switch = ALT_SCREEN.findall(scan)
             if switch:
                 self.alt = switch[-1].endswith(b'h')
         except OSError:
