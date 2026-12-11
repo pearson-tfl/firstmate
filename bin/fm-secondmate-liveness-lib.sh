@@ -137,7 +137,20 @@ fm_secondmate_stopped() {  # <id>
 # contains `escalated` after the unavailable-recovery outcome has been queued.
 # A full SHA-256 keeps long machine routes within the state filename limit.
 fm_sm_live_host_key() {
-  printf '%s' "$1" | python3 -c 'import hashlib, sys; print("host-" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  local digest
+  # Match the platform SHA tools already used by fm_pi_extension_version.
+  if command -v shasum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$1" | shasum -a 256) || return 1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$1" | sha256sum) || return 1
+  else
+    echo 'secondmate machine alert requires shasum or sha256sum' >&2
+    return 1
+  fi
+  digest=${digest%% *}
+  [ "${#digest}" = 64 ] || return 1
+  case "$digest" in *[!0-9a-f]*) return 1 ;; esac
+  printf 'host-%s\n' "$digest"
 }
 
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
@@ -165,6 +178,10 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   fm_sm_live_require_locks || return 1
   lock="$STATE/.secondmate-alert-$id.lock"
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1
+  if fm_secondmate_stopped "$1"; then
+    fm_lock_release "$lock"
+    return $?
+  fi
   marker="$STATE/.secondmate-down-noted-$id"
   if { [ -e "$marker" ] || [ -L "$marker" ]; } \
     && { [ ! -f "$marker" ] || [ -L "$marker" ]; }; then
@@ -188,7 +205,7 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   # Main and bot delivery are independent: a queued main wake must not suppress
   # a bot retry, and a successful bot send must not duplicate main's wake.
   if [ "$rc" -eq 0 ]; then
-    fm_bot_alert "secondmate-$id" "$subject" "$reason" || rc=1
+    fm_bot_alert "secondmate-$id" "$subject" "$reason" "$1" || rc=1
     [ "$FM_BOT_ALERT_FAILURE_NEW" != 1 ] || FM_SM_LIVE_ALERT_NEW=1
   fi
   fm_lock_release "$lock" || rc=1

@@ -797,6 +797,11 @@ secondmate_liveness_sweep() {
     fi
   done
   [ "$parallel" -eq 0 ] || bootstrap_parallel_finish
+  # Retired mail is independent of current endpoint health (shared sender owner).
+  fm_bot_alert_retry_pending || true
+  if [ "$FM_BOT_ALERT_FAILURE_NEW" = 1 ]; then
+    echo 'SECONDMATE_LIVENESS: bot:firstmate pending alert delivery failed; main notified'
+  fi
   return 0
 }
 

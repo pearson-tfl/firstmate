@@ -2082,6 +2082,11 @@ secondmate_liveness_tick() {
       failed=1
     fi
   done
+  # Retry retired mail even when every seat is healthy or has been retired.
+  fm_bot_alert_retry_pending || failed=1
+  if [ "$FM_BOT_ALERT_FAILURE_NEW" = 1 ]; then
+    [ -n "$first_reason" ] || first_reason='check: bot:firstmate pending alert delivery failed; retry pending'
+  fi
   [ -z "$first_reason" ] || wake "$first_reason"
   [ "$failed" -eq 0 ]
 }

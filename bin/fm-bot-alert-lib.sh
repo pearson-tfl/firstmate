@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # fm-bot-alert-lib.sh - shared bot:firstmate outage delivery.
 # Source under bash; set STATE to the owning home's state directory.
-# fm_bot_alert <episode-key> <subject> <body> sends a handoff once per episode.
-# Keys contain only A-Za-z0-9._-; callers own grouping and call
-# fm_bot_alert_clear <episode-key> only after positive recovery evidence.
-# Each call tries twice; failed delivery stays pending for the next check.
-# Main gets one durable check on transport failure, independently of delivery.
-# Success, failure notification and retry receipt are serialized per key.
-# A failed send's Orca request id and original payload survive later checks;
-# retries replay that receipt instead of risking a second accepted message.
-# FM_BOT_ALERT_SUBJECT_PREFIX may mark an isolated live proof as TEST.
+# fm_bot_alert <episode-key> <subject> <body> [secondmate-id] sends a handoff
+# once per episode. Keys contain only A-Za-z0-9._-.
+# The optional seat guard uses fm_secondmate_stopped, re-read after locking
+# and before every attempt; its owner must be loaded when retrying that mail.
+# Each call tries twice; main gets one durable check on transport failure.
+# Original payload and Orca request id survive checks; retries replay receipts.
+# fm_bot_alert_clear <key> ends the current episode after positive recovery:
+# delivered state is removed, undelivered state is atomically retired to the
+# backlog, independently of the next outage. It never recreates an absent home.
+# fm_bot_alert_retry_pending [key] drains retired episodes (all, or one key).
+# Bootstrap and watcher call it once per liveness pass, even with no down seats;
+# a new alert also retries its key's older episodes. Failed/stopped mail stays.
+# Per-key active locks and per-retired-event locks serialize delivery/retirement.
+# FM_BOT_ALERT_FAILURE_NEW reports a newly queued main failure notice.
+# FM_BOT_ALERT_SUBJECT_PREFIX may mark isolated live proofs as TEST.
 
 FM_BOT_ALERT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -41,87 +47,175 @@ for match in re.finditer(r"\{", text):
 '
 }
 
-fm_bot_alert() {  # <episode-key> <subject> <body>
-  local key=$1 subject=$2 body=$3 base lock rc=1 attempt out cli path request=''
-  local -a retry=()
-  FM_BOT_ALERT_FAILURE_NEW=0
-  fm_bot_alert_key_valid "$key" || return 1
-  fm_bot_alert_require || return 1
-  base="$STATE/.bot-alert-$key"
-  lock="$base.lock"
-  fm_lock_acquire_wait_bounded "$lock" 5 || return 1
-  if [ -f "$base.sent" ] && [ ! -L "$base.sent" ]; then
-    fm_lock_release "$lock"
-    return $?
-  fi
-  # Refuse unexpected state rather than following a symlink or suppressing mail.
-  for path in "$base.sent" "$base.failure-noted" "$base.subject" "$base.body" "$base.request"; do
-    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
-      fm_lock_release "$lock" || true
+fm_bot_alert_seat_allowed() {
+  [ -n "$1" ] || return 0
+  command -v fm_secondmate_stopped >/dev/null 2>&1 || return 1
+  ! fm_secondmate_stopped "$1"
+}
+
+fm_bot_alert_state_valid() {
+  local base=$1 path
+  [ -d "$base" ] && [ ! -L "$base" ] || return 1
+  for path in key subject body seat request sent failure-noted; do
+    if [ -L "$base/$path" ] || { [ -e "$base/$path" ] && [ ! -f "$base/$path" ]; }; then
+      echo "bot alert state is not a regular file: $base/$path" >&2
       return 1
     fi
   done
-  if [ ! -e "$base.subject" ] && [ ! -e "$base.body" ]; then
-    if ! printf '%s' "${FM_BOT_ALERT_SUBJECT_PREFIX:-}$subject" > "$base.subject" \
-      || ! printf '%s' "$body" > "$base.body"; then
-      fm_lock_release "$lock" || true
-      return 1
-    fi
+  [ -r "$base/key" ] && [ -r "$base/subject" ] && [ -r "$base/body" ]
+}
+
+fm_bot_alert_remove_state() {
+  local base=$1
+  fm_bot_alert_state_valid "$base" || return 1
+  rm -f "$base/key" "$base/subject" "$base/body" "$base/seat" "$base/request" \
+    "$base/sent" "$base/failure-noted" && rmdir "$base"
+}
+
+# Caller holds the active-key or retired-event lock throughout this operation.
+fm_bot_alert_deliver_locked() {
+  local base=$1 key subject body seat='' request='' cli out attempt rc=1
+  local -a retry=()
+  fm_bot_alert_state_valid "$base" || return 1
+  [ ! -e "$base/sent" ] || return 0
+  key=$(cat "$base/key") && fm_bot_alert_key_valid "$key" || return 1
+  subject=$(cat "$base/subject") && body=$(cat "$base/body") || return 1
+  if [ -e "$base/seat" ]; then
+    seat=$(cat "$base/seat") && fm_bot_alert_key_valid "$seat" || return 1
   fi
-  if ! subject=$(cat "$base.subject") || ! body=$(cat "$base.body"); then
-    fm_lock_release "$lock" || true
-    return 1
-  fi
-  if [ -e "$base.request" ]; then
-    if ! request=$(cat "$base.request") || ! fm_bot_alert_key_valid "$request"; then
-      fm_lock_release "$lock" || true
-      return 1
-    fi
+  if [ -e "$base/request" ]; then
+    request=$(cat "$base/request") && fm_bot_alert_key_valid "$request" || return 1
   fi
   cli=${ORCA_CLI_COMMAND:-}
   [ -n "$cli" ] || cli=$(fm_backend_orca_bin) || cli=''
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$FM_BOT_ALERT_LIB_DIR/fm-timeout-lib.sh"
   for attempt in 1 2; do
+    fm_bot_alert_seat_allowed "$seat" || return 0
     retry=()
     [ -z "$request" ] || retry=(--retry-request "$request")
     out=''
     if [ -n "$cli" ] && out=$(fm_run_timed 20 "$cli" orchestration send --to bot:firstmate --type handoff \
-      --subject "$subject" --body-file "$base.body" ${retry[@]+"${retry[@]}"} --json 2>&1); then
-      if printf '%s\n' "$out" > "$base.sent"; then rc=0; fi
+      --subject "$subject" --body-file "$base/body" ${retry[@]+"${retry[@]}"} --json 2>&1); then
+      if printf '%s\n' "$out" > "$base/sent"; then rc=0; fi
       break
     fi
-    if [ -z "$request" ]; then
-      request=$(printf '%s' "$out" | fm_bot_alert_request_id) || break
-      if [ -n "$request" ]; then
-        printf '%s\n' "$request" > "$base.request" || break
-      fi
-    fi
-    if [ ! -e "$base.failure-noted" ]; then
+    # Notify independently of receipt parsing, including an unavailable parser.
+    if [ ! -e "$base/failure-noted" ]; then
       if fm_wake_append check "bot-alert-failed-$key-$(date +%s)-$RANDOM" \
         "check: bot:firstmate alert delivery failed; retry pending: $subject; $body" \
-        && printf 'notified\n' > "$base.failure-noted"; then
+        && printf 'notified\n' > "$base/failure-noted"; then
         FM_BOT_ALERT_FAILURE_NEW=1
       else
         break
       fi
     fi
+    if [ -z "$request" ]; then
+      request=$(printf '%s' "$out" | fm_bot_alert_request_id) || break
+      if [ -n "$request" ]; then
+        printf '%s\n' "$request" > "$base/request" || break
+      fi
+    fi
   done
+  return "$rc"
+}
+
+fm_bot_alert_retry_pending() {  # [episode-key filter]
+  local filter=${1:-} backlog="$STATE/.bot-alert-backlog" base key lock rc=0
+  FM_BOT_ALERT_FAILURE_NEW=0
+  [ -z "$filter" ] || fm_bot_alert_key_valid "$filter" || return 1
+  [ ! -L "$backlog" ] || return 1
+  [ -e "$backlog" ] || return 0
+  [ -d "$backlog" ] || return 1
+  fm_bot_alert_require || return 1
+  for base in "$backlog"/episode-*; do
+    [ -e "$base" ] || [ -L "$base" ] || continue
+    case "$base" in *.lock) continue ;; esac
+    lock="$base.lock"
+    if ! fm_lock_acquire_wait_bounded "$lock" 5; then rc=1; continue; fi
+    # Another drainer can have delivered and removed it during the wait.
+    if [ ! -e "$base" ] && [ ! -L "$base" ]; then
+      fm_lock_release "$lock" || rc=1
+      continue
+    fi
+    if ! fm_bot_alert_state_valid "$base" \
+      || ! key=$(cat "$base/key") || ! fm_bot_alert_key_valid "$key"; then
+      rc=1
+    elif [ -z "$filter" ] || [ "$key" = "$filter" ]; then
+      fm_bot_alert_deliver_locked "$base" || rc=1
+      if [ -f "$base/sent" ] && [ ! -L "$base/sent" ]; then
+        fm_bot_alert_remove_state "$base" || rc=1
+      fi
+    fi
+    fm_lock_release "$lock" || rc=1
+  done
+  return "$rc"
+}
+
+fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
+  local key=$1 subject=$2 body=$3 seat=${4:-} base lock rc=0
+  FM_BOT_ALERT_FAILURE_NEW=0
+  fm_bot_alert_key_valid "$key" || return 1
+  [ -z "$seat" ] || fm_bot_alert_key_valid "$seat" || return 1
+  fm_bot_alert_require || return 1
+  fm_bot_alert_retry_pending "$key" || rc=1
+  base="$STATE/.bot-alert-$key"
+  lock="$base.lock"
+  fm_lock_acquire_wait_bounded "$lock" 5 || return 1
+  if ! fm_bot_alert_seat_allowed "$seat"; then
+    fm_lock_release "$lock"
+    return $?
+  fi
+  if [ -L "$base" ] || { [ -e "$base" ] && [ ! -d "$base" ]; }; then
+    fm_lock_release "$lock" || true
+    return 1
+  fi
+  if [ ! -e "$base" ]; then
+    if ! mkdir "$base" || ! printf '%s' "$key" > "$base/key" \
+      || ! printf '%s' "${FM_BOT_ALERT_SUBJECT_PREFIX:-}$subject" > "$base/subject" \
+      || ! printf '%s' "$body" > "$base/body"; then
+      fm_lock_release "$lock" || true
+      return 1
+    fi
+  fi
+  if ! fm_bot_alert_state_valid "$base"; then
+    fm_lock_release "$lock" || true
+    return 1
+  fi
+  if [ -n "$seat" ] && ! printf '%s' "$seat" > "$base/seat"; then
+    rc=1
+  else
+    fm_bot_alert_deliver_locked "$base" || rc=1
+  fi
   fm_lock_release "$lock" || rc=1
   return "$rc"
 }
 
 fm_bot_alert_clear() {  # <episode-key>
-  local key=$1 base lock rc=0
+  local key=$1 base lock backlog target rc=0
   fm_bot_alert_key_valid "$key" || return 1
-  # Retirement may already have removed this home; locking must not revive it.
   if [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then return 0; fi
   [ -d "$STATE" ] || return 1
   fm_bot_alert_require || return 1
   base="$STATE/.bot-alert-$key"
   lock="$base.lock"
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1
-  rm -f "$base.sent" "$base.failure-noted" "$base.subject" "$base.body" "$base.request" || rc=1
+  if [ ! -e "$base" ] && [ ! -L "$base" ]; then
+    :
+  elif ! fm_bot_alert_state_valid "$base"; then
+    rc=1
+  elif [ -e "$base/sent" ]; then
+    fm_bot_alert_remove_state "$base" || rc=1
+  else
+    backlog="$STATE/.bot-alert-backlog"
+    target="$backlog/episode-$key-$(date +%s)-${BASHPID:-$$}-$RANDOM"
+    if [ -L "$backlog" ] || { [ -e "$backlog" ] && [ ! -d "$backlog" ]; } \
+      || [ -e "$target" ] || [ -L "$target" ]; then
+      rc=1
+    elif ! mkdir -p "$backlog" || ! mv "$base" "$target"; then
+      rc=1
+    fi
+  fi
   fm_lock_release "$lock" || rc=1
   return "$rc"
 }

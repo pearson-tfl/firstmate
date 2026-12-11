@@ -754,6 +754,52 @@ SH
 }
 test_bot_alert_replays_uncertain_receipt
 
+# Recovery retires delivery state, not the undelivered message. Test both a
+# healthy-only retry and a new outage arriving while the old mail is pending.
+test_pending_bot_alert_survives_recovery() (
+  for mode in healthy-only next-outage receipt-replay; do
+    w=$(new_world "pending-$mode")
+    export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail" FM_TEST_PENDING_MODE="$mode"
+    cat > "$ORCA_CLI_COMMAND" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *' --retry-request original-request '*) [ -e "$FM_TEST_BOT_LOG.available" ]; exit $? ;;
+esac
+if [ ! -e "$FM_TEST_BOT_LOG.available" ] && [ "$FM_TEST_PENDING_MODE" != receipt-replay ]; then exit 1; fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --body-file ]; then cat "$2" >> "$FM_TEST_BOT_LOG"; printf '\n' >> "$FM_TEST_BOT_LOG"; break; fi
+  shift
+done
+if [ ! -e "$FM_TEST_BOT_LOG.available" ]; then
+  printf '{"error":{"data":{"orchestrationRequestId":"original-request"}}}\n'
+  exit 1
+fi
+SH
+    chmod +x "$ORCA_CLI_COMMAND" || exit
+    . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
+    fm_secondmate_liveness_alert sm1 'original outage reason' && fail 'unavailable bot must fail'
+    fm_secondmate_liveness_healthy sm1 || fail 'positive recovery must rearm'
+    touch "$FM_TEST_BOT_LOG.available" || exit
+    if [ "$mode" = healthy-only ]; then
+      touch "$STATE/.secondmate-stopped-sm1" || exit
+      fm_bot_alert_retry_pending || exit
+      [ ! -e "$FM_TEST_BOT_LOG" ] || fail 'retired mail ignored captain stop'
+      rm "$STATE/.secondmate-stopped-sm1" || exit
+      fm_bot_alert_retry_pending || exit
+      fm_bot_alert_retry_pending || exit
+      [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 1 ] || fail 'healthy-only retry lost or duplicated mail'
+    else
+      fm_secondmate_liveness_alert sm1 'new outage reason' || exit
+      fm_secondmate_liveness_alert sm1 'new outage still down' || exit
+      [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 2 ] || fail 'pending recovery conflated old and new outages or replayed fresh'
+      assert_contains "$(cat "$FM_TEST_BOT_LOG")" 'new outage reason' 'new episode must deliver independently'
+    fi
+    assert_contains "$(cat "$FM_TEST_BOT_LOG")" 'original outage reason' 'healthy cleanup must not drop pending mail'
+  done
+  pass 'pending alerts survive recovery, defer while stopped, and retain receipt identity independently of a new outage'
+)
+test_pending_bot_alert_survives_recovery
+
 test_bot_alert_clear_does_not_recreate_a_retired_home() {
   local w out
   w=$(new_world bot-clear-retired)
@@ -790,6 +836,47 @@ SH
   pass 'deliberately stopped seats send nothing; positive recovery rearms bot delivery'
 }
 test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
+
+# A clock shim reports an actual contended-lock helper sleeping, rather than
+# assuming an arbitrary delay was long enough to reach the old guard.
+test_stop_during_alert_lock_waits() (
+  for scope in main bot; do
+    w=$(new_world "stop-wait-$scope")
+    export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
+    mkdir -p "$w/bin" || exit
+    printf '#!/usr/bin/env bash\nprintf "delivered\\n" >> "$FM_TEST_BOT_LOG"\n' > "$ORCA_CLI_COMMAND" || exit
+    printf '%s\n' '#!/usr/bin/env bash' \
+      'case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac' \
+      'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
+    chmod +x "$ORCA_CLI_COMMAND" "$w/bin/sleep" || exit
+    . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
+    fm_sm_live_require_locks || exit
+    lock="$STATE/.secondmate-alert-sm1.lock"
+    [ "$scope" != bot ] || lock="$STATE/.bot-alert-secondmate-sm1.lock"
+    fm_lock_acquire_wait_bounded "$lock" 5 || exit
+    export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting"
+    ( PATH="$w/bin:$PATH"; fm_secondmate_liveness_alert sm1 'forced failure' ) > "$w/child.log" 2>&1 & child=$!
+    ready=0
+    for unused in $(seq 1 300); do
+      if [ -e "$w/waiting" ]; then ready=1; break; fi
+      /bin/sleep 0.01 || exit
+    done
+    if [ "$ready" != 1 ]; then
+      fm_lock_release "$lock" || true
+      wait "$child" || true
+      fail "did not observe contended $scope alert lock"
+    fi
+    touch "$STATE/.secondmate-stopped-sm1" || exit
+    fm_lock_release "$lock" || exit
+    wait "$child" || fail "stopped $scope alert failed"
+    [ ! -e "$FM_TEST_BOT_LOG" ] || fail "bot alerted after a stop during $scope contention"
+    if [ "$scope" = main ]; then
+      [ ! -s "$STATE/.wake-queue" ] || fail 'main alerted after a stop during contention'
+    fi
+  done
+  pass 'captain stop during main or bot lock contention suppresses delivery'
+)
+test_stop_during_alert_lock_waits
 
 test_bootstrap_failed_recovery_reaches_bot() {
   local w fb tmuxfb out log
@@ -1303,7 +1390,9 @@ test_long_machine_route_can_still_alert() {
 printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$fb/orca"
-  out=$(STATE="$w/home/state" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" \
+  printf '#!/usr/bin/env bash\nexit 127\n' > "$fb/python3"
+  chmod +x "$fb/python3"
+  out=$(PATH="$fb:$BASE_PATH" STATE="$w/home/state" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" \
     FM_SM_LIVE_UNREACHABLE_HOST="$host" bash -c '
       . "$1/bin/fm-secondmate-liveness-lib.sh"
       fm_secondmate_liveness_alert sm1 "forced unreachable long route" || exit
