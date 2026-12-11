@@ -1986,6 +1986,9 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  if [ -n "${FM_ORCA_PIN_WORKTREE:-}" ]; then
+    fm_backend_orca_pin_end || true
+  fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2658,6 +2661,10 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
   && [ -f "$STATE/$ID.meta" ]; then
   fm_backend_validate_task_endpoint "$STATE/$ID.meta" "$ID" >/dev/null || exit 1
   if [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ]; then
+    if [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
+      fm_backend_orca_pin_begin "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" "$ID"
+      export FM_CONTROL_ORCA_PIN_GUARDED=1
+    fi
     restored_rc=0
     fm_backend_orca_restore_target \
       "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" \
@@ -2779,6 +2786,14 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # owns that vocabulary). The proof itself lives in one place for the whole
   # control plane - fm_control_endpoint_absence_verdict - so `exit` and
   # `relaunch` cannot reach two different answers about one endpoint.
+  if [ "$BACKEND" = orca ]; then
+    if [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
+      fm_backend_orca_pin_begin "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" "$ID"
+      export FM_CONTROL_ORCA_PIN_GUARDED=1
+    fi
+    fm_backend_orca_prune_empty "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" \
+      "$(fm_meta_get "$RELAUNCH_META" worktree)" "$RELAUNCH_TARGET" || true
+  fi
   RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
   if [ "$BACKEND" = orca ] && [ -n "${FM_CONTROL_ORCA_RESTORE:-}" ]; then
     if [ "$FM_CONTROL_ORCA_RESTORE" != "$RELAUNCH_TARGET" ] \
@@ -5594,7 +5609,8 @@ EOF
     # another session (fm_control_endpoint_absence_verdict
     # owns that argument). Open ONE fresh terminal in that worktree; the record
     # published below rebinds terminal= to it.
-    ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
+    fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$WT" '' || true
+    ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
     ORCA_TERMINAL_ABORT_CLEANUP=1
     T=$ORCA_TERMINAL
     WT_TARGET=$T
@@ -5969,7 +5985,12 @@ EOF
       # A seat has no task worktree: one fresh terminal in its home's Orca
       # entry, and an abort closes only that terminal.
       ORCA_WORKTREE_ID=$(fm_backend_orca_home_worktree "$PROJ_ABS") || exit 1
-      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
+      if [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
+        fm_backend_orca_pin_begin "$ORCA_WORKTREE_ID" "$ID"
+      fi
+      # Prune before create so a removable leftover cannot precede the seat.
+      fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$PROJ_ABS" '' || true
+      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       ORCA_TERMINAL_ABORT_CLEANUP=1
       T=$ORCA_TERMINAL
       fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
@@ -5994,16 +6015,16 @@ EOF
       fi
       validate_spawn_worktree "orca worktree create" "$W"
       if [ -z "$ORCA_TERMINAL" ]; then
-        ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
+        fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$WT" '' || true
+        ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       fi
       T="$ORCA_TERMINAL"
       # Check the new terminal against the Orca pre-key guard;
       # a refusal closes it and releases the worktree through the abort cleanup.
       fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
-      # Orca worktree create always opens a first untitled terminal and does
-      # not return its handle. Close extras in this new worktree only, after
-      # the worker terminal is confirmed live.
-      fm_backend_orca_close_foreign_terminals "$ORCA_WORKTREE_ID" "$T" || exit 1
+      # Keep the returned first tab; any extras still require empty-shell
+      # proof even in a new worktree with configured default tabs.
+      fm_backend_orca_close_foreign_terminals "$ORCA_WORKTREE_ID" "$T" "$WT" || exit 1
     fi
     ;;
   t3code)
@@ -7926,7 +7947,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id tmux_socket tmux_window_id required_skills_window", keys, " ")
+      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_process_id orca_process_birth cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id tmux_socket tmux_window_id required_skills_window", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -8014,6 +8035,7 @@ preserve_relaunch_meta() {
   if [ "$BACKEND" = orca ]; then
     echo "orca_worktree_id=$ORCA_WORKTREE_ID"
     echo "terminal=$ORCA_TERMINAL"
+    python3 "$SCRIPT_DIR/fm-orca-agent-check.py" root-fields "$STATE/$ID.orca-process.json" "$ORCA_TERMINAL" 2>/dev/null || true
   fi
   if [ "$BACKEND" = cmux ]; then
     echo "cmux_workspace_id=$CMUX_WORKSPACE_ID"

@@ -69,14 +69,20 @@ Before its first key, spawn checks terminal placement, listed agents, and screen
 - `orca agent list` names no agent on the terminal's pane.
 - The drawn screen reads the same twice in a row, has one or two nonblank lines once each row Orca marks wrapped is joined to the row above, and shows no tmux status or session-picker row, no box-drawn chrome, and no agent composer the shared classifier recognizes.
 
-These checks cannot prove the foreground process is a shell: Orca reports no process for the terminal, so a tmux client with its status row off whose attached pane shows only a bare prompt would pass (code).
+These screen and placement checks alone cannot prove the foreground process is a shell: a tmux client with its status row off whose attached pane shows only a bare prompt would pass (code).
 A prompt the shared classifier reads as an agent composer (a lone `❯`, as some themes draw) or one drawn over more than two nonblank lines refuses (code).
 
 A refused spawn closes that terminal and releases the worktree it just created, like any other failed Orca spawn (code).
 `bin/backends/orca.sh` (`fm_backend_orca_fresh_shell`) owns those checks and the screen-read wait.
-The real-Orca test lane's nonce prompt cannot be used here, because spawn chooses neither the shell nor the prompt Orca starts.
+A fresh terminal's local create PID and kernel birth are saved for later read-only empty-shell proof (real Orca).
 Orca 1.4.271's `orca terminal create` has no option to set or clear a terminal's environment, so spawn cannot open a terminal without inherited `SSH_*` or `TMUX` (Orca help): `--command` is typed into the login shell after its startup files ran, and `--shell` applies only on Windows hosts.
 Keep those variables out of the environment the Orca runtime starts from, since every terminal inherits it.
+
+Restored-shell adoption and leftover cleanup never type a probe (real PTY shell, synthetic Orca).
+They require exact connected local placement, no listed agent, a login shell with no child or session peer bound through the terminal handle's readable kernel environment or its saved create PID/birth, and a known bare rendered prompt with no draft (real PTY shell, synthetic Orca).
+History above the prompt is allowed; unknown prompts, unreadable identity, jobs, and unsaved text refuse (real PTY shell, synthetic Orca).
+Unprovable terminals remain open with one durable alert per episode; only a successful empty-shell proof permits closing one (code).
+The checker header in `bin/fm-orca-agent-check.py` owns the proof interfaces; [read-only cleanup verification](verification/runtime-backends.md#orca-read-only-empty-shell-cleanup) records the evidence.
 
 ## Task shape and metadata
 
@@ -96,12 +102,13 @@ worktree=<absolute Orca worktree path>
 `window=` remains the caller-facing Firstmate alias.
 `terminal=` and `orca_worktree_id=` are the backend authority used by operation and cleanup paths.
 Orca returns `orca_worktree_id=` as that composite of the Orca repo id and the worktree path (real Orca), and cleanup validation requires both halves rather than treating the value as a simple name (fake Orca).
+Local terminal-create process identity is also retained in the seat record; the checker header owns its fields and validation.
 
 ## Current lifecycle and safety
 
 Spawn registers the repository, creates an independent worktree with `--setup skip`, reuses only the verified `result.terminal.handle` returned by Orca or creates a terminal explicitly, and passes the [shell-ownership check](#shell-ownership).
 Orca's `worktree create` always opens a first untitled terminal and does not return its handle, even with `--setup skip` (real Orca).
-After the worker terminal is confirmed live, spawn lists terminals in that new worktree and closes every other live terminal whose worktree id matches; it never closes a terminal listed under another worktree (fake Orca).
+Before opening a replacement terminal, spawn prunes leftovers under the [read-only empty-shell policy](#shell-ownership); configured live tabs and unprovable shells are retained (fake Orca).
 It then installs harness hooks, records metadata, and launches the selected harness.
 The [whole-task proof](verification/runtime-backends.md#orca-whole-task-proof) records full spawn with real agents (real Orca).
 Exact command flags and response parsing are owned by `bin/backends/orca.sh` and script help.
@@ -158,10 +165,16 @@ Spawn refuses when Orca resolves the home to an entry at another path, and the n
 A refused seat spawn closes only that terminal (code).
 Retiring the second mate closes its terminal and never asks Orca to remove the home's entry (fake Orca).
 `fm-control.sh <seat> resume --backend orca` moves a seat onto Orca on its recorded session through this same seat-terminal path ([`agent-control.md`](agent-control.md) `resume`); a [real-Orca move](verification/runtime-backends.md#orca-second-mate-backend-move) from tmux kept the conversation (real Orca).
-Steering doorbells reach the seat through the recorded terminal with the same agent-state, busy, and composer checks as any Orca worker (code).
+Steering doorbells use Orca native status mail after positive listed-agent evidence, never PTY text or Enter, so an agent exiting between the check and delivery cannot leave shell input (real Orca).
 The recovery sweep relaunches a seat that reads missing only when Orca reports its terminal exited, or still lists the home's entry with no live terminal in it, because the desktop app re-attaches terminals under new handles after a restart (code).
 A pane whose agents all name another valid session id is another seat's: it neither blocks that proof nor a restore, which opens a fresh terminal when no other candidate is left (real kernel process, synthetic Orca).
 When the recorded session already runs in another terminal of the home, that relaunch hands it to owner `resume` under the sweep's own control lock, which rebinds the record and starts nothing (real kernel process, synthetic Orca).
+A stopped seat's emptied terminal is closed only under the [read-only empty-shell policy](#shell-ownership), with its home and endpoint record retained (real PTY shell, synthetic Orca).
+
+The verified CLI exposes pin state but no tab-reordering or pinned-group mutation (Orca help).
+Relaunch and restore therefore reuse the seat's own terminal in its existing workspace, or prune proven-empty leftovers before creating a replacement; other live work is never reordered (code).
+A true-to-false pin transition sends one durable supervising-home alert and one native status message to `bot:firstmate`, naming the workspace and asking John to restore its original pinned group (fake Orca).
+The CLI does not expose that group's name, and Firstmate never edits Orca state files or John's pin order (code).
 
 Away mode accepts a seat running in an Orca terminal; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns endpoint discovery and its nested-multiplexer precedence (fake Orca).
 The away daemon then injects through Orca's agent listing for busy and the shared composer classifier, as for any Orca endpoint (code).
@@ -211,7 +224,7 @@ A foreign pane can coexist with the identified seat, but an unrecognized shell u
 An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
 A restored idle login shell can retain history; it is reused through the normal launch and scoped workspace-trust preflight without opening another terminal (real PTY shell, synthetic Orca).
-The exact-handle identity probe and kernel checks are owned by `fm_backend_orca_restore_shell` in `bin/backends/orca.sh`; a probe may run, but failed proof never resumes an agent.
+Restored-shell adoption follows the [read-only empty-shell policy](#shell-ownership); failed proof never resumes an agent.
 The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments, verdicts and `lsof` cwd dependency are owned by its header.
 When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
 `exit` still refuses a stale handle unless absence is proven (code).

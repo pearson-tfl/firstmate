@@ -306,6 +306,9 @@ RELAUNCH_PHASE=start
 
 control_cleanup() {
   local status=$?
+  if [ -n "${FM_ORCA_PIN_WORKTREE:-}" ]; then
+    fm_backend_orca_pin_end || true
+  fi
   if [ -n "${ACCOUNT_BACKUP:-}" ] && [ -f "$ACCOUNT_BACKUP" ]; then
     echo "composer backup retained: $ACCOUNT_BACKUP" >&2
   fi
@@ -523,6 +526,14 @@ FM_COMPOSER_HARNESS=$HARNESS
 fm_backend_validate "$BACKEND" || exit 1
 # Orca's stop postcondition reads its adapter directly (agent_gone below).
 [ "$BACKEND" != orca ] || fm_backend_source orca || exit 1
+if [ "$BACKEND" = orca ] && [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
+  case "$VERB" in
+    relaunch|resume|account)
+      fm_backend_orca_pin_begin "$(fm_meta_get "$META" orca_worktree_id)" "$ID"
+      export FM_CONTROL_ORCA_PIN_GUARDED=1
+      ;;
+  esac
+fi
 if [ -n "$MOVE_BACKEND" ]; then
   [ "$KIND" = secondmate ] \
     || die "task $ID is a $KIND; only a secondmate seat moves to another backend (a worker is relaunched where it runs)"

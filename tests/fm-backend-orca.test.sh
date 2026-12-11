@@ -869,17 +869,17 @@ test_close_foreign_terminals_closes_only_extras_in_that_worktree() {
   printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/3.out"
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker' "$ROOT" 2>&1 )
-  expect_code 0 $? "close_foreign_terminals should succeed when the extra terminal exits"$'\n'"$out"
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker /orca/wt-new' "$ROOT" 2>&1 )
+  expect_code 0 $? "unproven extras must be retained without failing safe cleanup"$'\n'"$out"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-new::/orca/wt-new'$'\x1f''--json' \
     "close_foreign_terminals must list only the new worktree"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion'$'\x1f''--json' \
-    "close_foreign_terminals must close the extra terminal in the new worktree"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion' \
+    "listing an extra terminal does not prove it empty"
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-worker' \
     "close_foreign_terminals must not close the worker terminal"
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-other' \
     "close_foreign_terminals must not close a terminal in another worktree"
-  pass "fm_backend_orca_close_foreign_terminals: closes only extras in the listed worktree"
+  pass "fm_backend_orca_close_foreign_terminals: never closes extras from placement alone"
 }
 
 test_close_foreign_terminals_refuses_unreadable_list_without_closing() {
@@ -887,7 +887,7 @@ test_close_foreign_terminals_refuses_unreadable_list_without_closing() {
   orca_case close-foreign-bad-list
   printf '{"ok":true,"result":{"terminals":"nope"}}\n' > "$RESP/1.out"
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_foreign_terminals "wt-new::/orca/wt-new" term-worker /orca/wt-new' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "close_foreign_terminals should refuse an unreadable terminal list, got '$out'"
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
@@ -1014,16 +1014,18 @@ test_resume_adopts_the_restored_shell_instead_of_opening_another_terminal() {
 printf '%s\n' "$*" >> "$FM_ORCA_LOG"
 case "$1 $2" in
   'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
-  'terminal read') python3 -c '
+  'terminal read') RESTORE_READ_HANDLE="$4" python3 -c '
 import json, os
 from pathlib import Path
 p = Path(os.environ["FM_TEST_SHELL_CAPTURE"])
 rows = ["Folder trust refused"] + ["zsh: command not found: FIRSTMATE_INBOX"] * 3
 if p.exists(): rows += p.read_text().splitlines()
-rows += ["➜  restored git:(task)"]
+rows += ["$ unsaved audit draft" if os.environ.get("RESTORE_READ_HANDLE") == "term-audit" else "$"]
 print(json.dumps({"ok": True, "result": {"terminal": {"status": "running", "source": "screen", "tail": rows}}}))
 ' ;;
-  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-spawn","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$RESTORE_WORKSPACE" ;;
+  'terminal show')
+    tab=tab-1; [ "$4" != term-audit ] || tab=tab-audit
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"wt-spawn::/orca/wt-spawn","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"%s","leafId":"leaf-1"}}}\n' "$4" "$RESTORE_WORKSPACE" "$tab" ;;
   'terminal list') python3 -c '
 import json, os
 t = {"handle":"term-spawn", "worktreeId":"wt-spawn::/orca/wt-spawn", "worktreePath":os.environ["RESTORE_WORKSPACE"], "executionHostId":"local", "connected":True, "orphaned":False}
@@ -1038,7 +1040,6 @@ print(json.dumps({"ok":True, "result":{"terminals":terminals}}))
     fi ;;
   'terminal send')
     case "${6:-}" in
-      "printf 'FMPROBE:"*) python3 "$RESTORE_TEST_ROOT/tests/orca-shell-fixture.py" --send-probe "$6" || exit 1 ;;
       ". '"*)
         if [ -n "${RESTORE_AGENT:-}" ]; then
           ORCA_TERMINAL_HANDLE=term-spawn "$RESTORE_AGENT" --resume "$RESTORE_SESSION" >/dev/null 2>&1 &
@@ -1086,7 +1087,7 @@ SH
   staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
   if grep -Eq 'terminal (send|switch|close).*term-audit' "$LOG"; then fail 'the foreign audit shell must remain untouched'; fi
-  pass 'spawn and owner resume adopt their historical shell, even beside a same-cwd foreign shell, without touching it'
+  pass 'spawn and owner resume adopt their historical shell without probes, preserving a same-cwd shell with unsaved input'
 }
 
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
@@ -1143,12 +1144,10 @@ SH
   pass 'owner resume refuses an unrecognized sole shell without rebinding metadata or sending input'
 }
 
-# Real Orca worktree create opens a first untitled terminal and omits its
-# handle from the JSON. Spawn then creates the titled worker. After that
-# worker is a proven fresh shell, extras in the new worktree close; a
-# terminal listed under another worktree does not.
+# A companion appearing after the pre-create inventory still needs kernel
+# and prompt proof; placement alone never permits closing it.
 test_spawn_closes_companion_shell_in_the_new_worktree() {
-  local proj wt data state config id out log
+  local proj wt data state config id out log n
   id="orcastrayz2"
   proj="$TMP_ROOT/stray-project"
   wt="$TMP_ROOT/stray-wt"
@@ -1175,6 +1174,8 @@ test_spawn_closes_companion_shell_in_the_new_worktree() {
   ]}}' > "$RESP/9.out"
   printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/10.out"
   printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/11.out"
+  for ((n = 11; n >= 4; n--)); do mv "$RESP/$n.out" "$RESP/$((n + 1)).out"; done
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1186,15 +1187,15 @@ test_spawn_closes_companion_shell_in_the_new_worktree() {
     "spawn must create the worker terminal when worktree create returns no handle"
   assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-stray::/orca/wt-stray'$'\x1f''--json' \
     "spawn must list only the new worktree after the worker is live"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion'$'\x1f''--json' \
-    "spawn must close the companion shell in the new worktree"
+  assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion' \
+    "spawn must not close an unproven companion merely because it is listed"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-worker' \
     "spawn must not close the worker terminal"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-other' \
     "spawn must not close a terminal in another worktree"
   assert_grep "terminal=term-worker" "$state/$id.meta" "meta must record the worker terminal, not the companion"
   rm -rf "/tmp/fm-$id"
-  pass "fm-spawn.sh --backend orca: closes the companion shell in the new worktree after the worker is live"
+  pass "fm-spawn.sh --backend orca: retains an unproven companion instead of closing it from listing alone"
 }
 
 test_spawn_orca_secondmate_opens_terminal_in_home() {
@@ -1231,14 +1232,15 @@ SH
     printf '%s\n' "window=fm-$id" "endpoint_task_id=$id" "backend=orca" "kind=secondmate" \
       "harness=claude" "home=$subhome" "worktree=$subhome" "project=$subhome" \
       "orca_worktree_id=repo-home::$subhome" "terminal=term-old" > "$state/$id.meta"
+    printf '{"ok":true,"result":{"worktree":{"id":"repo-home::%s","isPinned":true}}}\n' "$subhome" > "$RESP/1.out"
     case "$restore" in
-      no-terminals) printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/1.out" ;;
-      ambiguous) printf '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-b"}]}}\n' > "$RESP/1.out" ;;
+      no-terminals) printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/2.out" ;;
+      ambiguous) printf '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-b"}]}}\n' > "$RESP/2.out" ;;
       foreign-shell)
-        printf '{"ok":true,"result":{"terminals":[{"handle":"term-audit","worktreeId":"repo-home::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$subhome" "$subhome" > "$RESP/1.out"
+        printf '{"ok":true,"result":{"terminals":[{"handle":"term-audit","worktreeId":"repo-home::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$subhome" "$subhome" > "$RESP/2.out"
         ;;
     esac
-    offset=1
+    offset=2
   fi
   # Orca does not know the home yet, registers it as a folder project, and
   # resolves the project root entry; then a fresh terminal there passes the
@@ -1246,6 +1248,12 @@ SH
   printf '1\n' > "$RESP/$((offset + 1)).exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-home","kind":"folder"}}}\n' > "$RESP/$((offset + 2)).out"
   printf '{"ok":true,"result":{"worktree":{"id":"repo-home::%s","path":"%s"}}}\n' "$subhome" "$subhome" > "$RESP/$((offset + 3)).out"
+  if [ "$restore" = new ]; then
+    printf '{"ok":true,"result":{"worktree":{"id":"repo-home::%s","isPinned":true}}}\n' "$subhome" > "$RESP/$((offset + 4)).out"
+    offset=$((offset + 1))
+  fi
+  printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/$((offset + 4)).out"
+  offset=$((offset + 1))
   printf '{"ok":true,"result":{"terminal":{"handle":"term-seat"}}}\n' > "$RESP/$((offset + 4)).out"
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["seat$"]}}}\n' | tee "$RESP/$((offset + 5)).out" > "$RESP/$((offset + 6)).out"
   printf '{"ok":true,"result":{"terminal":{"handle":"term-seat","worktreeId":"repo-home::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$subhome" > "$RESP/$((offset + 7)).out"
@@ -1283,13 +1291,12 @@ SH
     "the seat terminal should open in the home's project root entry"
   assert_not_contains "$(cat "$log")" $'orca\x1f''worktree'$'\x1f''create' \
     "a secondmate spawn must not create an Orca worktree"
-  if [ "$restore" = new ]; then
-    assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1flist' \
-      "a new secondmate spawn must not list extra terminals in the home"
-  else
-    assert_contains "$(cat "$log")" $'orca\x1fterminal\x1flist\x1f--worktree\x1f'"id:repo-home::$subhome" \
-      "respawn must check restored panes in the recorded workspace"
-  fi
+  assert_contains "$(cat "$log")" $'orca\x1fterminal\x1flist\x1f--worktree\x1f'"id:repo-home::$subhome" \
+    "spawn must check empty leftovers in the seat workspace"
+  local list_line create_line
+  list_line=$(grep -nF $'orca\x1fterminal\x1flist' "$log" | head -1 | cut -d: -f1)
+  create_line=$(grep -nF $'orca\x1fterminal\x1fcreate' "$log" | head -1 | cut -d: -f1)
+  [ "$list_line" -lt "$create_line" ] || fail 'seat cleanup must precede terminal creation'
   assert_not_contains "$(cat "$log")" $'orca\x1fterminal\x1fclose' \
     "a secondmate spawn must not close extra terminals in the home"
   assert_grep "kind=secondmate" "$state/$id.meta" "meta missing kind=secondmate"
@@ -1560,9 +1567,27 @@ test_peek_send_and_crew_state_route_through_orca_meta() {
     FM_ROOT_OVERRIDE="$neutral" FM_STATE_OVERRIDE="$state" FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-peek.sh" "fm-$id" 10 )
   [ "$out" = ready ] || fail "fm-peek should read through Orca metadata, got '$out'"
-  printf '{"ok":true,"result":{"send":{"handle":"term-io","accepted":true}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"send":{"handle":"term-io","accepted":true}}}\n' > "$RESP/3.out"
-  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["│ > │"]}}}\n' > "$RESP/4.out"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+{ printf orca; for a in "$@"; do printf '\x1f%s' "$a"; done; printf '\n'; } >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'terminal read')
+    if [[ " $* " = *' --screen '* ]]; then
+      if [ -f "$FM_ORCA_RESPONSES/5.out" ]; then cat "$FM_ORCA_RESPONSES/5.out"; else
+        printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["│ > │"]}}}\n'
+      fi
+    else printf '{"ok":true,"result":{"terminal":{"status":"running"}}}\n'; fi ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-io","worktreeId":"wt","tabId":"tab","leafId":"leaf","executionHostId":"remote"}}}\n' ;;
+  'agent list')
+    if [ -f "$FM_ORCA_RESPONSES/5.out" ]; then printf '{"ok":true,"result":{"agents":[]}}\n'; else
+      printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n'
+    fi ;;
+  'orchestration send') printf '{"ok":true,"result":{"message":{"id":"steer"}}}\n' ;;
+  'terminal send') exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$neutral" FM_HOME="$neutral" FM_STATE_OVERRIDE="$state" FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-send.sh" "fm-$id" "hello orca"
@@ -1580,10 +1605,11 @@ test_peek_send_and_crew_state_route_through_orca_meta() {
   [ "$body" = "hello orca" ] || fail "Orca task inbox did not preserve the send body, got '$body'"
   assert_not_contains "$(cat "$LOG")" $'--text\x1fhello orca\x1f' \
     "send typed the payload instead of recording it"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text'$'\x1f'': Firstmate instruction waiting:' \
-    "send did not ring the inbox doorbell through the recorded Orca terminal"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text'$'\x1f\r\x1f''--json' \
-    "send did not submit the doorbell through the recorded Orca terminal"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''orchestration'$'\x1f''send'$'\x1f''--to'$'\x1f''term-io' \
+    "send did not notify the recorded Orca mailbox"
+  assert_contains "$(cat "$LOG")" $'--body\x1f: Firstmate instruction waiting:' \
+    "Orca mail must carry only the durable inbox doorbell"
+  assert_not_contains "$(cat "$LOG")" $'terminal\x1fsend' 'inbox notification must never type into an Orca terminal'
   pass "fm-peek/fm-send/fm-crew-state route through backend=orca metadata and its durable inbox"
 }
 
@@ -2804,6 +2830,77 @@ SH
 
 test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
 test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
+test_pin_loss_alerts_once_without_changing_orca_placement() {
+  local home out rc count
+  orca_case pin-loss
+  home="$CASE_DIR/home"
+  mkdir -p "$home/state"
+  printf 'true\n' > "$CASE_DIR/pinned"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'worktree show') printf '{"ok":true,"result":{"worktree":{"id":"wt-seat","isPinned":%s}}}\n' "$(cat "$FM_PIN_FILE")" ;;
+  'orchestration send') printf '{"ok":true,"result":{"message":{"id":"pin-alert"}}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  out=$(PATH="$FB:$PATH" FM_HOME="$home" FM_PIN_FILE="$CASE_DIR/pinned" FM_ORCA_LOG="$LOG" \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_pin_begin wt-seat seat; echo false > "$2"; fm_backend_orca_pin_end; fm_backend_orca_pin_end' _ "$ROOT" "$CASE_DIR/pinned" 2>&1); rc=$?
+  expect_code 0 "$rc" "pin loss should raise alerts without mutation: $out"
+  count=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "one loss must yield exactly one durable alert, got $count: $out; calls=$(cat "$LOG")"
+  [ "$(grep -c 'orchestration send --to bot:firstmate --type status' "$LOG")" = 1 ] || fail 'bot must receive the same loss exactly once'
+  assert_not_contains "$(cat "$LOG")" 'worktree set' 'pin checks must not mutate pin/order metadata'
+  assert_not_contains "$(cat "$LOG")" 'terminal switch' 'pin checks must not switch focus'
+  pass 'pin snapshots alert the supervising home and bot once per loss without changing placement'
+}
+
+test_orca_doorbell_requires_a_listed_agent() {
+  local out rc mode state rec
+  orca_case doorbell-agent-proof
+  state="$CASE_DIR/state"
+  mkdir -p "$state/t1.inbox/handled"
+  rec="$state/t1.inbox/001.msg"
+  printf 'please continue\n' > "$rec"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["shell$"]}}}\n' ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt","executionHostId":"remote","worktreePath":"/seat","tabId":"tab","leafId":"leaf"}}}\n' ;;
+  'agent list')
+    case "$FM_RING_AGENT" in
+      none) printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+      unreadable) exit 1 ;;
+      *) printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n' ;;
+    esac ;;
+  'orchestration send') printf '{"ok":true,"result":{"message":{"id":"steer"}}}\n' ;;
+  'terminal send') exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  for mode in none unreadable working; do
+    : > "$LOG"
+    out=$(PATH="$FB:$PATH" FM_RING_AGENT="$mode" FM_ORCA_LOG="$LOG" \
+      bash -c '. "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-shell "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+    if [ "$mode" = working ]; then
+      expect_code 0 "$rc" "a listed live agent should receive its doorbell: $out"
+      assert_contains "$(cat "$LOG")" 'orchestration send --to term-shell' 'the live agent must receive its mail notification'
+      assert_not_contains "$(cat "$LOG")" 'terminal send' 'Orca mail must own the final live-agent guard'
+    else
+      expect_code 3 "$rc" "an unproven Orca shell must receive no doorbell ($mode): $out"
+      assert_not_contains "$(cat "$LOG")" 'terminal send' 'no input without positive agent presence'
+      [ -f "$rec" ] || fail 'a held ring must preserve the durable instruction'
+    fi
+  done
+  pass 'Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent'
+}
+
+test_pin_loss_alerts_once_without_changing_orca_placement
+test_orca_doorbell_requires_a_listed_agent
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
 test_capture_reads_terminal_tail_json
 test_capture_adds_recorded_history_above_the_screen

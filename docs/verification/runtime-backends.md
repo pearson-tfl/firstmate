@@ -3088,46 +3088,33 @@ This proves the native process/environment identity surface only, not recovery o
 The portable `tests/fm-orca-agent-check.test.sh` additionally separates the exact handle from another pane, a mismatched session and a dead process, and drives the owner resume API against a synthetic Orca listing to prove rebind without another start.
 The existing Orca adapter and account-rules suites cover restored-shell adoption, retained Codex hooks, account fallback and scoped trust through their executable interfaces.
 
-Restored-shell adoption was additionally verified on 2026-12-02 on macOS with zsh 5.9 (arm64-apple-darwin26.0) and system Bash 3.2.57(1)-release:
+### Orca read-only empty-shell cleanup
+
+Verified on 2026-12-11 in Ubuntu 24.04 on Linux x86_64 with Bash 5.2.21 and real PTY login shells:
 
 ```sh
-bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh tests/fm-backend-orca-live-safety.test.sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh
 ```
 
-The shell fixture executes the nonce in a real PTY login shell; Orca's listing and screen transport are synthetic.
-It accepts a restored prompt after a trust refusal and repeated rejected doorbells, while wrong tty/cwd, a second shell, foreground/background children, and missing or duplicated nonce responses refuse.
-Composer and non-prompt screens receive no probe; new-terminal screen-count, tmux and foreign-placement refusals remain covered by the safety suite.
-The adapter suite drives both spawn and owner resume without opening or closing a terminal, and owner resume confirms a real native test process on the exact recorded handle/session.
+The Orca transport is synthetic; process identity and child/session checks use real kernel facts.
+The create response's PID/birth is retained and later proves the exact shell without a terminal probe, while the restored-handle path requires readable kernel handle attribution.
+The screen check accepts history above a known bare prompt, including truncated history, but refuses drafts, continuations, agent composers, and program screens.
+A background child or stale birth refuses closure; shell input is never used to discover emptiness.
+The restore API prunes a sole proven-empty leftover and permits replacement, while the stop executable closes its proven-empty Orca terminal and retains the captain-stop record.
 Representative output:
 
 ```text
-ok - real PTY login shell accepts idle history, refuses wrong tty/cwd, duplicate shells and background children
-ok - foreground child refuses kernel adoption
-ok - exact-handle nonce accepts historical prompt, refuses missing/duplicate nonce and wrong tty; no input to composer/program
-ok - spawn and owner resume adopt historical shell, keep its handle and prove exact session without another terminal
+ok - create records PID/birth; restore and stop close only a proven empty shell, never unsaved input
+ok - read-only kernel proof accepts a bare historical prompt, refuses drafts/continuations/composers/programs without input
+ok - pin snapshots alert the supervising home and bot once per loss without changing placement
+ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent
 ```
 
-These checks do not claim recovery of a production conversation.
-
-Verified again on 2026-12-04 on Linux x86_64 with zsh 5.9, Bash 5.3.9 and lsof 4.99.4:
-
-```sh
-bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh tests/fm-backend-orca-live-safety.test.sh
-bash bin/fm-test-run.sh tests/fm-orca-agent-check-live-e2e.test.sh
-```
-
-The portable suites printed the same four representative lines above, including both zsh and Bash PTY shell proofs.
-The cwd reader accepts lsof's newline between NUL-delimited process and file sets; wrong tty/cwd, duplicate shells and child processes still refuse.
-The installed-harness guard printed:
-
-```text
-ok - claude 2.1.337 (Claude Code) exact-handle process identity is live (no prompt submitted)
-ok - codex codex-cli 0.172.0 exact-handle process identity is live (no prompt submitted)
-```
-
-On a PATH without either restore harness, the same guard printed `skip: live: codex absent` and exited 0.
-With `FM_ORCA_AGENT_CHECK_LIVE_E2E=1` it instead printed `not ok - FM_ORCA_AGENT_CHECK_LIVE_E2E was requested but codex is not installed` and exited 1.
-These are capability and requested-run results, not native-identity passes.
+On macOS with Orca 1.4.304 and Pi 1.7.0, a real scratch agent received its durable inbox doorbell through native Orca status mail.
+After public stop exited that agent, another ring returned 3 without typing into its remaining shell; the durable instruction remained on disk.
+A separate real scratch terminal closed successfully through create-PID/birth empty-shell proof.
+The installed CLI exposes `isPinned` but no tab-reordering or pinned-group mutation, so no user's pin order was changed.
+These scratch checks do not claim a production-seat restart or a live pin-loss mutation.
 
 ### Orca restore seat identity with foreign panes
 
@@ -3140,15 +3127,15 @@ PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh 
 The Orca transport is synthetic; compiled native test processes carry real kernel handle, harness and session facts.
 The secondmate spawn executable selects the recorded seat among foreign panes, recognizes its exact native session after a handle change, and refuses a different session, a different harness or an unrelated sole plain shell without sending input or rebinding metadata.
 Owner resume also restores its recorded idle shell beside an unrelated PTY login shell sharing its cwd.
-The nonce still fixes the selected shell's PID/tty, and its own children or session peers still refuse; a separate terminal session is not a cwd-based identity conflict.
-This supersedes the older duplicate-shell refusal recorded above.
+The selected shell's children or session peers still refuse; a separate terminal session is not a cwd-based identity conflict.
+Current restored-shell proof is covered by [read-only empty-shell cleanup](#orca-read-only-empty-shell-cleanup), replacing the earlier nonce-based check.
 Representative output:
 
 ```text
 ok - secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions
 ok - secondmate respawn refuses the unrelated sole shell by name, leaving identity and input untouched
 ok - owner resume refuses an unrecognized sole shell without rebinding metadata or sending input
-ok - spawn and owner resume adopt their historical shell, even beside a same-cwd foreign shell, without touching it
+ok - spawn and owner resume adopt their historical shell without probes, preserving a same-cwd shell with unsaved input
 ok - real PTY login shell accepts idle history and ignores separate terminal sessions; wrong tty/cwd and background children refuse
 ```
 

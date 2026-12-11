@@ -9,6 +9,11 @@ if [ "${1:-}" = --shell-proof ]; then
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 0 "$rc" "real idle login shell: $out"
   [ "$out" = shell ] || fail 'expected kernel shell verdict'
+  check record-root "$FM_TEST_SHELL_CWD/root.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_CWD" \
+    || fail 'save create PID and kernel birth'
+  out=$(check root-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/root.json"); rc=$?
+  expect_code 0 "$rc" "create-recorded login shell must prove empty: $out"
+  [ "$out" = shell ] || fail 'create identity must identify the idle shell'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" /dev/not-this-tty "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'probe tty must match the kernel tty'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" /); rc=$?
@@ -90,6 +95,8 @@ PY
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-command 'sleep 120 &' || fail 'start background child'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_TTY" "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'background child must refuse despite shell retaining foreground'
+  out=$(check root-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/root.json"); rc=$?
+  expect_code 2 "$rc" 'create-recorded PID must not license cleanup over a background child'
   if [ "$(uname -s)" = Linux ]; then
     out=$(PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH" FM_HOME="$FM_TEST_SHELL_CWD/home" bash "$ROOT/bin/fm-control.sh" idle exit 2>&1); rc=$?
     expect_code 1 "$rc" "an unlisted job must not prove the agent stopped: $out"
@@ -142,11 +149,9 @@ if [ "${1:-}" = --restore-proof ]; then
 printf '%s\n' "$*" >> "$RESTORE_TEST_DIR/calls"
 case "$1 $2" in
   'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"term-shell","worktreeId":"wt-shell","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$RESTORE_TEST_DIR" ;;
-  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt-shell","tabId":"tab","leafId":"leaf"}}}\n' ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt-shell","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab","leafId":"leaf"}}}\n' "$RESTORE_TEST_DIR" ;;
   'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
-  'terminal send')
-    [ "$RESTORE_TEST_MODE" = missing ] || python3 "$RESTORE_TEST_ROOT/tests/orca-shell-fixture.py" --send-probe "$6" || exit 1
-    printf '{"ok":true}\n' ;;
+  'terminal send') exit 1 ;;
   'terminal read') python3 -c '
 import json, os
 from pathlib import Path
@@ -158,15 +163,15 @@ if p.exists():
     if mode == "wrong-tty": proof = proof.rsplit(":", 1)[0] + ":/dev/wrong-tty"
     if mode == "duplicate-nonce": rows += [proof]
     rows += [proof]
-rows += [{"composer": "❯ waiting", "program": "sleep 120"}.get(mode, "➜  restored git:(task)")]
-print(json.dumps({"ok":True,"result":{"terminal":{"source":"screen","tail":rows}}}))
+rows += [{"composer": "❯ waiting", "program": "sleep 120", "draft": "$ a half-typed command", "continuation": ">"}.get(mode, "$")]
+print(json.dumps({"ok":True,"result":{"terminal":{"source":"screen","truncated":mode == "history","tail":rows}}}))
 ' ;;
   *) exit 1 ;;
 esac
 SH
   chmod +x "$FM_TEST_SHELL_CWD/fakebin/orca-ide"
   export PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH"
-  for mode in history wrong-tty missing duplicate-nonce composer program; do
+  for mode in history draft continuation composer program; do
     export RESTORE_TEST_MODE=$mode
     rm -f "$FM_TEST_SHELL_CAPTURE" "$FM_TEST_SHELL_CWD/calls"
     out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_shell term-shell wt-shell "$2" claude' _ "$ROOT" "$FM_TEST_SHELL_CWD" 2>&1); rc=$?
@@ -175,12 +180,69 @@ SH
     else
       expect_code 1 "$rc" "$mode must refuse: $out"
     fi
-    case "$mode" in
-      composer|program) if grep -q 'terminal send' "$FM_TEST_SHELL_CWD/calls"; then fail "$mode must not receive even a probe"; fi ;;
-    esac
+    if grep -q 'terminal send' "$FM_TEST_SHELL_CWD/calls"; then fail "$mode must not receive even a probe"; fi
     if grep -Eq 'terminal (create|close)' "$FM_TEST_SHELL_CWD/calls"; then fail 'proof must not replace terminals'; fi
   done
-  pass 'exact-handle nonce accepts historical prompt, refuses missing/duplicate nonce and wrong tty; no input to composer/program'
+  pass 'read-only kernel proof accepts a bare historical prompt, refuses drafts/continuations/composers/programs without input'
+  exit 0
+fi
+if [ "${1:-}" = --cleanup-proof ]; then
+  export ORCA_PROOF_DIR="$FM_TEST_SHELL_CWD"
+  mkdir -p "$ORCA_PROOF_DIR/fakebin" "$ORCA_PROOF_DIR/home/state"
+  cat > "$ORCA_PROOF_DIR/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$ORCA_PROOF_DIR/calls"
+case "$1 $2" in
+  'terminal create') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","processId":%s,"executionHostId":"local"}}}\n' "$FM_TEST_SHELL_PID" ;;
+  'terminal list')
+    if [ -e "$ORCA_PROOF_DIR/closed" ]; then printf '{"ok":true,"result":{"terminals":[]}}\n'; else
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term-shell","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$ORCA_PROOF_DIR" "$ORCA_PROOF_DIR"
+    fi ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab","leafId":"leaf"}}}\n' "$ORCA_PROOF_DIR" "$ORCA_PROOF_DIR" ;;
+  'terminal read')
+    if [ -e "$ORCA_PROOF_DIR/closed" ]; then printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n'; else
+      printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["%s"]}}}\n' "${ORCA_PROOF_PROMPT:-\$}"
+    fi ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  'terminal close') touch "$ORCA_PROOF_DIR/closed"; printf '{"ok":true}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$ORCA_PROOF_DIR/fakebin/orca-ide"
+  export PATH="$ORCA_PROOF_DIR/fakebin:$PATH" FM_HOME="$ORCA_PROOF_DIR/home"
+  record="$FM_HOME/state/seat.orca-process.json"
+  out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_terminal_create "wt::$2" seat "$3"' _ "$ROOT" "$ORCA_PROOF_DIR" "$record"); rc=$?
+  expect_code 0 "$rc" 'create must persist local process identity'
+  fields=$(check root-fields "$record" term-shell) || fail 'create omitted immutable process identity'
+  assert_contains "$fields" "orca_process_id=$FM_TEST_SHELL_PID" 'create must record the exact PID'
+  : > "$ORCA_PROOF_DIR/calls"
+  out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_target "wt::$2" "$2" term-gone' _ "$ROOT" "$ORCA_PROOF_DIR" 2>&1); rc=$?
+  expect_code 3 "$rc" "a sole proven-empty leftover should close and allow a fresh seat: $out"
+  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'restore left the empty shell behind'
+  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'cleanup must never type probes or open competing terminals'; fi
+  rm "$ORCA_PROOF_DIR/closed"
+  : > "$ORCA_PROOF_DIR/calls"
+  out=$(ORCA_PROOF_PROMPT='$ unsaved draft' bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_target "wt::$2" "$2" term-gone' _ "$ROOT" "$ORCA_PROOF_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" 'unsaved shell input must refuse restore rather than close'
+  [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'cleanup destroyed an unsaved shell draft'
+  cat > "$FM_HOME/state/seat.meta" <<EOF
+window=fm-seat
+endpoint_task_id=seat
+backend=orca
+terminal=term-shell
+orca_worktree_id=wt::$ORCA_PROOF_DIR
+worktree=$ORCA_PROOF_DIR
+project=$ORCA_PROOF_DIR
+home=$ORCA_PROOF_DIR
+kind=secondmate
+harness=pi
+EOF
+  out=$(bash "$ROOT/bin/fm-secondmate-stop.sh" seat 2>&1); rc=$?
+  expect_code 0 "$rc" "stop must close a proven empty Orca endpoint: $out"
+  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'secondmate stop left its proven-empty terminal open'
+  [ -f "$FM_HOME/state/.secondmate-stopped-seat" ] || fail 'stop lost the durable captain-stop record'
+  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'stop cleanup must never type a probe or open a new terminal'; fi
+  pass 'create records PID/birth; restore and stop close only a proven empty shell, never unsaved input'
   exit 0
 fi
 T=$(fm_test_tmproot fm-orca-agent-check)
@@ -371,10 +433,11 @@ pid=
 out=$(check term-exact claude "$session"); rc=$?
 expect_code 1 "$rc" "a dead process must not count: $out"
 pass 'kernel liveness requires a live process on the exact handle/session; owner resume rebinds without starting a copy'
+python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --cleanup-proof || fail 'read-only restore and stop proof'
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real PTY shell proof'
 FM_TEST_SHELL=/bin/bash python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real bash login shell proof'
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --foreground-proof || fail 'foreground refusal proof'
 if [ "$(uname -s)" = Linux ]; then
   python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --detached-proof || fail 'detached descendant refusal proof'
 fi
-python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --restore-proof || fail 'exact-handle nonce proof'
+python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --restore-proof || fail 'read-only shell restore proof'

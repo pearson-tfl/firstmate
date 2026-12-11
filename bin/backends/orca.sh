@@ -285,9 +285,18 @@ fm_backend_orca_restore_pick() {  # <worktree-id> <path> <recorded-handle> [harn
 }
 
 fm_backend_orca_restore_target() {  # <worktree-id> <path> <recorded-handle> [harness session]
-  local out pick handle orphaned
+  local out pick handle orphaned rc=0
   out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
-  pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$@") || return
+  pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$@" 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -ne 3 ] && fm_backend_orca_prune_empty "$1" "$2" "$3" "$out"; then
+      out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+      pick=$(printf '%s' "$out" | fm_backend_orca_restore_pick "$@") || return
+    else
+      [ "$rc" -eq 3 ] || printf '%s' "$out" | fm_backend_orca_restore_pick "$@" >/dev/null
+      return "$rc"
+    fi
+  fi
   handle=${pick%%$'\t'*}
   orphaned=${pick#*$'\t'}
   if [ "$orphaned" = true ]; then
@@ -298,105 +307,179 @@ fm_backend_orca_restore_target() {  # <worktree-id> <path> <recorded-handle> [ha
     [ "${pick%%$'\t'*}" = "$handle" ] || return 1
     [ "${pick#*$'\t'}" = false ] || return 1
   fi
+  fm_backend_orca_prune_empty "$1" "$2" "$handle" "$out" || true
   printf '%s' "$handle"
 }
 
-# Agent proof uses exact kernel environment/session. Restored shell proof uses
-# a PID/tty nonce returned through the exact handle, then kernel foreground,
-# login argv, cwd and child/session facts (macOS system shells hide their env).
+# Agent proof uses exact kernel environment/session. Restored-shell proof is
+# read-only: a create PID/birth or exact handle binds its kernel process tree.
 fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id], or shell <pid> <tty> <path>
   python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" "$@"
 }
 
-# A restored pane can have arbitrary history. Require an idle prompt at its
-# tail before a probe; do not relax the separate freshly-created-pane guard.
-fm_backend_orca_restore_prompt() {  # <screen>
-  local row last='' prompt_re='([$%#>] *$|^[[:space:]]*➜[[:space:]])'
-  while IFS= read -r row; do
-    case "$row" in *[![:space:]]*) last=$row ;; esac
-  done <<< "$1"
-  [ "$(fm_backend_orca_fresh_shell_verdict "$last")" = shell ] && [[ $last =~ $prompt_re ]]
-}
-
-# Both launch owners prove adoption separately. Only after unique placement,
-# no live agent and a prompt tail, send a read-only nonce through that handle.
-# Its returned PID/tty bind the kernel check without relying on hidden shell
-# environments, old log PIDs, cwd alone, or the number of historical rows.
+# Both launch owners prove adoption separately; an unprovable pane receives
+# neither a shell probe nor a launch command.
 fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
-  local target verdict screen nonce probe out proof pid tty i
+  local target
   target=$(fm_backend_orca_restore_target "$2" "$3" "$1") || return 1
   [ "$target" = "$1" ] || return 1
-  verdict=$(fm_backend_orca_exact_agent_state "$1" "$4") || true
-  [ "$verdict" = empty ] || return 1
-  [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
-  screen=$(fm_backend_orca_screen_read "$1" --logical) || return 1
-  fm_backend_orca_restore_prompt "$screen" || return 1
-  nonce=$(python3 -c 'import secrets; print(secrets.token_hex(12))') || return 1
-  probe="printf 'FMPROBE:$nonce:%s:%s\\n' \"\$\$\" \"\$(tty)\""
-  out=$(fm_backend_orca_cli terminal send --terminal "$1" --text "$probe" --enter --json) || return 1
-  printf '%s' "$out" | fm_backend_orca_json_ok || return 1
-  for ((i = 0; i < 25; i++)); do
-    [ "$i" -eq 0 ] || sleep 0.2
-    screen=$(fm_backend_orca_screen_read "$1" --logical) || continue
-    fm_backend_orca_restore_prompt "$screen" || continue
-    proof=$(printf '%s' "$screen" | node -e '
-const s = require("fs").readFileSync(0, "utf8");
-const re = new RegExp("^FMPROBE:" + process.argv[1] + ":([1-9][0-9]*):(/dev/[A-Za-z0-9_/-]+)$");
-const matches = s.split("\n").map(row => re.exec(row)).filter(Boolean);
-if (matches.length !== 1) process.exit(1);
-process.stdout.write(matches[0][1] + "\t" + matches[0][2]);
-' "$nonce") || continue
-    pid=${proof%%$'\t'*} tty=${proof#*$'\t'}
-    target=$(fm_backend_orca_restore_target "$2" "$3" "$1") || return 1
-    [ "$target" = "$1" ] || return 1
-    [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
-    verdict=$(fm_backend_orca_exact_agent_state "$1" shell "$pid" "$tty" "$3") || return 1
-    [ "$verdict" = shell ]
-    return
-  done
-  return 1
+  fm_backend_orca_empty_shell "$1" "$2" "$3"
 }
 
-fm_backend_orca_terminal_create() {  # <worktree-id> <title>
-  local worktree_id=$1 title=$2 out terminal
+# No input is sent to establish emptiness. Kernel proof binds the exact PTY
+# through its handle environment, or the PID/birth saved at terminal create.
+# The rendered final prompt must also have no unsaved input. Unknowns refuse.
+fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
+  local out record=${4:-${FM_BACKEND_ORCA_PROCESS_RECORD:-}} checker
+  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
+  [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
+  out=$(fm_backend_orca_cli terminal show --terminal "$1" --json) || return 1
+  printf '%s' "$out" | python3 "$checker" placement "$1" "$2" "$3" || return 1
+  if [ -z "$record" ] || ! python3 "$checker" root-shell "$1" "$3" "$record" >/dev/null 2>&1; then
+    python3 "$checker" tree "$1" "$3" >/dev/null 2>&1 || return 1
+  fi
+  out=$(fm_backend_orca_cli terminal read --terminal "$1" --screen --json) || return 1
+  printf '%s' "$out" | python3 "$checker" empty-prompt "$3" || return 1
+  # Revalidate after the screen read; a job started during proof is not empty.
+  { [ -n "$record" ] && python3 "$checker" root-shell "$1" "$3" "$record" >/dev/null 2>&1; } \
+    || python3 "$checker" tree "$1" "$3" >/dev/null 2>&1
+}
+
+fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
+  fm_backend_orca_empty_shell "$@" || return 1
+  fm_backend_orca_kill "$1"
+}
+
+# Retain any unprovable pane and send a single durable alert for the episode.
+# A successful later proof clears the episode marker so another loss can alert.
+fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]
+  local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key marker home=${FM_HOME:-} parent i episode
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "${BASH_SOURCE[0]%/*}/../fm-wake-lib.sh"
+  [ -n "$home" ] && [ -d "$state" ] || { echo "warning: $3" >&2; return 0; }
+  key=$(printf '%s\n%s' "$1" "$2" | shasum -a 256 | awk '{print $1}') || return 1
+  marker="$state/.orca-alert-$key"
+  fm_lock_try_acquire "$marker.lock" || return 0
+  trap 'fm_lock_release "$marker.lock" || true' EXIT
+  [ ! -e "$marker" ] || return 0
+  if [ ! -f "$marker.episode" ]; then
+    printf '%s.%s.%s\n' "$(date +%s)" "$$" "$RANDOM" > "$marker.episode" || return 1
+  fi
+  IFS= read -r episode < "$marker.episode" || return 1
+  # Follow only explicit local parent bindings; no personal home is hardcoded.
+  # shellcheck source=bin/fm-secondmate-parent-lib.sh
+  . "${BASH_SOURCE[0]%/*}/../fm-secondmate-parent-lib.sh"
+  for ((i = 0; i < 16; i++)); do
+    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
+    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
+    parent=$FM_SECONDMATE_PARENT_HOME
+    [ "$parent" != "$home" ] || break
+    home=$parent
+  done
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    bash "${BASH_SOURCE[0]%/*}/../fm-inbox.sh" note --request-id "orca-$key-$episode" "$3" >/dev/null || return 1
+  if [ "${4:-}" = bot ] && [ ! -e "$marker.bot" ]; then
+    # Mail cannot be replayed safely after an ambiguous transport failure.
+    # Record the attempt first; main's durable alert owns any failed delivery.
+    : > "$marker.bot" || return 1
+    fm_backend_orca_run_json fm_backend_orca_cli orchestration send --to bot:firstmate --type status \
+      --subject 'Orca seat lost its pin' --body "$3" --json >/dev/null || return 1
+  fi
+  : > "$marker"
+)
+
+fm_backend_orca_alert_clear() {  # <kind> <identity>
+  local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key
+  key=$(printf '%s\n%s' "$1" "$2" | shasum -a 256 | awk '{print $1}') || return 1
+  rm -f "$state/.orca-alert-$key" "$state/.orca-alert-$key.episode" "$state/.orca-alert-$key.bot"
+}
+
+# Orca exposes isPinned but no ordering or pinned-group mutation. Snapshot
+# before and after lifecycle work; never change the user's pin/tab order.
+fm_backend_orca_pin_read() {  # <worktree-id> -> true|false
+  local out
+  out=$(fm_backend_orca_cli worktree show --worktree "id:$1" --json) || return 1
+  printf '%s' "$out" | node -e '
+const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const w = d.result?.worktree;
+if (d.ok !== true || w?.id !== process.argv[1] || typeof w.isPinned !== "boolean") process.exit(1);
+process.stdout.write(String(w.isPinned));
+' "$1"
+}
+
+fm_backend_orca_pin_begin() {  # <worktree-id> <seat>
+  FM_ORCA_PIN_WORKTREE=$1 FM_ORCA_PIN_SEAT=$2
+  FM_ORCA_PIN_BEFORE=$(fm_backend_orca_pin_read "$1") || FM_ORCA_PIN_BEFORE=unknown
+}
+
+fm_backend_orca_pin_end() {
+  [ -n "${FM_ORCA_PIN_WORKTREE:-}" ] || return 0
+  local after
+  after=$(fm_backend_orca_pin_read "$FM_ORCA_PIN_WORKTREE") || after=unknown
+  if [ "$after" = true ]; then
+    fm_backend_orca_alert_clear pin "$FM_ORCA_PIN_WORKTREE" || true
+  elif [ "${FM_ORCA_PIN_BEFORE:-unknown}" = true ] && [ "$after" = false ]; then
+    fm_backend_orca_seat_alert pin "$FM_ORCA_PIN_WORKTREE" \
+      "Orca seat $FM_ORCA_PIN_SEAT workspace $FM_ORCA_PIN_WORKTREE lost its pin during relaunch/restore. John must restore it to its original pinned group (the CLI exposes isPinned, not the group name); Firstmate did not change pin order." bot || true
+  elif [ "$after" = unknown ]; then
+    echo "warning: could not verify Orca pin state for seat $FM_ORCA_PIN_SEAT workspace $FM_ORCA_PIN_WORKTREE" >&2
+  fi
+}
+
+fm_backend_orca_prune_empty() {  # <worktree-id> <path> <keep-handle> [listing]
+  local out=${4:-} handles handle closed=0
+  [ -n "$out" ] || out=$(fm_backend_orca_cli terminal list --worktree "id:$1" --json) || return 1
+  handles=$(printf '%s' "$out" | python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" cleanup-candidates "$1" "$2" "$3") || return 1
+  while IFS= read -r handle; do
+    [ -n "$handle" ] || continue
+    if fm_backend_orca_close_empty "$handle" "$1" "$2"; then
+      fm_backend_orca_alert_clear empty "$handle" || true
+      closed=1
+    else
+      fm_backend_orca_seat_alert empty "$handle" "Orca seat ${ID:-$3} in workspace $1 retained terminal $handle: its empty shell could not be proven; no probe or close was sent." >&2 || true
+    fi
+  done <<< "$handles"
+  [ "$closed" -eq 1 ]
+}
+
+fm_backend_orca_terminal_create() {  # <worktree-id> <title> [create-record]
+  local worktree_id=$1 title=$2 record=${3:-} out terminal pid
   fm_backend_orca_tool_check || return 1
   out=$(fm_backend_orca_cli terminal create --worktree "id:$worktree_id" --title "$title" --json) || return 1
   terminal=$(printf '%s' "$out" | fm_backend_orca_json_get terminal-handle) || {
     echo "error: orca terminal create did not return a terminal handle for $title" >&2
     return 1
   }
+  if [ -n "$record" ]; then
+    pid=$(printf '%s' "$out" | node -e '
+const t = JSON.parse(require("fs").readFileSync(0, "utf8")).result?.terminal;
+if (t?.executionHostId !== "local" || !Number.isSafeInteger(t.processId) || t.processId < 1) process.exit(1);
+process.stdout.write(String(t.processId));
+') || pid=
+    if [ -n "$pid" ]; then
+      python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" record-root "$record" "$terminal" "$pid" "${worktree_id#*::}" || {
+        echo "error: cannot save Orca create process identity for $terminal" >&2
+        return 1
+      }
+    fi
+  fi
   printf '%s' "$terminal"
 }
 
-# fm_backend_orca_close_foreign_terminals: after spawn has confirmed its own
-# terminal is live in a worktree it just created, close every other live
-# terminal Orca lists in that same worktree. Orca's worktree create always
-# opens a first untitled terminal and does not return its handle, even with
-# --setup skip. Never close the keep-handle, and never close a listed terminal
-# whose worktreeId is some other worktree.
-fm_backend_orca_close_foreign_terminals() {  # <worktree-id> <keep-handle>
-  local worktree_id=$1 keep=$2 out listed handle listed_wt
-  [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot close extra terminals" >&2; return 1; }
-  [ -n "$keep" ] || { echo "error: missing Orca terminal handle; cannot close extra terminals" >&2; return 1; }
-  fm_backend_orca_tool_check || return 1
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || {
-    echo "error: orca terminal list failed for worktree $worktree_id; refusing to close extra terminals" >&2
-    return 1
-  }
+# Close only proven-empty extras, even in a newly created worktree: configured
+# default tabs can hold live work. Unprovable terminals stay open and alert.
+fm_backend_orca_close_foreign_terminals() {  # <worktree-id> <keep-handle> [path]
+  local worktree_id=$1 keep=$2 path=${3:-} out
+  [ -n "$worktree_id" ] && [ -n "$keep" ] || return 1
+  if [ -z "$path" ]; then
+    out=$(fm_backend_orca_cli worktree show --worktree "id:$worktree_id" --json) || return 1
+    path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path) || return 1
+  fi
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || return 1
   printf '%s' "$out" | fm_backend_orca_json_ok || return 1
-  listed=$(printf '%s' "$out" | fm_backend_orca_agent_json listed-terminals) || {
-    echo "error: orca terminal list for $worktree_id was unreadable; refusing to close extra terminals" >&2
-    return 1
-  }
-  while IFS=$'\t' read -r handle listed_wt; do
-    [ -n "$handle" ] || continue
-    [ "$listed_wt" = "$worktree_id" ] || continue
-    [ "$handle" != "$keep" ] || continue
-    fm_backend_orca_kill "$handle" || {
-      echo "error: could not close extra Orca terminal $handle in worktree $worktree_id" >&2
-      return 1
-    }
-  done <<< "$listed"
+  # Parse completeness before ignoring the no-shell-closed return code.
+  printf '%s' "$out" | python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" cleanup-candidates "$worktree_id" "$path" "$keep" >/dev/null || return 1
+  fm_backend_orca_prune_empty "$worktree_id" "$path" "$keep" "$out" || true
 }
 
 # fm_backend_orca_fresh_shell_verdict: classify one drawn screen of a terminal
@@ -823,9 +906,12 @@ fm_backend_orca_agent_state() {  # <terminal-id>
     missing) printf 'missing' ;;
     unreadable) printf 'unreadable' ;;
     none)
-      if out=$(fm_backend_orca_cli terminal show --terminal "$1" --json 2>/dev/null) \
-        && dir=$(printf '%s' "$out" | fm_backend_orca_agent_json local-path 2>/dev/null) \
-        && fm_backend_orca_local_agent_in "$dir"; then
+      out=$(fm_backend_orca_cli terminal show --terminal "$1" --json 2>/dev/null) || out=
+      dir=$(printf '%s' "$out" | fm_backend_orca_agent_json local-path 2>/dev/null) || dir=
+      if [ -n "$dir" ] && [ -n "${FM_BACKEND_ORCA_PROCESS_RECORD:-}" ] \
+        && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" root-shell "$1" "$dir" "$FM_BACKEND_ORCA_PROCESS_RECORD" >/dev/null 2>&1; then
+        printf 'dead'
+      elif [ -n "$dir" ] && fm_backend_orca_local_agent_in "$dir"; then
         printf 'alive'
       elif [ -n "${dir:-}" ] && [ -n "${FM_BACKEND_ORCA_SHELL_RECORD:-}" ] \
         && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" idle-shell "$1" "$dir" "$FM_BACKEND_ORCA_SHELL_RECORD" >/dev/null 2>&1; then

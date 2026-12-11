@@ -7,8 +7,8 @@
 # Writes the captain-stop record state/.secondmate-stopped-<id> in this parent
 # home, then stops the mate's agent: a local mate through
 # bin/fm-control.sh <id> exit, a remote one through
-# bin/fm-on.sh <id> fm-remote-secondmate-control.sh stop <id>. A local tmux or
-# Herdr endpoint left holding only the agent's shell is then closed, as liveness
+# bin/fm-on.sh <id> fm-remote-secondmate-control.sh stop <id>. A local tmux,
+# Herdr, or proven-empty Orca endpoint is then closed, as liveness
 # closes one before a relaunch, because the ordinary spawn will not launch over
 # it. Nothing else is torn down: the mate's home, worktrees, endpoint record,
 # registry route, and unlanded work all stay. While the record stands, the bootstrap
@@ -49,11 +49,12 @@ if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
 else
   fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND TARGET=$FM_BACKEND_VALIDATED_TARGET
+  fm_backend_source "$BACKEND" || exit 1
   endpoint_state() { fm_backend_agent_state "$BACKEND" "$TARGET" 2>/dev/null || true; }
   case "$BACKEND:$(endpoint_state)" in
     # An earlier stop already closed this endpoint (below), the same evidence
     # liveness would relaunch on, so a repeat stop has nothing left to do.
-    tmux:missing|herdr:missing) echo "already-stopped $ID (endpoint $TARGET is closed)" ;;
+    tmux:missing|herdr:missing|orca:missing) echo "already-stopped $ID (endpoint $TARGET is closed)" ;;
     *)
       "$SCRIPT_DIR/fm-control.sh" "$ID" exit || rc=$?
       # A tmux or Herdr endpoint keeps the agent's shell after the exit; close it
@@ -62,6 +63,17 @@ else
         0:tmux|0:herdr)
           if [ "$(endpoint_state)" = dead ] && ! fm_backend_kill "$BACKEND" "$TARGET" 2>/dev/null; then
             echo "warning: the agent-less endpoint $TARGET could not be closed; close it before waking $ID" >&2
+          fi
+          ;;
+        0:orca)
+          if [ "$(endpoint_state)" != missing ]; then
+            if ! fm_backend_orca_close_empty "$TARGET" "$(fm_meta_get "$META" orca_worktree_id)" \
+              "$(fm_meta_get "$META" worktree)"; then
+              fm_backend_orca_seat_alert empty "$TARGET" \
+                "Orca seat $ID retained terminal $TARGET in workspace $(fm_meta_get "$META" orca_worktree_id): emptiness could not be proven; no probe or close was sent." >&2 || true
+            else
+              fm_backend_orca_alert_clear empty "$TARGET" || true
+            fi
           fi
           ;;
       esac

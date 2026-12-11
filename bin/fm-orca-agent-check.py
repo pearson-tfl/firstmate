@@ -2,8 +2,14 @@
 """Read-only restore proof.
 
 Agent: <handle> <claude|codex> [session-id]; kernel environment plus native
-resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty returned
-by a nonce probe through that exact terminal, never inferred from its screen.
+resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty must
+already be attributed to the exact terminal, never inferred from its screen.
+Create root: record-root <file> <handle> <processId> <workspace> atomically saves
+Orca's local create PID and kernel birth. root-fields <file> <handle> prints
+orca_process_id/orca_process_birth metadata. root-shell <handle> <workspace>
+<file> proves the same root's idle login shell without typing a probe.
+Screen: empty-prompt <workspace> reads rendered-screen JSON and requires a
+known bare prompt without unsaved input; truncated history is allowed.
 Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
 read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
 an empty list. Disconnected panes (`connected` false) are not live-agent
@@ -25,7 +31,7 @@ Recorded shell: record-shell <file> <handle> <pid> <tty> <workspace> saves
 Linux birth/tty identity from a fresh terminal's sourcing shell. Read-only
 idle-shell <handle> <workspace> <file> refuses tty/session peers and descendants.
 It reads stat/cmdline/cwd/fd facts, never process environments or terminal input.
-Legacy nonce shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
+Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
 """
@@ -99,7 +105,7 @@ def check_shell(handle, pid, tty, workspace):
     for other, (parent, _uid, _command) in table.items():
         if other in allowed:
             continue
-        # The nonce fixes this PID/tty. Reject its jobs/session peers, not an
+        # Exact attribution fixes this PID/tty. Reject its jobs/session peers, not an
         # unrelated terminal session that happens to share the workspace cwd.
         if parent in allowed:
             return 'unverified'
@@ -182,6 +188,82 @@ def record_shell(record, handle, pid, tty, workspace):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+
+
+def record_root(record, handle, pid, workspace):
+    """Bind Orca create's local PTY root to its kernel birth, before launch."""
+    import tempfile
+    root = kernel(int(pid))
+    if not root or not Path(workspace).is_dir():
+        raise ValueError('create process identity unavailable')
+    data = dict(handle=handle, workspace=workspace, root=root)
+    path = Path(record)
+    fd, temp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream)
+            stream.write('\n')
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def root_shell(handle, workspace, record):
+    """Read-only proof from a create-recorded shell or macOS login parent.
+
+    check_shell reads all owners' children/session peers, not just readable
+    environments. Never substitute a same-cwd shell for the recorded PID.
+    """
+    data = json.loads(Path(record).read_text())
+    if data['handle'] != handle or not same_folder(data['workspace'], workspace):
+        return 'unverified'
+    before = kernel(data['root']['pid'])
+    if not same(data['root'], before) or before['stopped']:
+        return 'unverified'
+    rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,comm='], text=True, timeout=5)
+    table = {}
+    for row in rows.splitlines():
+        fields = row.strip().split(None, 2)
+        if len(fields) != 3 or not all(v.isdigit() for v in fields[:2]):
+            raise OSError('unreadable process census')
+        table[int(fields[0])] = (int(fields[1]), fields[2])
+    pid = before['pid']
+    if table.get(pid, (None, None))[1] == '/usr/bin/login':
+        children = [child for child, (parent, _comm) in table.items() if parent == pid]
+        if len(children) != 1:
+            return 'unverified'
+        pid = children[0]
+    tty = subprocess.check_output(['ps', '-p', str(pid), '-o', 'tty='], text=True, timeout=5).strip()
+    verdict = check_shell(handle, pid, '/dev/' + tty, workspace)
+    return verdict if same(before, kernel(before['pid'])) else 'unverified'
+
+
+def empty_prompt(workspace):
+    """Conservative empty-input proof: only known bare prompts, never a tail
+    that merely contains a prompt glyph. Unknown/custom prompts are retained.
+    """
+    data = json.load(sys.stdin)
+    terminal = data.get('result', {}).get('terminal', {})
+    if (data.get('ok') is not True or terminal.get('source') != 'screen'
+            or terminal.get('limited')):
+        return False
+    rows = terminal.get('tail')
+    if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
+        return False
+    lines = [row.rstrip() for row in rows if row.strip()]
+    if not lines:
+        return False
+    last = lines[-1]
+    if last in ('$', '%', '#') or re.fullmatch(r'bash-[0-9.]+[$#]', last):
+        return True
+    # The stock oh-my-zsh theme on Orca's macOS login shells. The complete
+    # folder/branch prompt must match; text following it is an unsaved draft.
+    folder = Path(workspace).resolve().name
+    branch = subprocess.run(['git', '-C', workspace, 'symbolic-ref', '--short', 'HEAD'],
+                            capture_output=True, text=True, timeout=5)
+    suffix = ' git:(' + branch.stdout.strip() + ')' if branch.returncode == 0 else ''
+    return last in ('➜  ' + folder + suffix, '➜  ' + folder + suffix + ' ✗')
 
 
 def idle_shell(handle, workspace, record):
@@ -450,6 +532,64 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['placement'] and len(sys.argv) == 5:
+        try:
+            data = json.load(sys.stdin)
+            t = data.get('result', {}).get('terminal', {})
+            proven = (data.get('ok') is True and t.get('handle') == sys.argv[2]
+                      and t.get('worktreeId') == sys.argv[3]
+                      and t.get('executionHostId') == 'local'
+                      and t.get('connected') is True
+                      and same_folder(t.get('worktreePath'), sys.argv[4]))
+        except (OSError, ValueError, KeyError, TypeError):
+            proven = False
+        raise SystemExit(0 if proven else 2)
+    if sys.argv[1:2] == ['cleanup-candidates'] and len(sys.argv) == 5:
+        try:
+            data = json.load(sys.stdin)
+            r = data.get('result', {})
+            if data.get('ok') is not True or r.get('truncated') or not isinstance(r.get('terminals'), list):
+                raise ValueError('incomplete terminal listing')
+            handles = []
+            for t in r['terminals']:
+                if t.get('handle') == sys.argv[4] or t.get('connected') is False:
+                    continue
+                if (t.get('worktreeId') == sys.argv[2] and isinstance(t.get('handle'), str)
+                        and re.fullmatch(r'term[_-][A-Za-z0-9_-]+', t['handle'])):
+                    handles.append(t['handle'])
+            print('\n'.join(handles))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['record-root'] and len(sys.argv) == 6:
+        try:
+            record_root(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['root-fields'] and len(sys.argv) == 4:
+        try:
+            data = json.loads(Path(sys.argv[2]).read_text())
+            if data['handle'] != sys.argv[3]:
+                raise ValueError('different terminal')
+            print('orca_process_id=' + str(data['root']['pid']))
+            print('orca_process_birth=' + json.dumps(data['root']['birth'], separators=(',', ':')))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['root-shell'] and len(sys.argv) == 5:
+        try:
+            verdict = root_shell(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            verdict = 'unverified'
+        print(verdict)
+        raise SystemExit(0 if verdict == 'shell' else 2)
+    if sys.argv[1:2] == ['empty-prompt'] and len(sys.argv) == 3:
+        try:
+            proven = empty_prompt(sys.argv[2])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            proven = False
+        raise SystemExit(0 if proven else 2)
     if sys.argv[1:2] == ['record-shell'] and len(sys.argv) == 7:
         try:
             record_shell(*sys.argv[2:])

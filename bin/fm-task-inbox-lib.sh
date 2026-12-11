@@ -463,6 +463,22 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # typed is never submitted.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict held
+  # Orca can retain an agent-less PTY whose kernel tree is unreadable. Its
+  # absence from agent list is not permission to type a doorbell into a shell.
+  if [ "$backend" = orca ]; then
+    fm_backend_source orca || return 3
+    case "$(fm_backend_orca_agent_probe "$target" 2>/dev/null)" in
+      working|done|waiting|blocked|idle) ;;
+      *) return 3 ;;
+    esac
+    line=$(fm_task_inbox_doorbell_line "$rec") || return 2
+    # Native Orca mail owns its final live-agent delivery guard. Firstmate
+    # never types this doorbell (or Enter) into an Orca PTY, even if the agent
+    # exits between our positive pre-check and the mail call.
+    fm_backend_orca_run_json fm_backend_orca_cli orchestration send --to "$target" \
+      --type status --subject 'Firstmate instruction waiting' --body "$line" --json >/dev/null 2>&1 || return 2
+    return 0
+  fi
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
