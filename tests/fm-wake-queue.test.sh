@@ -3386,6 +3386,8 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
+  # These are liveness fixtures, not real-mail tests.
+  fm_fake_exit0 "$fakebin" orca orca-ide
   make_fake_crew_state "$fakebin" >/dev/null
   printf '%s\n' "$dir"
 }
