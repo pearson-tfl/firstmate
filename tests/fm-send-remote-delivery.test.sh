@@ -30,10 +30,10 @@
 #      unconfirmed, while a LOCAL marked harness-native "/..." steer rides the
 #      inbox even past a pending composer and keeps its expectation armed.
 #   9. A remote secondmate whose host runs it as an Orca terminal still lands
-#      the durable remote inbox record, then the host rings that terminal with
-#      only the constant inbox line, never a paired call from the parent or
-#      Orca mail; a failed doorbell never fails the send; a Herdr remote route
-#      never calls Orca.
+#      the durable remote inbox record, then the host delivers the constant
+#      inbox notice through native Orca status mail, never terminal input or
+#      a paired call from the parent; a failed doorbell never fails the send;
+#      a Herdr remote route never calls Orca.
 #  10. The host-local launch and a remote spawn accept --backend orca rather
 #      than refusing it as Herdr-only.
 set -u

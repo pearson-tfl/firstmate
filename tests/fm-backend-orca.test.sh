@@ -237,9 +237,8 @@ test_composer_state_empty_box_with_elided_footer_gap() {
   pass "fm_backend_orca_composer_state: only a known footer below a box survives the elided gap; prompts and transcript leave it stale"
 }
 
-# The steering inbox reads a held composer's text with the backend's own caps,
-# so a boxed Orca composer holding a stuck doorbell with its footer gap elided
-# still yields that text (fm_task_inbox_ring submits it instead of skipping).
+# The steering inbox can read held text above an elided Orca footer gap.
+# This reader does not submit it; Orca doorbells use native status mail.
 test_task_inbox_reads_held_text_above_elided_footer_gap() {
   local out
   orca_case inbox-composer-text
@@ -1126,10 +1125,13 @@ SH
 }
 
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
-  local id=orcarebindz1 proj wt state data config out rc
-  proj="$TMP_ROOT/rebind-project"; wt="$TMP_ROOT/rebind-wt"
-  state="$TMP_ROOT/rebind-state"; data="$TMP_ROOT/rebind-data"
-  config="$TMP_ROOT/rebind-config"
+  local mode=${1:-unrecognized} id proj wt home state data config out rc recorded attempt attempts notes
+  id="orcarebindz1$mode"
+  proj="$TMP_ROOT/rebind-$mode-project"; wt="$TMP_ROOT/rebind-$mode-wt"
+  home="$TMP_ROOT/rebind-$mode-home"
+  state="$home/state"; data="$home/data"; config="$home/config"
+  recorded=term-stale; attempts=1
+  if [ "$mode" = recorded ]; then recorded=term-live; attempts=2; fi
   fm_git_worktree "$proj" "$wt" "fm/$id"
   mkdir -p "$data/$id" "$state" "$config"
   write_spawn_brief "$data" "$id"
@@ -1141,8 +1143,8 @@ printf '%s\n' "$*" >> "$FM_ORCA_LOG"
 handle=${ORCA_LIVE_HANDLE:-term-live}
 case "$1 $2" in
   'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
-  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"%s","worktreeId":"wt-rebind::/orca/wt-rebind","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}]}}\n' "$handle" "$RESTORE_WORKSPACE" ;;
-  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"wt-rebind::/orca/wt-rebind","worktreePath":"%s","executionHostId":"local","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$handle" "$RESTORE_WORKSPACE" ;;
+  'terminal list') printf '{"ok":true,"result":{"terminals":[{"handle":"%s","worktreeId":"wt-rebind::%s","worktreePath":"%s","executionHostId":"local","connected":true,"orphaned":false}],"totalCount":1,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}\n' "$handle" "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"wt-rebind::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab-1","leafId":"leaf-1"}}}\n' "$handle" "$RESTORE_WORKSPACE" "$RESTORE_WORKSPACE" ;;
   'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["➜  restored git:(task)"]}}}\n' ;;
   'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
   'terminal send') printf '{"ok":true}\n' ;;
@@ -1157,31 +1159,44 @@ SH
     printf 'worktree=%s\nproject=%s\n' "$wt" "$proj"
     printf 'harness=claude\nkind=ship\nmode=no-mistakes\nyolo=off\n'
     printf 'model=default\neffort=default\nbackend=orca\n'
-    printf 'terminal=term-stale\norca_worktree_id=wt-rebind::/orca/wt-rebind\n'
+    printf 'terminal=%s\norca_worktree_id=wt-rebind::%s\n' "$recorded" "$wt"
     printf 'agent_session_id=0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b\n'
   } > "$state/$id.meta"
   mkdir -p "$SPAWN_HOME/.claude/projects/proj"
   printf '{}\n' > "$SPAWN_HOME/.claude/projects/proj/0a88f8a7-cae5-4d49-b81d-eb86b5c55b8b.jsonl"
-  out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
-    RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
-    FM_ORCA_LOG="$LOG" \
-    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=0.05 \
-    python3 "$ROOT/tests/orca-shell-fixture.py" term-live \
-    "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
-  expect_code 1 "$rc" "resume without a live agent should fail: $out"
-  assert_contains "$out" 'term-live' 'refusal must name the unverified pane'
-  assert_grep 'terminal=term-stale' "$state/$id.meta" 'failed proof must preserve the recorded seat identity'
+  cp "$state/$id.meta" "$CASE_DIR/meta-before"
+  for ((attempt=1; attempt<=attempts; attempt++)); do
+    out=$(HOME="$SPAWN_HOME" FM_HOME="$home" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+      RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
+      FM_ORCA_LOG="$LOG" \
+      FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+      FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=0.05 \
+      python3 "$ROOT/tests/orca-shell-fixture.py" "term-unattributed-$mode" \
+      "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
+    expect_code 1 "$rc" "resume without a live agent should fail: $out"
+    if [ "$mode" = recorded ]; then
+      assert_contains "$out" 'not a proven plain shell' 'recorded selection must reach the shell-proof refusal'
+    else
+      assert_contains "$out" 'term-live' 'refusal must name the unverified pane'
+    fi
+    cmp -s "$CASE_DIR/meta-before" "$state/$id.meta" || fail 'failed proof must preserve the complete seat record'
+  done
   if grep -Eq 'terminal (send|switch|create|close)' "$LOG"; then
     fail 'an unrecognized shell must not be probed, remounted, replaced or closed'
   fi
+  if [ "$mode" = recorded ]; then
+    notes=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' -type f 2>/dev/null)
+    [ "$(printf '%s\n' "$notes" | grep -c .)" = 1 ] || fail "selected unproven terminal must raise one durable alert per episode: $out"
+    assert_grep "$id" "$notes" 'retained-terminal alert must name its seat'
+    assert_grep 'term-live' "$notes" 'retained-terminal alert must name its terminal'
+  fi
   rm -rf "/tmp/fm-$id"
-  pass 'owner resume refuses an unrecognized sole shell without rebinding metadata or sending input'
+  pass "owner resume retains $mode unproven shell without input/rebind and alerts selected refusal once"
 }
 
 # A companion appearing after the pre-create inventory still needs kernel
 # and prompt proof; placement alone never permits closing it.
-test_spawn_closes_companion_shell_in_the_new_worktree() {
+test_spawn_retains_an_unproven_companion_in_the_new_worktree() {
   local proj wt data state config id out log n
   id="orcastrayz2"
   proj="$TMP_ROOT/stray-project"
@@ -3046,7 +3061,8 @@ test_spawn_writes_orca_metadata_and_launches_harness
 test_spawn_writes_orca_metadata_and_launches_harness codex
 test_resume_removes_the_old_tab_before_replacement
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity
-test_spawn_closes_companion_shell_in_the_new_worktree
+test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity recorded
+test_spawn_retains_an_unproven_companion_in_the_new_worktree
 test_spawn_orca_secondmate_opens_terminal_in_home
 test_spawn_orca_remote_control_is_seat_only
 test_spawn_orca_secondmate_opens_terminal_in_home ambiguous

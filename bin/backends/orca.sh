@@ -319,9 +319,14 @@ fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id], o
 # neither a shell probe nor a launch command.
 fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
   local target
-  target=$(fm_backend_orca_restore_target "$2" "$3" "$1") || return 1
-  [ "$target" = "$1" ] || return 1
-  fm_backend_orca_empty_shell "$1" "$2" "$3"
+  if target=$(fm_backend_orca_restore_target "$2" "$3" "$1") \
+      && [ "$target" = "$1" ] && fm_backend_orca_empty_shell "$1" "$2" "$3"; then
+    fm_backend_orca_alert_clear empty "$1" || true
+    return 0
+  fi
+  fm_backend_orca_seat_alert empty "$1" \
+    "Orca seat ${ID:-$1} in workspace $2 retained terminal $1: its empty shell could not be proven; no probe or close was sent." >&2 || true
+  return 1
 }
 
 # No input is sent to establish emptiness. Kernel proof binds the exact PTY

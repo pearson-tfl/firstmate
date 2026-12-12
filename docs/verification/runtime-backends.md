@@ -2091,9 +2091,9 @@ FM_TASK_INBOX=<remote home>/state/parent-route/<id>.inbox
 FM_LOCK_HOLDER=<id>
 ```
 
-An `fm-send.sh <id>` steer was recorded in that inbox, the host typed the ordinary doorbell into the terminal, the seat ran `bin/fm-secondmate-report.sh` in its own turn, and the parent's remote-reply listener appended the matching `done [corr=<id>]` line within about 15 seconds.
-A parent-side `orca orchestration send --on` doorbell instead arrives as an Orca mail notice telling the seat to run `orca orchestration check`, and that host exposes only `orca-ide`.
-`tests/fm-send-remote-delivery.test.sh` pins the host-local ring and inbox record; refresh this entry with a live round trip after an Orca or harness upgrade.
+Current doorbell delivery follows the [Orca native-mail contract](../orca-backend.md#second-mate-seats); `tests/fm-send-remote-delivery.test.sh` verifies the host-local route and durable inbox record with synthetic transport.
+The dated environment measurement above does not verify the current mail delivery path.
+Refresh the remote route with a live round trip after an Orca or harness upgrade.
 
 ### fm-remote server birth and login-keychain access
 
@@ -3105,7 +3105,7 @@ Those capability results are not native-identity passes.
 
 ### Orca read-only empty-shell cleanup
 
-Verified on 2026-12-11 in Ubuntu 24.04 on Linux x86_64 with Bash 5.2.21 and real PTY login shells:
+Verified on 2026-12-12 in Ubuntu 24.04 on Linux x86_64 with Bash 5.2.21 and real PTY login shells:
 
 ```sh
 bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh
@@ -3116,21 +3116,23 @@ The create response's PID/birth is retained and later proves the exact shell wit
 The screen check accepts history above a known bare prompt, including truncated history, but refuses drafts, continuations, agent composers, and program screens.
 A background child or stale birth refuses closure; shell input is never used to discover emptiness.
 The restore API prunes a sole proven-empty leftover and permits replacement, while the stop executable closes its proven-empty Orca terminal and retains the captain-stop record.
+Repeated public owner-resume refusals for a selected unproven shell retained the complete seat record without terminal input or closure and raised one durable seat-and-terminal alert per episode.
 The public `bin/fm-orca-close-empty.sh` also requires sole-tab topology, issues durable `--tab` closure, and verifies that the old handle and tab both disappeared.
-The Hetzner `matrix25` refresh passed both scripts with the real-PTY public command: listed or unreadable agents, native held or malformed drafts, rendered input, split tabs, incomplete or malformed inventories, topology changes, and a real background child all refused without close, input or replacement.
+The real-PTY public command coverage passed on Hetzner: listed or unreadable agents, native held or malformed drafts, rendered input, split tabs, incomplete or malformed inventories, topology changes, and a real background child all refused without close, input or replacement.
 A close acknowledgement that left the persisted tab visible also refused to claim success.
 Inherited nonlocal environment and pairing-code routing refused before any Orca invocation; the proof uses local kernel facts.
-The `receipt27` and `receipt30` refreshes additionally verified read-only active-profile SQLite close receipts when the renderer omitted layouts, refusing hidden saved tabs or resume records, absent receipts, unsupported versions and ambiguous logical parts.
-The `local31` refresh accepted the local routing alias without forwarding it as a saved environment name, while nonlocal and pairing routes remained refused before CLI execution.
-The `sqlite34` refresh proved that missing Python SQLite support does not turn an existing live agent into an empty endpoint.
-The `workspace35` refresh proved public spawn-abort retention of a saved-only tab despite a complete empty terminal listing, and successful removal only with explicitly empty saved workspace state.
+Read-only active-profile SQLite close receipts passed when the renderer omitted layouts; hidden saved tabs or resume records, absent receipts, unsupported versions and ambiguous logical parts refused success.
+The local routing alias was accepted without forwarding it as a saved environment name, while nonlocal and pairing routes refused before CLI execution.
+Missing Python SQLite support did not turn an existing live agent into an empty endpoint.
+Public spawn-abort retained a saved-only tab despite a complete empty terminal listing, and removed a workspace only with explicitly empty saved state.
 Direct relaunch and owner resume removed their old tab before creating a replacement, preserving the unsaved same-cwd sibling.
 Representative output:
 
 ```text
 ok - create records PID/birth; restore and stop close only a proven empty shell, never unsaved input
 ok - read-only kernel proof accepts a bare historical prompt, refuses drafts/continuations/composers/programs without input
-ok - pin snapshots alert the supervising home and bot once per loss without changing placement
+ok - profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss
+ok - owner resume retains recorded unproven shell without input/rebind and alerts selected refusal once
 ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent
 ```
 

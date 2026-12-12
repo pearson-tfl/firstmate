@@ -126,14 +126,13 @@
 #              state; it never leaves a half-transitioned task claiming to be
 #              running.
 #
-#   resume     On local Orca Claude seats, first reclaim the unique
+#   resume     On local Orca Claude or Codex seats, first reconcile the unique
 #              connected restored pane in the recorded workspace. A kernel
 #              process on that exact handle/session is already resumed: rebind
-#              the record without starting another copy. A proven bare shell
-#              is resumed in place through the usual scoped trust preflight.
-#              Ambiguous placement refuses without typing. A prompt-only
-#              identity probe may run before shell proof; it never resumes an
-#              agent unless the returned PID/tty pass the kernel check.
+#              the record without starting another copy. After scoped trust
+#              preflight, remove a proven bare shell's old tab durably before
+#              opening its replacement. Ambiguous placement or unproven shell
+#              identity refuses without typing; no terminal probe is sent.
 #              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
 #              Fresh Claude Code, Pi, and pi-signed spawns mint and record
