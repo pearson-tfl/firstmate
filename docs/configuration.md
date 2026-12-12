@@ -1664,11 +1664,16 @@ A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.
 A login at or over its mark (95%, or its `limit`) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
-Both the session and weekly windows must be numeric: live cswap usage, last-good when live is unreadable, or a usage-monitor `logins.json` reading within `best-login.py`'s 25-minute age limit when cswap has neither.
+Both the session and weekly windows must be numeric.
+On macOS the sources remain live cswap usage, last-good when live is unreadable, or a local usage-monitor `logins.json` reading within `best-login.py`'s 25-minute age limit when cswap has neither.
+On Linux, unreadable cswap usage instead uses the Mac monitor's live per-account source over read-only SSH, with credential identity and table-plus-measurement freshness validated as in Agent-Harness-Reconfig's placement reader.
+Linux never uses a copied local table or last-good usage to rescue an unknown reading; missing, stale and unknown readings refuse with the reason when no eligible healthy account remains.
+[`bin/fm-account-monitor.py`](../bin/fm-account-monitor.py) owns the source path, SSH destination setting and validation mechanics.
 An idle live login with a weekly figure and no session window counts as 0% session used.
 A login missing either from every source is not room.
 The pick never calls Anthropic's usage endpoint.
-A matching `project` assignment is the exception: a missing reading does not move the launch onto another login.
+On macOS a matching `project` assignment is the exception: a missing reading does not move the launch onto another login.
+On Linux a project preference cannot authorize an unknown reading.
 A login known to be past its mark is never chosen.
 If no allowed login can be shown to have room, the spawn refuses rather than picking one silently.
 
