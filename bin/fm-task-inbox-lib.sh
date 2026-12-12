@@ -452,7 +452,8 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # failed, 3 skipped because the endpoint is positively dead/missing or Orca
 # cannot positively confirm an agent (nothing typed; recovery owns the record).
 # No return value is delivery proof; acknowledgement is the only delivery signal.
-# The following composer policy applies to the non-Orca typed path only.
+# Orca skips on a proven pending composer, then one-shot `terminal send --enter`.
+# The following composer policy also applies to the non-Orca typed path.
 # Its skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
@@ -478,6 +479,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
       *) return 3 ;;
     esac
     line=$(fm_task_inbox_doorbell_line "$rec") || return 2
+    cstate=$(fm_backend_composer_state orca "$target" "$label" 2>/dev/null) || cstate=unknown
+    [ "$cstate" != pending ] || return 1
     # Listed-agent proof is the live-agent guard. Type the doorbell in one
     # send so a running TUI receives it; `: ` keeps a raced shell a no-op.
     fm_backend_orca_send_text_line "$target" "$line" >/dev/null 2>&1 || return 2

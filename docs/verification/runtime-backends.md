@@ -2091,8 +2091,9 @@ FM_TASK_INBOX=<remote home>/state/parent-route/<id>.inbox
 FM_LOCK_HOLDER=<id>
 ```
 
-Current doorbell delivery follows the [Orca native-mail contract](../orca-backend.md#second-mate-seats); `tests/fm-send-remote-delivery.test.sh` verifies the host-local route and durable inbox record with synthetic transport.
-The dated environment measurement above does not verify the current mail delivery path.
+Current doorbell delivery follows the Orca arm of `fm_task_inbox_ring` in [`bin/fm-task-inbox-lib.sh`](../../bin/fm-task-inbox-lib.sh): a listed agent, then one host-local `terminal send --enter`.
+`tests/fm-send-remote-delivery.test.sh` and `tests/fm-backend-orca.test.sh` pin that route with synthetic transport.
+The dated environment measurement above does not verify the current doorbell path.
 Refresh the remote route with a live round trip after an Orca or harness upgrade.
 
 ### fm-remote server birth and login-keychain access
@@ -3135,10 +3136,12 @@ ok - direct and owner resume retain unproven input and complete metadata without
 ok - public spawn refuses missing create identity without input or destructive cleanup and retains recovery
 ok - profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss
 ok - owner resume retains recorded unproven shell without input/rebind and alerts selected refusal once
-ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent
+ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent through terminal send
 ```
 
-Native Orca 1.4.304 and Pi 1.7.0 scratch transport evidence separately established durable native status-mail doorbells and an agentless ring returning 3 without typing, with its instruction retained on disk.
+Native Orca 1.4.305 on hetzner-ax102 showed `orca orchestration send --to term_…` from a host-local job worker fail with `no_active_sender_terminal`, and with `--from bot:firstmate` queue until a shell prompt while a TUI is running.
+The current ring is `terminal send --enter` after a listed agent.
+An agentless ring still returns 3 without typing, with its instruction retained on disk.
 Read-only comparison with an authorized saved-tab control established that renderer listings omit dormant tabs retained in the active profile store.
 That store evidence supports namespace-emptiness verification, never pre-close shell-input admission.
 The installed CLI exposes `isPinned` but no tab-reordering or pinned-group mutation; scratch placement evidence does not establish a production pinned-group guarantee.

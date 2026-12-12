@@ -173,9 +173,7 @@ Spawn refuses when Orca resolves the home to an entry at another path, and the n
 A refused seat spawn follows the [read-only empty-shell policy](#shell-ownership) and never removes the home (code).
 Retiring the second mate closes its terminal and never asks Orca to remove the home's entry (fake Orca).
 `fm-control.sh <seat> resume --backend orca` moves a seat onto Orca on its recorded session through this same seat-terminal path ([`agent-control.md`](agent-control.md) `resume`); a [real-Orca move](verification/runtime-backends.md#orca-second-mate-backend-move) from tmux kept the conversation (real Orca).
-Steering doorbells type the constant inbox line into a listed Orca terminal in one `terminal send --enter` after positive listed-agent evidence (real Orca).
-Native orchestration mail is not that wake: a host-local job worker has no caller terminal (`no_active_sender_terminal` unless `--from` is set), and mail to `term_…` queues until a shell prompt while a TUI is running (real Orca).
-The doorbell's leading `: ` is the POSIX no-op if the agent exits between the listing and the send (code).
+Steering doorbells are the Orca arm of `fm_task_inbox_ring` (the [`fm-task-inbox-lib.sh` header](../bin/fm-task-inbox-lib.sh)) (real Orca).
 The recovery sweep relaunches a seat that reads missing only when Orca reports its terminal exited, or still lists the home's entry with no live terminal in it, because the desktop app re-attaches terminals under new handles after a restart (code).
 A pane whose agents all name another valid session id is another seat's: it neither blocks that proof nor a restore, which opens a fresh terminal when no other candidate is left (real kernel process, synthetic Orca).
 When the recorded session already runs in another terminal of the home, that relaunch hands it to owner `resume` under the sweep's own control lock, which rebinds the record and starts nothing (real kernel process, synthetic Orca).

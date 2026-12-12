@@ -1684,8 +1684,10 @@ case "$1 $2" in
     if [ -f "$FM_ORCA_RESPONSES/5.out" ]; then printf '{"ok":true,"result":{"agents":[]}}\n'; else
       printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n'
     fi ;;
-  'orchestration send') printf '{"ok":true,"result":{"message":{"id":"steer"}}}\n' ;;
-  'terminal send') exit 1 ;;
+  'orchestration send')
+    printf '{"ok":false,"error":{"code":"no_active_sender_terminal"}}\n'
+    exit 1 ;;
+  'terminal send') printf '{"ok":true,"result":{"accepted":true}}\n' ;;
   *) exit 1 ;;
 esac
 SH
@@ -1707,11 +1709,14 @@ SH
   [ "$body" = "hello orca" ] || fail "Orca task inbox did not preserve the send body, got '$body'"
   assert_not_contains "$(cat "$LOG")" $'--text\x1fhello orca\x1f' \
     "send typed the payload instead of recording it"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''orchestration'$'\x1f''send'$'\x1f''--to'$'\x1f''term-io' \
-    "send did not notify the recorded Orca mailbox"
-  assert_contains "$(cat "$LOG")" $'--body\x1f: Firstmate instruction waiting:' \
-    "Orca mail must carry only the durable inbox doorbell"
-  assert_not_contains "$(cat "$LOG")" $'terminal\x1fsend' 'inbox notification must never type into an Orca terminal'
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io' \
+    "send did not type the doorbell into the recorded Orca terminal"
+  assert_contains "$(cat "$LOG")" $'--enter' \
+    "the Orca doorbell must be submitted in the same send"
+  assert_contains "$(cat "$LOG")" ': Firstmate instruction waiting:' \
+    "the doorbell must carry the constant inbox line"
+  assert_not_contains "$(cat "$LOG")" $'orchestration'$'\x1f''send' \
+    "an inbox doorbell must not use native mail that cannot wake a terminal TUI"
   pass "fm-peek/fm-send/fm-crew-state route through backend=orca metadata and its durable inbox"
 }
 
@@ -2811,8 +2816,18 @@ test_dispatcher_sources_orca_and_routes_primitives() {
 }
 
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace() {
-  local out rc mode rows mounted log
+  local out rc mode rows mounted log home trap_home saved_home saved_state found_note note
   orca_case restore-target
+  home="$CASE_DIR/home"
+  trap_home="$CASE_DIR/trap-home"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$trap_home/state"
+  saved_home=${FM_HOME-}
+  saved_state=${FM_STATE_OVERRIDE-}
+  # Inherited FM_HOME is the trap. If the restore subprocess omits its
+  # scratch home, the retained-terminal notice lands here instead of a live
+  # fleet inbox.
+  export FM_HOME="$trap_home"
+  export FM_STATE_OVERRIDE="$trap_home/state"
   mounted='{"handle":"term-restored","worktreeId":"wt-exact","worktreePath":"/seat","executionHostId":"local","connected":true,"orphaned":false}'
   for mode in unique unique-orphan own-with-foreign foreign-only duplicate remote truncated wrong-workspace disconnected; do
     rows=$mounted
@@ -2833,6 +2848,8 @@ test_restore_target_selects_the_recorded_pane_in_the_exact_workspace() {
     fi
     : > "$LOG"
     out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
       bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_restore_target wt-exact /seat term-restored' "$ROOT" 2>/dev/null); rc=$?
     log=$(cat "$LOG")
     case "$mode" in
@@ -2855,6 +2872,17 @@ test_restore_target_selects_the_recorded_pane_in_the_exact_workspace() {
         "$mode must not remount a pane"
     fi
   done
+  if [ -n "$saved_home" ]; then export FM_HOME="$saved_home"; else unset FM_HOME; fi
+  if [ -n "$saved_state" ]; then export FM_STATE_OVERRIDE="$saved_state"; else unset FM_STATE_OVERRIDE; fi
+  if find "$trap_home" \( -name '*.note' -o -name '*.msg' \) 2>/dev/null | grep -q .; then
+    fail 'retained-terminal notice reached the inherited FM_HOME instead of the scratch home'
+  fi
+  found_note=0
+  for note in "$home"/state/inbox/*.note; do
+    [ -f "$note" ] || continue
+    grep -q 'Orca seat term-audit in workspace wt-exact retained terminal term-audit' "$note" && found_note=1
+  done
+  [ "$found_note" -eq 1 ] || fail 'own-with-foreign must record the retained-terminal notice in the scratch home'
   pass 'restore target matches recorded identity and exact local placement despite foreign panes; only its connected orphan is remounted'
 }
 
@@ -2930,8 +2958,10 @@ SH
   pass 'secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions'
 }
 
-test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
-test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
+if [ -z "${FM_TEST_ONLY:-}" ]; then
+  test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
+  test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
+fi
 test_pin_loss_alerts_once_without_changing_orca_placement() {
   local home out rc count store
   orca_case pin-loss
@@ -3005,7 +3035,12 @@ test_orca_doorbell_requires_a_listed_agent() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_ORCA_LOG"
 case "$1 $2" in
-  'terminal read') printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["shell$"]}}}\n' ;;
+  'terminal read')
+    if [ "${FM_RING_COMPOSER:-}" = pending ]; then
+      printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["╭─────────────────╮","│ > hello captain │","╰─────────────────╯"]}}}\n'
+    else
+      printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["shell$"]}}}\n'
+    fi ;;
   'terminal show') printf '{"ok":true,"result":{"terminal":{"handle":"term-shell","worktreeId":"wt","executionHostId":"remote","worktreePath":"/seat","tabId":"tab","leafId":"leaf"}}}\n' ;;
   'agent list')
     case "$FM_RING_AGENT" in
@@ -3041,9 +3076,20 @@ SH
       [ -f "$rec" ] || fail 'a held ring must preserve the durable instruction'
     fi
   done
-  pass 'Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent through terminal send'
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_RING_AGENT=working FM_RING_COMPOSER=pending FM_ORCA_LOG="$LOG" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-shell "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 1 "$rc" "a pending composer must skip the doorbell: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'pending composer must not receive a typed doorbell'
+  [ -f "$rec" ] || fail 'a composer-blocked ring must preserve the durable instruction'
+  pass 'Orca doorbell refuses unlisted or unreadable agents without typing, skips a pending composer, and rings a listed agent through terminal send'
 }
 
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit 0
+fi
 test_pin_loss_alerts_once_without_changing_orca_placement
 test_orca_doorbell_requires_a_listed_agent
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
