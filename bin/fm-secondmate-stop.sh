@@ -7,10 +7,11 @@
 # Writes the captain-stop record state/.secondmate-stopped-<id> in this parent
 # home, then stops the mate's agent: a local mate through
 # bin/fm-control.sh <id> exit, a remote one through
-# bin/fm-on.sh <id> fm-remote-secondmate-control.sh stop <id>. A local tmux,
-# Herdr, or proven-empty Orca endpoint is then closed, as liveness
-# closes one before a relaunch, because the ordinary spawn will not launch over
-# it. Nothing else is torn down: the mate's home, worktrees, endpoint record,
+# bin/fm-on.sh <id> fm-remote-secondmate-control.sh stop <id>. A local tmux or
+# Herdr endpoint is then closed before a relaunch. Orca retains an unproven
+# remaining shell under its backend cleanup admission limit, so a later wake
+# may refuse rather than launch over it. Nothing else is torn down: the mate's
+# home, worktrees, endpoint record,
 # registry route, and unlanded work all stay. While the record stands, the bootstrap
 # liveness sweep and the watcher liveness tick leave the mate down
 # (bin/fm-secondmate-liveness-lib.sh fm_secondmate_stopped).

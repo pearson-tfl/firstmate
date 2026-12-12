@@ -1045,8 +1045,8 @@ C
   cc "$CASE_DIR/agent.c" -o "$CASE_DIR/claude" || fail 'compile native identity fixture'
 }
 
-test_resume_removes_the_old_tab_before_replacement() {
-  local id=orcaspawnz1-claude proj wt state data config out staged session rc agent_pid
+test_resume_retains_tabs_without_primary_input_proof() {
+  local id=orcaspawnz1-claude proj wt state data config out session rc
   mkdir -p "$TMP_ROOT/restart-direct" "$TMP_ROOT/restart-owner"
   proj="$TMP_ROOT/spawn-project-claude"; wt="$TMP_ROOT/spawn-wt-claude"
   state="$TMP_ROOT/spawn-state-claude"; data="$TMP_ROOT/spawn-data-claude"
@@ -1117,7 +1117,8 @@ esac
 SH
   chmod +x "$FB/orca"
   printf 'Continue the recorded session.\n' > "$CASE_DIR/resume.md"
-  out=$(HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
+  cp "$state/$id.meta" "$CASE_DIR/meta-before"
+  out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
     RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
     FM_ORCA_LOG="$LOG" FM_CONTROL_ORCA_RESTORE=term-spawn \
     RESTORE_SERVER="$TMP_ROOT/restart-direct" RESTORE_OLD_HANDLE=term-spawn RESTORE_NEW_HANDLE=term-replacement \
@@ -1126,38 +1127,26 @@ SH
     python3 "$ROOT/tests/orca-shell-fixture.py" term-spawn \
     python3 "$ROOT/tests/orca-shell-fixture.py" term-replacement \
     "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --resume-session "$CASE_DIR/resume.md" 2>&1)
-  expect_code 0 $? "resume should replace the proven empty old tab: $out"
-  assert_grep 'terminal close --terminal term-spawn --tab' "$LOG" 'restart must remove the old tab, not merely reuse its shell'
-  assert_grep 'terminal=term-replacement' "$state/$id.meta" 'replacement terminal must be recorded'
-  staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
-  [ -f "$staged" ] || fail "no staged resume was sent: $(cat "$LOG")"
-  assert_grep --resume "$staged" 'the original Claude session must be resumed'
-  rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
+  expect_code 1 $? "resume must refuse a replacement without positive primary-input proof: $out"
+  cmp -s "$CASE_DIR/meta-before" "$state/$id.meta" || fail 'refused direct resume changed the complete seat record'
   session=$(awk -F= '$1=="agent_session_id" {print $2}' "$state/$id.meta")
-  [ -n "$session" ] || fail 'spawn must have fixed the native session'
-  make_native_resume_agent
+  [ -n "$session" ] || fail 'initial successful spawn must have saved its native session'
+  mkdir -p "$SPAWN_HOME/.claude/projects/proj"
+  printf '{}\n' > "$SPAWN_HOME/.claude/projects/proj/$session.jsonl"
   out=$(HOME="$SPAWN_HOME" FM_HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" \
     RESTORE_WORKSPACE="$wt" RESTORE_TEST_ROOT="$ROOT" FM_TEST_SHELL_CWD="$wt" \
-    RESTORE_AGENT="$CASE_DIR/claude" RESTORE_SESSION="$session" FM_ORCA_LOG="$LOG" RESTORE_WITH_FOREIGN=1 \
-    RESTORE_SERVER="$TMP_ROOT/restart-owner" RESTORE_OLD_HANDLE=term-replacement RESTORE_NEW_HANDLE=term-third \
+    FM_ORCA_LOG="$LOG" RESTORE_WITH_FOREIGN=1 \
+    RESTORE_SERVER="$TMP_ROOT/restart-owner" RESTORE_OLD_HANDLE=term-spawn RESTORE_NEW_HANDLE=term-replacement \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_CONTROL_LAUNCH_WAIT=3 \
     python3 "$ROOT/tests/orca-shell-fixture.py" term-audit \
-    python3 "$ROOT/tests/orca-shell-fixture.py" term-replacement \
-    python3 "$ROOT/tests/orca-shell-fixture.py" term-third \
+    python3 "$ROOT/tests/orca-shell-fixture.py" term-spawn \
     "$ROOT/bin/fm-control.sh" "$id" resume 2>&1); rc=$?
-  if [ -f "$CASE_DIR/claude.pid" ]; then
-    agent_pid=$(< "$CASE_DIR/claude.pid")
-    kill "$agent_pid" 2>/dev/null || true
-  fi
-  expect_code 0 "$rc" "owner resume must replace its empty tab beside an unsaved same-cwd shell: $out"
-  assert_contains "$out" "resumed $id" 'owner must confirm the resumed session'
-  assert_grep 'terminal close --terminal term-replacement --tab' "$LOG" 'owner resume must durably remove its old tab'
-  assert_grep 'terminal=term-third' "$state/$id.meta" 'owner resume must publish the replacement terminal'
-  staged=$(sed -n "s/.*--text \\. '\\([^']*\\)' --json.*/\\1/p" "$LOG" | tail -1)
-  rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
-  if grep -Eq 'terminal (send|switch|close).*term-audit' "$LOG"; then fail 'the foreign audit shell must remain untouched'; fi
-  pass 'spawn and owner resume remove their old tab before replacement, preserving an unsaved same-cwd sibling'
+  expect_code 1 "$rc" "owner resume must retain both shells without primary-input proof: $out"
+  assert_contains "$out" 'not a proven plain shell' 'owner resume must reach the input-proof refusal'
+  cmp -s "$CASE_DIR/meta-before" "$state/$id.meta" || fail 'refused owner resume changed the complete seat record'
+  if grep -Eq 'terminal (send|switch|create|close)' "$LOG"; then fail 'neither own nor audit shell may receive a probe, launch, replacement or close'; fi
+  pass 'direct and owner resume retain unproven input and complete metadata without touching either tab'
 }
 
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
@@ -3096,7 +3085,7 @@ test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
 test_spawn_writes_orca_metadata_and_launches_harness codex
 test_spawn_refuses_implicit_terminal_without_create_identity
-test_resume_removes_the_old_tab_before_replacement
+test_resume_retains_tabs_without_primary_input_proof
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity recorded
 test_spawn_retains_an_unproven_companion_in_the_new_worktree

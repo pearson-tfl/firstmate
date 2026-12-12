@@ -340,61 +340,25 @@ fm_backend_orca_exact_agent_state() {  # <handle> <claude|codex> [session-id], o
   python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" "$@"
 }
 
-# Both launch owners prove adoption separately; an unprovable pane receives
-# neither a shell probe nor a launch command.
-fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
-  local target
-  if target=$(fm_backend_orca_restore_target "$2" "$3" "$1") \
-      && [ "$target" = "$1" ] && fm_backend_orca_empty_shell "$1" "$2" "$3"; then
-    fm_backend_orca_alert_clear empty "$1" || true
-    return 0
-  fi
+# A shell-only process tree and bare frame cannot distinguish PS1 from PS2:
+# readline can clear an unfinished command to the identical prompt. Current
+# read-only evidence supplies no positive parser/input-state witness. Retain
+# and alert rather than guess from output/history or type a probe. This gate
+# covers both destructive cleanup and writing a launch into a restored shell.
+fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
   fm_backend_orca_seat_alert empty "$1" \
-    "Orca seat ${ID:-$1} in workspace $2 retained terminal $1: its empty shell could not be proven; no probe or close was sent." >&2 || true
+    "Orca seat ${ID:-$1} in workspace $2 retained terminal $1: primary-prompt and empty input state are unproven; no probe, launch or close was sent." >&2 || true
   return 1
 }
 
-# No input is sent to establish emptiness. Kernel proof binds the exact PTY
-# through its handle environment, or the PID/birth saved at terminal create.
-# The rendered prompt and native held draft must both be empty. Unknowns refuse.
-fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
-  local out record=${4:-${FM_BACKEND_ORCA_PROCESS_RECORD:-}} checker draft
-  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
-  [ "$(fm_backend_orca_owner "$1" "$2")" = owned ] || return 1
-  out=$(fm_backend_orca_cli terminal show --terminal "$1" --json) || return 1
-  printf '%s' "$out" | python3 "$checker" placement "$1" "$2" "$3" || return 1
-  if [ -z "$record" ] || ! python3 "$checker" root-shell "$1" "$3" "$record" >/dev/null 2>&1; then
-    python3 "$checker" tree "$1" "$3" >/dev/null 2>&1 || return 1
-  fi
-  out=$(fm_backend_orca_cli terminal read --terminal "$1" --screen --json) || return 1
-  draft=$(fm_backend_orca_json_text "$out" draft-state) || return 1
-  [ "$draft" = empty ] || return 1
-  printf '%s' "$out" | python3 "$checker" empty-prompt "$3" || return 1
-  # Revalidate after the screen read; a job started during proof is not empty.
-  { [ -n "$record" ] && python3 "$checker" root-shell "$1" "$3" "$record" >/dev/null 2>&1; } \
-    || python3 "$checker" tree "$1" "$3" >/dev/null 2>&1
+fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
+  fm_backend_orca_empty_shell "$1" "$2" "$3"
 }
 
-# Whole-tab removal is separate from the generic endpoint-stop contract: an
-# exited PTY can leave a persisted tab which launches its old command later.
-# Only a sole terminal pane is supported; mixed/split tabs retain all content.
+# No supported primary-input witness currently permits whole-tab removal.
+# Keep the shared admission gate, not an unreachable destructive close path.
 fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
-  local checker out before after tab dir
-  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
-  before=$(printf '%s' "$out" | python3 "$checker" sole-tab "$1" "$2" "$3") || return 1
-  fm_backend_orca_empty_shell "$@" || return 1
-  # Re-check topology after the kernel/screen proof, before using --tab.
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
-  after=$(printf '%s' "$out" | python3 "$checker" sole-tab "$1" "$2" "$3") || return 1
-  [ "$before" = "$after" ] || return 1
-  out=$(fm_backend_orca_cli terminal close --terminal "$1" --tab --json) || return 1
-  printf '%s' "$out" | node -e 'if (JSON.parse(require("fs").readFileSync(0,"utf8")).ok !== true) process.exit(1)' || return 1
-  tab=${before%%$'\t'*}
-  out=$(fm_backend_orca_cli terminal list --worktree "id:$2" --include-visual-layouts --json) || return 1
-  printf '%s' "$out" | python3 "$checker" tab-removed "$1" "$tab" "$2" || return 1
-  dir=$(fm_backend_orca_scrollback_dir "$1") && rm -rf -- "$dir"
-  return 0
+  fm_backend_orca_empty_shell "$@"
 }
 
 # Namespace removal can close terminals too. Only a complete, empty inventory

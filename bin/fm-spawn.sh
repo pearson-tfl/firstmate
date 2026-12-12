@@ -5541,9 +5541,9 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
 fi
 
 W="fm-$ID"
-# A restart replaces the old Orca tab as well as its agent. Reusing an idle
-# shell would retain its previous startup/resume command in Orca's saved layout.
-# All preflight has completed; removal must be proven before any replacement.
+# Reusing an old Orca tab retains its saved startup/resume command. All
+# preflight has completed, but the backend must admit old-tab removal before
+# replacement; its current unsupported input-state proof retains and refuses.
 if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = orca ] && [ "$RELAUNCH_REBIND" -eq 0 ]; then
   if ! "$SCRIPT_DIR/fm-orca-close-empty.sh" --terminal "$RELAUNCH_TARGET" \
       --worktree-id "$ORCA_WORKTREE_ID" --path "$RELAUNCH_WT" \

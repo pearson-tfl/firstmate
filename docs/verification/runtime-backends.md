@@ -3108,42 +3108,40 @@ Those capability results are not native-identity passes.
 Verified on 2026-12-12 in Ubuntu 24.04 on Linux x86_64 with Bash 5.2.21 and real PTY login shells:
 
 ```sh
-bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh tests/fm-backend-orca.test.sh
+bash bin/fm-test-run.sh tests/fm-orca-agent-check.test.sh
+bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh
 ```
 
-The Orca transport is synthetic; process identity and child/session checks use real kernel facts.
-The create response's PID/birth is retained and later proves the exact shell without a terminal probe, while the restored-handle path requires readable kernel handle attribution.
-The screen check accepts history above a known bare prompt, including truncated history, but refuses drafts, continuations, agent composers, and program screens.
-A background child or stale birth refuses closure; shell input is never used to discover emptiness.
-The restore API prunes a sole proven-empty leftover and permits replacement, while the stop executable closes its proven-empty Orca terminal and retains the captain-stop record.
-Repeated public owner-resume refusals for a selected unproven shell retained the complete seat record without terminal input or closure and raised one durable seat-and-terminal alert per episode.
-The public `bin/fm-orca-close-empty.sh` also requires sole-tab topology, issues durable `--tab` closure, and verifies that the old handle and tab both disappeared.
-The real-PTY public command coverage passed on Hetzner: listed or unreadable agents, native held or malformed drafts, rendered input, split tabs, incomplete or malformed inventories, topology changes, and a real background child all refused without close, input or replacement.
-A close acknowledgement that left the persisted tab visible also refused to claim success.
-Inherited nonlocal environment and pairing-code routing refused before any Orca invocation; the proof uses local kernel facts.
-Read-only active-profile SQLite close receipts passed when the renderer omitted layouts; hidden saved tabs or resume records, absent receipts, unsupported versions and ambiguous logical parts refused success.
-The local routing alias was accepted without forwarding it as a saved environment name, while nonlocal and pairing routes refused before CLI execution.
-Missing Python SQLite support did not turn an existing live agent into an empty endpoint.
-Public spawn-abort retained a saved-only tab despite a complete empty terminal listing, and removed a workspace only with explicitly empty saved state.
-Direct relaunch and owner resume removed their old tab before creating a replacement, preserving the unsaved same-cwd sibling.
+The Orca transport and profile store are synthetic; native process identity, PTY output and shell parser state are real.
+The native Bash control sets identical primary and continuation prompts, captures a genuinely empty primary after readline Ctrl-L, then starts an unfinished quoted command and clears its continuation screen the same way.
+Both actual rendered frames are equal and the recorded login-shell identity remains valid, but completing the quote afterward prints the pending content.
+Repeated public cleanup calls retain that shell with status 3, no input, close or replacement, and exactly one named durable alert.
+These controls establish the [current cleanup admission limit](../orca-backend.md#shell-ownership), not a positive empty-input classifier.
+Even a genuinely empty primary is not admitted from its frame and process tree alone.
+Public direct and owner resume refuse a remaining shell while retaining the complete seat record and both own/foreign tabs.
+Secondmate stop records the stopped agent and keeps its remaining unproven shell.
+Fresh spawn still accepts valid returned local PID/birth from either explicit or implicit creation; missing identity refuses launch without typing or destructive allocation cleanup and retains recovery metadata.
+Inherited nonlocal environment and pairing routes refuse before any Orca invocation.
+The shared kernel controls still reject background children, detached descendants, stale birth, wrong tty and wrong workspace; none of those controls asserts shell-parser readiness.
+Public spawn-abort retains a saved-only tab despite a complete empty terminal listing, and removes a workspace only with explicitly empty saved state.
+Missing Python SQLite support does not turn an existing live agent into an empty endpoint.
+Profile-backed pinned snapshots preserve the seat's placement and the user's preceding pin order; a true-to-false transition alerts the home and bot once.
 Representative output:
 
 ```text
-ok - create records PID/birth; restore and stop close only a proven empty shell, never unsaved input
-ok - read-only kernel proof accepts a bare historical prompt, refuses drafts/continuations/composers/programs without input
+ok - actual empty primary and pending secondary frames collide; public cleanup retains and alerts exactly once, quote completion proves unsaved input
+ok - create records PID/birth; restore refuses and stop retains shells without positive primary-input evidence
+ok - direct and owner resume retain unproven input and complete metadata without touching either tab
+ok - public spawn refuses missing create identity without input or destructive cleanup and retains recovery
 ok - profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss
 ok - owner resume retains recorded unproven shell without input/rebind and alerts selected refusal once
 ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent
 ```
 
-On macOS with Orca 1.4.304 and Pi 1.7.0, a real scratch agent received its durable inbox doorbell through native Orca status mail.
-After public stop exited that agent, another ring returned 3 without typing into its remaining shell; the durable instruction remained on disk.
-A separate real scratch terminal closed successfully through create-PID/birth empty-shell proof.
-Read-only comparison with an authorized saved-tab control on macOS established that the renderer listing omits dormant tabs retained on disk.
-For the disposed scratch tab, the active local profile retained an exact close tombstone and no tab or resume references; the disk-backed verifier returned success, as did the separate empty-workspace verifier.
-These read-only checks do not substitute for a fresh full public cleanup lifecycle.
-The installed CLI exposes `isPinned` but no tab-reordering or pinned-group mutation, so no user's pin order was changed.
-These scratch checks do not claim a production-seat restart or a live pin-loss mutation.
+Native Orca 1.4.304 and Pi 1.7.0 scratch transport evidence separately established durable native status-mail doorbells and an agentless ring returning 3 without typing, with its instruction retained on disk.
+Read-only comparison with an authorized saved-tab control established that renderer listings omit dormant tabs retained in the active profile store.
+That store evidence supports namespace-emptiness verification, never pre-close shell-input admission.
+The installed CLI exposes `isPinned` but no tab-reordering or pinned-group mutation; scratch placement evidence does not establish a production pinned-group guarantee.
 
 ### Orca restore seat identity with foreign panes
 

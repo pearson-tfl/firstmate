@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# Remove one proven-empty Orca terminal tab, including its persisted resume state.
+# Compatibility entry point for a proven-empty Orca tab cleanup request.
 # Usage: fm-orca-close-empty.sh --terminal HANDLE --worktree-id ID --path ABSOLUTE_DIR
 #                             [--process-record FILE]
-# This command runs on the terminal's execution host: nonlocal ORCA_ENVIRONMENT
-# and nonempty ORCA_PAIRING_CODE are refused because kernel proof is local.
-# Accepted local routing is normalized to this host's default CLI connection.
-# Durable verification reads the active local profile's SQLite close receipt;
-# unknown storage, missing receipts and persisted tab/resume references refuse.
-# The optional process record is saved by Firstmate terminal creation. Without
-# it, exact-handle kernel attribution is required. No input is ever sent.
-# Mixed/split tabs, agents, children, drafts and unknown pre-close facts refuse
-# without closing. A failed post-close verification is reported as unproven.
-# Exit 0: durable removal verified. Exit 3: removal unproven/refused. Exit 64: usage.
-# FM_HOME optionally routes a deduplicated refusal alert to the supervising home.
+# Supported read-only evidence currently lacks positive primary/input-state
+# proof. Requests therefore retain the tab and return 3, never input or close.
+# A shell PID/birth and a bare frame are not sufficient; PS2 can look like PS1.
+# Run on the terminal host: nonlocal ORCA_ENVIRONMENT and any ORCA_PAIRING_CODE
+# refuse; the local alias is normalized to the default connection.
+# The optional create record remains accepted for caller compatibility, not as
+# proof that the shell has no unfinished input. No force-close flag exists.
+# Exit 0: help. Exit 3: cleanup unavailable/refused. Exit 64: usage.
+# FM_HOME optionally routes a named, deduplicated refusal alert to its supervisor.
 set -u
-usage() { printf '%s\n' 'Usage: fm-orca-close-empty.sh --terminal HANDLE --worktree-id ID --path ABSOLUTE_DIR [--process-record FILE]' 'Run on the terminal host; unset ORCA_ENVIRONMENT and ORCA_PAIRING_CODE for default local routing.' 'The local environment alias is accepted and normalized; other routing is refused.' 'Durable verification requires a readable active local Orca profile close receipt.'; }
+usage() { printf '%s\n' 'Usage: fm-orca-close-empty.sh --terminal HANDLE --worktree-id ID --path ABSOLUTE_DIR [--process-record FILE]' 'Run on the terminal host; unset ORCA_ENVIRONMENT and ORCA_PAIRING_CODE for default local routing.' 'The local environment alias is accepted and normalized; other routing is refused.' 'Cleanup currently retains and alerts (exit 3): positive primary/empty-input evidence is unavailable.'; }
 refuse_usage() { usage >&2; exit 64; }
 terminal='' worktree='' path='' record=''
 while [ "$#" -gt 0 ]; do
@@ -44,11 +42,6 @@ unset ORCA_ENVIRONMENT ORCA_PAIRING_CODE
 SCRIPT_DIR=$(builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 3
 # shellcheck source=bin/backends/orca.sh
 . "$SCRIPT_DIR/backends/orca.sh" || exit 3
-if ! fm_backend_orca_close_empty "$terminal" "$worktree" "$path" "$record"; then
-  message="Orca workspace $worktree retained or could not verify removal of terminal $terminal: its sole empty tab was not proven; no input or replacement was sent."
-  fm_backend_orca_seat_alert empty "$terminal" "$message" >&2 || true
-  printf 'error: %s\n' "$message" >&2
-  exit 3
-fi
-fm_backend_orca_alert_clear empty "$terminal" || true
-printf 'removed terminal=%s worktree=%s\n' "$terminal" "$worktree"
+fm_backend_orca_close_empty "$terminal" "$worktree" "$path" "$record" || true
+printf 'error: Orca workspace %s retained terminal %s: primary-prompt and empty input state are unproven; no input, replacement or close was sent.\n' "$worktree" "$terminal" >&2
+exit 3

@@ -129,10 +129,10 @@
 #   resume     On local Orca Claude seats, first reconcile the unique
 #              connected restored pane in the recorded workspace. A kernel
 #              process on that exact handle/session is already resumed: rebind
-#              the record without starting another copy. After scoped trust
-#              preflight, remove a proven bare shell's old tab durably before
-#              opening its replacement. Ambiguous placement or unproven shell
-#              identity refuses without typing; no terminal probe is sent.
+#              the record without starting another copy. A remaining shell
+#              without positive primary-input proof refuses replacement and
+#              stays intact; the backend owns that admission limit. Ambiguous
+#              placement also refuses without typing or a terminal probe.
 #              Codex has no verified exact-session resume; use `relaunch`.
 #              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
@@ -2029,8 +2029,8 @@ do_relaunch() {
   # Propagate the stop refusal explicitly: never let a later journal write
   # turn a failed stop into a successful replacement transaction.
   if [ -n "$ORCA_RESTORE_SHELL" ]; then
-    # The restored pane has no agent to exit. Prove it is still the same empty
-    # shell; the launch owner removes its old tab before creating a replacement.
+    # No agent needs exiting, but restored-shell launch still requires the
+    # backend's input-state admission; a retained pane blocks replacement.
     fm_backend_orca_restore_shell "$T" "$(fm_meta_get "$META" orca_worktree_id)" "$WT" "$HARNESS" \
       || die "restored shell changed before resume; nothing was launched"
     exit_result=restored-shell

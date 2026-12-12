@@ -7,9 +7,11 @@ already be attributed to the exact terminal, never inferred from its screen.
 Create root: record-root <file> <handle> <processId> <workspace> atomically saves
 Orca's local create PID and kernel birth. root-fields <file> <handle> prints
 orca_process_id/orca_process_birth metadata. root-shell <handle> <workspace>
-<file> proves the same root's idle login shell without typing a probe.
-Screen: empty-prompt <workspace> reads rendered-screen JSON and requires a
-known bare prompt without unsaved input; truncated history is allowed.
+<file> identifies the same root's childless login shell without typing a probe;
+it does not prove that the shell parser has no unfinished input.
+Screen: empty-prompt <workspace> classifies a candidate bare rendered prompt;
+truncated history is allowed. It cannot distinguish primary from continuation
+input and is not authority to adopt or close a shell.
 Picker: restore-pick <worktree-id> <path> <recorded-handle> [harness session];
 read terminal-list JSON on stdin and print handle<TAB>orphaned, or exit 3 for
 an empty list. Disconnected panes (`connected` false) are not live-agent
@@ -34,8 +36,8 @@ It reads stat/cmdline/cwd/fd facts, never process environments or terminal input
 Shell proof requires ps, lsof (cwd), and the existing kernel reader. Missing
 or unreadable process facts refuse. Print alive or shell (exit 0), empty (1),
 or unverified (2). Never print environments.
-Durable tab removal also requires the active local Orca profile's version-1
-workspaceSession SQLite receipt. Its profile index is under the standard Orca
+Post-removal tab verification reads the active local Orca profile's version-1
+workspaceSession SQLite receipt; it is not pre-close input-state authority. Its profile index is under the standard Orca
 app-support directory (macOS Library/Application Support, Linux XDG_CONFIG_HOME).
 Read-only transactions check the exact close tombstone and remaining tab/resume
 references; a renderer inventory alone cannot expose sleeping saved tabs.

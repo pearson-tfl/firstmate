@@ -12,7 +12,7 @@ if [ "${1:-}" = --shell-proof ]; then
   check record-root "$FM_TEST_SHELL_CWD/root.json" term-shell "$FM_TEST_SHELL_PID" "$FM_TEST_SHELL_CWD" \
     || fail 'save create PID and kernel birth'
   out=$(check root-shell term-shell "$FM_TEST_SHELL_CWD" "$FM_TEST_SHELL_CWD/root.json"); rc=$?
-  expect_code 0 "$rc" "create-recorded login shell must prove empty: $out"
+  expect_code 0 "$rc" "create-recorded login shell must prove its process identity, not input state: $out"
   [ "$out" = shell ] || fail 'create identity must identify the idle shell'
   out=$(check term-shell shell "$FM_TEST_SHELL_PID" /dev/not-this-tty "$FM_TEST_SHELL_CWD"); rc=$?
   expect_code 2 "$rc" 'probe tty must match the kernel tty'
@@ -173,17 +173,14 @@ SH
   export PATH="$FM_TEST_SHELL_CWD/fakebin:$PATH"
   for mode in history draft continuation composer program; do
     export RESTORE_TEST_MODE=$mode
-    rm -f "$FM_TEST_SHELL_CAPTURE" "$FM_TEST_SHELL_CWD/calls"
+    rm -f "$FM_TEST_SHELL_CAPTURE"
+    : > "$FM_TEST_SHELL_CWD/calls"
     out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_shell term-shell wt-shell "$2" claude' _ "$ROOT" "$FM_TEST_SHELL_CWD" 2>&1); rc=$?
-    if [ "$mode" = history ]; then
-      expect_code 0 "$rc" "restored historical screen must adopt: $out"
-    else
-      expect_code 1 "$rc" "$mode must refuse: $out"
-    fi
+    expect_code 1 "$rc" "$mode has no positive primary-input witness and must refuse: $out"
     if grep -q 'terminal send' "$FM_TEST_SHELL_CWD/calls"; then fail "$mode must not receive even a probe"; fi
     if grep -Eq 'terminal (create|close)' "$FM_TEST_SHELL_CWD/calls"; then fail 'proof must not replace terminals'; fi
   done
-  pass 'read-only kernel proof accepts a bare historical prompt, refuses drafts/continuations/composers/programs without input'
+  pass 'restored shell adoption retains every unsupported primary-input state without input or replacement'
   exit 0
 fi
 if [ "${1:-}" = --cleanup-proof ]; then
@@ -245,6 +242,8 @@ if (p / 'closed').exists() or (p / 'pane-closed').exists():
 else:
     prompt = '$ unsaved draft' if os.environ.get('ORCA_PROOF_MODE') == 'draft' else os.environ.get('ORCA_PROOF_PROMPT', '$')
     terminal = dict(status='running', source='screen', tail=[prompt])
+    if os.environ.get('ORCA_PROOF_SCREEN_FILE'):
+        terminal = json.loads(Path(os.environ['ORCA_PROOF_SCREEN_FILE']).read_text())
 if 'ORCA_PROOF_DRAFT_JSON' in os.environ:
     terminal['draft'] = json.loads(os.environ['ORCA_PROOF_DRAFT_JSON'])
 print(json.dumps(dict(ok=True, result=dict(terminal=terminal))))
@@ -279,20 +278,65 @@ SH
   expect_code 0 "$rc" 'create must persist local process identity'
   fields=$(check root-fields "$record" term-shell) || fail 'create omitted immutable process identity'
   assert_contains "$fields" "orca_process_id=$FM_TEST_SHELL_PID" 'create must record the exact PID'
+  # Current frames collide even after real readline clears the primary and
+  # secondary prompts. Native parser state, not a fake process, supplies red.
+  python3 - "$ROOT" "$record" <<'PY' || fail 'native primary/secondary cleanup safety'
+import json, os, re, select, subprocess, sys, time
+from pathlib import Path
+root, record = sys.argv[1:]
+p = Path(os.environ['ORCA_PROOF_DIR'])
+fd = int(os.environ['FM_TEST_SHELL_FD'])
+def exchange(text, prompt=b'$'):
+    os.write(fd, text)
+    raw = b''
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if select.select([fd], [], [], .05)[0]:
+            raw += os.read(fd, 65536)
+            drawn = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw).replace(b'\r', b'')
+            if drawn.rstrip().endswith(prompt):
+                return raw, drawn
+    raise AssertionError('native prompt never arrived: ' + repr(raw))
+exchange(b"PS1='$ '; PS2='$ '\n")
+primary_raw, primary = exchange(b'\x0c')
+assert b'\x1b[2J' in primary_raw and primary.strip() == b'$'
+checker = [sys.executable, root + '/bin/fm-orca-agent-check.py']
+assert subprocess.run(checker + ['root-shell', 'term-shell', str(p), record], capture_output=True).stdout.strip() == b'shell'
+screen = p / 'native-frame.json'
+screen.write_text(json.dumps(dict(status='running', source='screen', tail=primary.decode().splitlines())))
+env = dict(os.environ, ORCA_PROOF_SCREEN_FILE=str(screen), FM_STATE_OVERRIDE=str(p / 'home/state'))
+command = ['bash', root + '/bin/fm-orca-close-empty.sh', '--terminal', 'term-shell', '--worktree-id', 'wt::' + str(p), '--path', str(p), '--process-record', record]
+(p / 'calls').write_text('')
+control = subprocess.run(command, env=env, capture_output=True, text=True)
+assert control.returncode == 3, (control.returncode, control.stdout, control.stderr)
+assert not (p / 'closed').exists(), 'even actual primary needs an independent input-state witness'
+exchange(b"echo 'unsaved multiline content\n")
+secondary_raw, secondary = exchange(b'\x0c')
+assert b'\x1b[2J' in secondary_raw and secondary == primary
+assert subprocess.run(checker + ['root-shell', 'term-shell', str(p), record], capture_output=True).stdout.strip() == b'shell'
+screen.write_text(json.dumps(dict(status='running', source='screen', tail=secondary.decode().splitlines())))
+verdicts = [subprocess.run(command, env=env, capture_output=True, text=True) for _ in range(2)]
+completion_raw, completion = exchange(b"'\n")
+assert re.search(rb'(?m)^unsaved multiline content\n', completion), repr(completion_raw)
+exchange(b"PS1='FM_TEST_SHELL_READY> '; PS2='> '\n", b'FM_TEST_SHELL_READY>')
+assert all(v.returncode == 3 for v in verdicts), [(v.returncode, v.stdout, v.stderr) for v in verdicts]
+assert not re.search(r'terminal (send|create|close)', (p / 'calls').read_text())
+notes = list((p / 'home/state/inbox').glob('*.note'))
+assert len(notes) == 1 and 'term-shell' in notes[0].read_text() and ('wt::' + str(p)) in notes[0].read_text()
+print('ok - actual empty primary and pending secondary frames collide; public cleanup retains and alerts exactly once, quote completion proves unsaved input')
+PY
   : > "$ORCA_PROOF_DIR/calls"
   out=$(ORCA_ENVIRONMENT=local ORCA_PAIRING_CODE='' ORCA_PROOF_MODE=omitted-layout bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
-  expect_code 0 "$rc" "public removal must verify the persisted receipt when the API omits layouts: $out"
-  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'public removal left the old tab and its resume record'
-  [ ! -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'public removal used a pane-only close'
-  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'public removal must never type or create a replacement'; fi
-  rm "$ORCA_PROOF_DIR/closed"
+  expect_code 3 "$rc" "local alias normalization cannot supply a missing primary-input witness: $out"
+  [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'public refusal closed the tab'
+  [ ! -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'public refusal used a pane-only close'
+  if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'missing input witness must not type, close or create'; fi
   for state in hidden-persisted missing-receipt unknown-version ambiguous-part; do
     : > "$ORCA_PROOF_DIR/calls"
     out=$(ORCA_PROOF_MODE="$state" bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
-    expect_code 3 "$rc" "renderer absence must not certify $state persisted state: $out"
-    [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'stored-receipt control did not reach acknowledged closure'
-    if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'unproven persisted state must not type or replace'; fi
-    rm "$ORCA_PROOF_DIR/closed"
+    expect_code 3 "$rc" "a $state receipt cannot authorize closing unproven input: $out"
+    [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'receipt state bypassed the primary-input gate'
+    if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'missing primary witness must not type, close or replace'; fi
   done
   for route in environment pairing; do
     : > "$ORCA_PROOF_DIR/calls"
@@ -329,16 +373,14 @@ SH
   python3 "$ROOT/tests/orca-shell-fixture.py" --send-command "kill $child; wait $child" || fail 'stop owned background-child fixture'
   : > "$ORCA_PROOF_DIR/calls"
   out=$(ORCA_PROOF_MODE=retained bash "$ROOT/bin/fm-orca-close-empty.sh" --terminal term-shell --worktree-id "wt::$ORCA_PROOF_DIR" --path "$ORCA_PROOF_DIR" --process-record "$record" 2>&1); rc=$?
-  expect_code 3 "$rc" 'close acknowledgement without durable tab disappearance must not claim success'
-  [ -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'retained-tab case did not exercise acknowledged closure'
-  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'verification failure must not type or create'; fi
-  rm "$ORCA_PROOF_DIR/pane-closed"
+  expect_code 3 "$rc" 'a bare frame cannot authorize even a pane-only close'
+  [ ! -e "$ORCA_PROOF_DIR/pane-closed" ] || fail 'unproven input received a pane-only close'
+  if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'missing primary witness must not type, close or create'; fi
   : > "$ORCA_PROOF_DIR/calls"
   out=$(bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_target "wt::$2" "$2" term-gone' _ "$ROOT" "$ORCA_PROOF_DIR" 2>&1); rc=$?
-  expect_code 3 "$rc" "a sole proven-empty leftover should close and allow a fresh seat: $out"
-  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'restore left the empty shell behind'
-  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'cleanup must never type probes or open competing terminals'; fi
-  rm "$ORCA_PROOF_DIR/closed"
+  expect_code 1 "$rc" "a sole shell without primary-input proof must retain and refuse restore: $out"
+  [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'restore closed a shell without primary-input proof'
+  if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'cleanup must not type, close or open competing terminals'; fi
   : > "$ORCA_PROOF_DIR/calls"
   out=$(ORCA_PROOF_PROMPT='$ unsaved draft' bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_restore_target "wt::$2" "$2" term-gone' _ "$ROOT" "$ORCA_PROOF_DIR" 2>&1); rc=$?
   expect_code 1 "$rc" 'unsaved shell input must refuse restore rather than close'
@@ -356,11 +398,11 @@ kind=secondmate
 harness=pi
 EOF
   out=$(bash "$ROOT/bin/fm-secondmate-stop.sh" seat 2>&1); rc=$?
-  expect_code 0 "$rc" "stop must close a proven empty Orca endpoint: $out"
-  [ -e "$ORCA_PROOF_DIR/closed" ] || fail 'secondmate stop left its proven-empty terminal open'
+  expect_code 0 "$rc" "stop must record the stopped agent while retaining its unproven shell: $out"
+  [ ! -e "$ORCA_PROOF_DIR/closed" ] || fail 'secondmate stop closed an unproven shell'
   [ -f "$FM_HOME/state/.secondmate-stopped-seat" ] || fail 'stop lost the durable captain-stop record'
-  if grep -Eq 'terminal (send|create)' "$ORCA_PROOF_DIR/calls"; then fail 'stop cleanup must never type a probe or open a new terminal'; fi
-  pass 'create records PID/birth; restore and stop close only a proven empty shell, never unsaved input'
+  if grep -Eq 'terminal (send|create|close)' "$ORCA_PROOF_DIR/calls"; then fail 'stop cleanup must not type, close or open a new terminal'; fi
+  pass 'create records PID/birth; restore refuses and stop retains shells without positive primary-input evidence'
   exit 0
 fi
 T=$(fm_test_tmproot fm-orca-agent-check)
@@ -557,7 +599,7 @@ pid=
 out=$(check term-exact claude "$session"); rc=$?
 expect_code 1 "$rc" "a dead process must not count: $out"
 pass 'kernel liveness requires a live process on the exact handle/session; owner resume rebinds without starting a copy'
-python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --cleanup-proof || fail 'read-only restore and stop proof'
+TERM=xterm-256color FM_TEST_SHELL=/bin/bash python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --cleanup-proof || fail 'read-only restore and stop proof'
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real PTY shell proof'
 FM_TEST_SHELL=/bin/bash python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --shell-proof || fail 'real bash login shell proof'
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --foreground-proof || fail 'foreground refusal proof'
