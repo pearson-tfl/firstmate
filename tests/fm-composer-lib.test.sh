@@ -1526,7 +1526,7 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
 # Only the live composer/footer rows are retained; the user path is anonymized.
 test_agy_stop_step_skips_background_task_panel() {
   local screen caps typed out harness
-  screen=$(< "$ROOT/tests/fixtures/agy-background-task.txt")
+  screen=$(< "$ROOT/tests/fixtures/agy-background-task.screen")
   typed=${screen/$'\n>\n'/$'\n> keep this draft\n||\n'}
   for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
