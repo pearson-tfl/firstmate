@@ -2893,30 +2893,65 @@ SH
 test_secondmate_respawn_finds_its_native_session_beside_a_foreign_pane
 test_spawn_orca_secondmate_opens_terminal_in_home foreign-shell
 test_pin_loss_alerts_once_without_changing_orca_placement() {
-  local home out rc count
+  local home out rc count store
   orca_case pin-loss
   home="$CASE_DIR/home"
   mkdir -p "$home/state"
-  printf 'true\n' > "$CASE_DIR/pinned"
+  HOME="$home" XDG_CONFIG_HOME="$home/.config" python3 "$ROOT/tests/orca-state-fixture.py" wt-seat pin-tab pin-preserved || fail 'seed pinned profile-store fixture'
+  store=$(find "$home" -name profile-state.db -print)
+  [ -f "$store" ] || fail 'must seed one isolated profile store'
   cat > "$FB/orca" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_ORCA_LOG"
 case "$1 $2" in
-  'worktree show') printf '{"ok":true,"result":{"worktree":{"id":"wt-seat","isPinned":%s}}}\n' "$(cat "$FM_PIN_FILE")" ;;
+  'worktree show') python3 - "$FM_PIN_STORE" "${4#id:}" <<'PY'
+import json,sqlite3,sys
+from pathlib import Path
+c=sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True)
+row=c.execute('SELECT payload FROM profile_state_document_parts WHERE domain=? AND part_key=?',
+              ('worktreeMeta',json.dumps([sys.argv[2]]))).fetchone()
+assert row is not None
+print(json.dumps({'ok':True,'result':{'worktree':{'id':sys.argv[2],**json.loads(row[0])}}}))
+c.close()
+PY
+    ;;
   'orchestration send') printf '{"ok":true,"result":{"message":{"id":"pin-alert"}}}\n' ;;
   *) exit 1 ;;
 esac
 SH
   chmod +x "$FB/orca"
-  out=$(PATH="$FB:$PATH" FM_HOME="$home" FM_PIN_FILE="$CASE_DIR/pinned" FM_ORCA_LOG="$LOG" \
-    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_pin_begin wt-seat seat; echo false > "$2"; fm_backend_orca_pin_end; fm_backend_orca_pin_end' _ "$ROOT" "$CASE_DIR/pinned" 2>&1); rc=$?
+  out=$(PATH="$FB:$PATH" FM_HOME="$home" FM_PIN_STORE="$store" FM_ORCA_LOG="$LOG" \
+    HOME="$home" XDG_CONFIG_HOME="$home/.config" bash -c '
+      . "$1/bin/backends/orca.sh"
+      fm_backend_orca_pin_begin wt-seat seat
+      [ "$FM_ORCA_PIN_BEFORE" = true ] || exit 1
+      fm_backend_orca_pin_end
+      fm_backend_orca_pin_end
+      [ ! -d "$FM_HOME/state/inbox" ] || exit 1
+      fm_backend_orca_cli worktree show --worktree id:wt-seat --json > "$2/preserved.json" || exit 1
+      python3 "$1/tests/orca-state-fixture.py" wt-seat pin-tab pin-lost || exit 1
+      fm_backend_orca_pin_end
+      fm_backend_orca_pin_end
+      fm_backend_orca_cli worktree show --worktree id:wt-seat --json > "$2/lost.json" || exit 1
+      fm_backend_orca_cli worktree show --worktree id:wt-john-first --json > "$2/john-first.json"
+    ' _ "$ROOT" "$CASE_DIR" 2>&1); rc=$?
   expect_code 0 "$rc" "pin loss should raise alerts without mutation: $out"
+  python3 - "$CASE_DIR" <<'PY' || fail 'profile-store pin/order snapshots must match the declared states'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+def worktree(name):
+    return json.loads((p/name).read_text())['result']['worktree']
+assert worktree('preserved.json') == {'id':'wt-seat','isPinned':True,'sortOrder':20}
+assert worktree('lost.json') == {'id':'wt-seat','isPinned':False,'sortOrder':20}
+assert worktree('john-first.json') == {'id':'wt-john-first','isPinned':True,'sortOrder':10}
+PY
   count=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "one loss must yield exactly one durable alert, got $count: $out; calls=$(cat "$LOG")"
   [ "$(grep -c 'orchestration send --to bot:firstmate --type status' "$LOG")" = 1 ] || fail 'bot must receive the same loss exactly once'
   assert_not_contains "$(cat "$LOG")" 'worktree set' 'pin checks must not mutate pin/order metadata'
   assert_not_contains "$(cat "$LOG")" 'terminal switch' 'pin checks must not switch focus'
-  pass 'pin snapshots alert the supervising home and bot once per loss without changing placement'
+  pass 'profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss'
 }
 
 test_orca_doorbell_requires_a_listed_agent() {

@@ -46,5 +46,13 @@ if mode == 'ambiguous-part':
               ('workspaceSession', json.dumps(('tabsByWorktree', workspace), separators=(',', ':')), '[]'))
 if mode == 'unknown-version':
     c.execute('UPDATE profile_state_document_parts_meta SET domain_version=42')
+if mode in ('pin-preserved', 'pin-lost'):
+    c.execute('INSERT OR REPLACE INTO profile_state_document_parts_meta VALUES (?,?)', ('worktreeMeta', 1))
+    for identity, metadata in {
+        'wt-john-first': {'isPinned': True, 'sortOrder': 10},
+        workspace: {'isPinned': mode == 'pin-preserved', 'sortOrder': 20},
+    }.items():
+        c.execute('INSERT OR REPLACE INTO profile_state_document_parts VALUES (?,?,?)',
+                  ('worktreeMeta', json.dumps([identity]), json.dumps(metadata)))
 c.commit()
 c.close()
