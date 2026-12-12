@@ -451,9 +451,9 @@ fm_control_backend_exit_supported() {  # <backend>
 # relaunch promises. So t3code has no replacement to launch and a relaunch
 # is refused before anything is stopped (docs/t3code-backend.md "Active
 # limits"). zellij, cmux, and paseo never reach this table: they fail
-# fm_control_backend_state_verified first. An Orca relaunch adopts a proven
-# idle shell in the recorded terminal, or creates a fresh terminal when that
-# endpoint is gone.
+# fm_control_backend_state_verified first. After preflight, an Orca relaunch
+# removes the recorded proven-empty tab before replacement; an unproven tab
+# refuses replacement, and a proven-gone endpoint gets a fresh terminal.
 fm_control_backend_relaunch_supported() {  # <backend>
   case "${1-}" in
     tmux|herdr|rex|orca) return 0 ;;

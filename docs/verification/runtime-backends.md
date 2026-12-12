@@ -3155,16 +3155,13 @@ PATH=/usr/local/bin:$PATH bash bin/fm-test-run.sh tests/fm-backend-orca.test.sh 
 
 The Orca transport is synthetic; compiled native test processes carry real kernel handle, harness and session facts.
 The secondmate spawn executable selects the recorded seat among foreign panes, recognizes its exact native session after a handle change, and refuses a different session, a different harness or an unrelated sole plain shell without sending input or rebinding metadata.
-At that checkpoint, owner resume also restored its recorded idle shell beside an unrelated PTY login shell sharing its cwd.
-The selected shell's children or session peers still refuse; a separate terminal session is not a cwd-based identity conflict.
-Current restored-shell cleanup is covered by [read-only empty-shell cleanup](#orca-read-only-empty-shell-cleanup), replacing the earlier nonce-based check and removing the old tab before replacement rather than reusing it.
-Historical representative output:
+The selected shell's children or session peers refuse; a separate terminal session is not a cwd-based identity conflict.
+Restored-shell cleanup and replacement are verified under [read-only empty-shell cleanup](#orca-read-only-empty-shell-cleanup).
+Representative identity-guard output:
 
 ```text
 ok - secondmate respawn finds its exact native session among foreign panes and refuses other harnesses/sessions
 ok - secondmate respawn refuses the unrelated sole shell by name, leaving identity and input untouched
-ok - owner resume refuses an unrecognized sole shell without rebinding metadata or sending input
-ok - spawn and owner resume adopt their historical shell without probes, preserving a same-cwd shell with unsaved input
 ok - real PTY login shell accepts idle history and ignores separate terminal sessions; wrong tty/cwd and background children refuse
 ```
 
