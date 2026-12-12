@@ -2791,7 +2791,7 @@ _fm_composer_agy_empty_region() {  # <prepared-screen>
       if ! fm_composer_idle_matches "$trimmed" "$FM_COMPOSER_SHORTCUTS_FOOTER_RE_DEFAULT" sensitive; then
         case "$trimmed" in
           'Ultra · gemini-'*' · ctx '*) ;;
-          '~/'*'Gemini '*' · '*) ;;
+          \~/*'Gemini '*' · '*) ;;
           *) return 1 ;;
         esac
       fi

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Live drift guard for the Antigravity CLI adapter's vendor-controlled surface:
-# process name, trust dialog, rendered busy/interrupt/exit behavior.
+# process name, trust dialog, rendered busy/interrupt/exit behavior, and the
+# stop-scope composer while a real shell task remains in the background.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
 set -u
 
@@ -9,19 +10,35 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGY_BIN=$(command -v agy 2>/dev/null || true)
+AGY_VERSION=unavailable
 REAL_TMUX=$(command -v tmux 2>/dev/null || true)
 LAB=
+WORKSPACE=
+background_pid=
 SOCKET="fm-agy-signals-$$"
 SESSION=agy-signals
 TARGET="$SESSION:agy"
 
 cleanup() {
+  # Only signal the task created by this guard, with its unique script path
+  # still in argv; a missing or reused pid must never target another process.
+  if [ -n "$WORKSPACE" ] && [ -f "$WORKSPACE/background.pid" ]; then
+    read -r background_pid < "$WORKSPACE/background.pid" || true
+    case "$background_pid" in
+      ''|*[!0-9]*) ;;
+      *)
+        case "$(ps -p "$background_pid" -o command= 2>/dev/null)" in
+          *"$WORKSPACE/firstmate-guard-background.sh"*) kill "$background_pid" 2>/dev/null || true ;;
+        esac
+        ;;
+    esac
+  fi
   [ -n "$REAL_TMUX" ] && "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
   [ -z "$LAB" ] || rm -rf -- "$LAB"
 }
 
 fail() {
-  printf 'not ok - %s\n' "$1" >&2
+  printf 'not ok - agy %s: %s\n' "$AGY_VERSION" "$1" >&2
   cleanup
   exit 1
 }
@@ -32,6 +49,8 @@ pass() {
 
 fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy tmux
 [ -n "$AGY_BIN" ] || fail "agy is not installed"
+AGY_VERSION=$("$AGY_BIN" --version 2>/dev/null) || fail "could not read the harness version"
+printf '# agy version=%s\n' "$AGY_VERSION"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-signals.XXXXXX") || fail "could not create the isolated agy lab"
 trap cleanup EXIT
@@ -55,7 +74,7 @@ cp -R "$HOME/.gemini" "$AGY_HOME/.gemini" || fail "could not stage the throwaway
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
 
-"$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -c "$WORKSPACE" \
+"$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -x 160 -y 40 -c "$WORKSPACE" \
   || fail "could not start the isolated tmux server"
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n agy -c "$WORKSPACE" \
   || fail "could not open the isolated agy window"
@@ -204,6 +223,60 @@ sleep 1
 [ "$(stop_read fm_composer_classify_screen)" = empty ] \
   || fail "agy $("$AGY_BIN" --version 2>/dev/null): one Ctrl+U did not clear the typed doorbell"
 pass "fm-control's stop step reads the real agy box and Ctrl+U clears a doorbell"
+
+# Keep a genuine tool-owned background task alive, not a fabricated panel in
+# model output. The pid is independent evidence that the task remains running;
+# cleanup checks its unique argv before signalling it, even if agy exits early.
+cat > "$WORKSPACE/firstmate-guard-background.sh" <<'BACKGROUND'
+#!/usr/bin/env bash
+sleep 600 &
+child=$!
+trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true' EXIT
+trap 'exit 0' HUP INT TERM
+printf '%s\n' "$$" > "$(dirname "$0")/background.pid"
+wait "$child"
+BACKGROUND
+background_prompt="Run bash '$WORKSPACE/firstmate-guard-background.sh' with the shell tool's background-task mode, not shell '&'. Leave that task running, do not poll or wait for it, and immediately reply exactly BACKGROUND_GUARD_STARTED."
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "$background_prompt" \
+  || fail "could not type the background-task prompt"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter \
+  || fail "could not submit the background-task prompt"
+panel_re='^[[:space:]]*●[[:space:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\].+[[:space:]]running[[:space:]]*$'
+panel_settled=
+for _ in $(seq 1 480); do
+  screen=$(capture)
+  if [ -f "$WORKSPACE/background.pid" ] \
+    && printf '%s\n' "$screen" | grep -Eq "$panel_re" \
+    && [ "$(stop_read fm_composer_classify_screen)" = empty ]; then
+    panel_settled=1
+    break
+  fi
+  sleep 0.5
+done
+[ -n "$panel_settled" ] || fail "the real background-task panel never settled with an empty stop-scope composer"
+read -r background_pid < "$WORKSPACE/background.pid" || fail "could not read the scratch task pid"
+case "$background_pid" in ''|*[!0-9]*) fail "invalid scratch task pid" ;; esac
+kill -0 "$background_pid" 2>/dev/null || fail "the scratch background task already stopped"
+content=$(stop_read fm_composer_extract_selected_content) \
+  || fail "could not extract the empty composer above the real task panel"
+[ -z "$content" ] || fail "the background-task panel leaked into empty composer extraction"
+background_draft='keep this background-panel draft'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "$background_draft" \
+  || fail "could not type the background-panel draft"
+sleep 1
+[ "$(stop_read fm_composer_classify_screen)" = pending ] \
+  || fail "the draft above the running task panel did not read pending"
+[ "$(stop_read fm_composer_extract_selected_content | tr -d '[:space:]')" = "$(printf '%s' "$background_draft" | tr -d '[:space:]')" ] \
+  || fail "the running task panel changed the extracted draft"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" C-u \
+  || fail "could not clear the background-panel draft"
+sleep 1
+[ "$(stop_read fm_composer_classify_screen)" = empty ] \
+  || fail "Ctrl+U did not restore the empty composer above the running task panel"
+kill -0 "$background_pid" 2>/dev/null || fail "the background task stopped before the panel checks completed"
+printf '%s\n' "$(capture)" | grep -Eq "$panel_re" \
+  || fail "the running task panel vanished during the composer checks"
+pass "agy $AGY_VERSION: real running background panel preserves empty/pending/cleared stop-scope composer and extraction"
 
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "/quit" \
   || fail "could not type the agy exit command"

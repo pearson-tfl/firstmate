@@ -54,7 +54,21 @@ empty
 ```
 
 `bash bin/fm-test-run.sh tests/fm-composer-lib.test.sh` refreshes the portable regression using the full viewport and composer/footer fixtures, including styled drafts with nested glyphs or boxes, ambiguous pasted rules, unproved task panels, unsafe empty-extraction refusal, missing prompt proof, cursor and cursorless profiles, locale independence, and unchanged non-agy scopes.
-The existing opt-in agy harness-signal guard is documented in the [agy verification record](agy.md#refreshing-this-record).
+The opt-in agy harness-signal guard also passed on 2026-12-12 on macOS arm64 with agy 1.5.30 and tmux 3.7b in its own disposable session.
+It kept a real background shell task alive while checking empty, typed, and cleared stop-scope composer states and extraction, without touching any standing seat.
+Refresh that version-reporting vendor drift check with:
+
+```sh
+FM_AGY_SIGNALS_LIVE=1 bash bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
+```
+
+```text
+# agy version=1.5.30
+ok - agy 1.5.30: real running background panel preserves empty/pending/cleared stop-scope composer and extraction
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=68916
+```
+
+The [agy verification record](agy.md#refreshing-this-record) owns the guard's remaining adapter checks.
 
 ## Orca agy secondmate recovery
 
