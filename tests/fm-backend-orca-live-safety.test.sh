@@ -37,6 +37,7 @@ make_fake() {
   mkdir -p "$dir/bin" "$dir/state"
   printf '%s\n' "$mode" > "$dir/state/mode"
   printf 'rt-scratch\n' > "$dir/state/runtime-id"
+  printf '%s\n' "$$" > "$dir/state/create-process-id"
   cat > "$dir/bin/orca" <<'FAKE'
 #!/usr/bin/env bash
 set -u
@@ -127,7 +128,7 @@ case "$cmd" in
       spawn-picker) printf '(0) + andrew-new-website: 1 windows\n(1) + firstmate: 29 windows\n' > "$S/screen" ;;
     esac
     printf '%s' "$worktree" > "$S/term-worktree"
-    printf '{"ok":true,"result":{"terminal":{"handle":"term_fake"}}}\n'
+    printf '{"ok":true,"result":{"terminal":{"handle":"term_fake","executionHostId":"local","processId":%s}}}\n' "$(cat "$S/create-process-id")"
     ;;
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"term_fake","worktreeId":"%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$(cat "$S/term-worktree")"

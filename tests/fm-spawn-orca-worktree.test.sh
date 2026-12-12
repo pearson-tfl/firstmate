@@ -35,6 +35,7 @@ TMP_ROOT=$(fm_test_tmproot fm-spawn-orca-worktree)
 make_orca_fakebin() {
   local dir=$1 fb
   fb=$(fm_fakebin "$dir")
+  printf '%s\n' "$$" > "$dir/create-process-id"
   cat > "$fb/orca" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -62,12 +63,12 @@ case "$1 $2" in
     printf '%s\n' "$name" > "$DIR/worktree-name"
     mkdir -p "$DIR/orca-worktrees"
     git -C "$DIR/project" worktree add --quiet -b "orca-$name" "$wt" >&2 || exit 1
-    printf '{"ok":true,"result":{"worktree":{"id":"wt-%s","path":"%s"}}}\n' "$name" "$wt"
+    printf '{"ok":true,"result":{"worktree":{"id":"wt-%s::%s","path":"%s"}}}\n' "$name" "$wt" "$wt"
     exit 0
     ;;
   "terminal create")
     touch "$DIR/terminal-created"
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-1"}}}\n'
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","executionHostId":"local","processId":%s}}}\n' "$(cat "$DIR/create-process-id")"
     exit 0
     ;;
   "terminal read")
@@ -82,7 +83,8 @@ case "$1 $2" in
     ;;
   "terminal show")
     name=$(cat "$DIR/worktree-name")
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","worktreeId":"wt-%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$name"
+    case "$name" in *::*) identity="wt-$name" ;; *) identity="wt-$name::$DIR/orca-worktrees/$name" ;; esac
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","worktreeId":"%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$identity"
     exit 0
     ;;
   "agent list")

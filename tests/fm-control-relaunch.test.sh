@@ -4427,6 +4427,7 @@ make_move_orca_stub() {  # <case-dir> <home> [seat-handle]
   local dir=$1 seat=${3:-term-seat}
   printf '%s' "$2" > "$dir/fake/orca-home"
   printf '%s' "$seat" > "$dir/fake/orca-seat"
+  printf '%s\n' "$$" > "$dir/fake/orca-create-process-id"
   cat > "$dir/agent.c" <<'C'
 #include <unistd.h>
 int main(void) { sleep(120); return 0; }
@@ -4443,7 +4444,7 @@ case "$1 $2" in
   'repo show') exit 1 ;;
   'repo add') ok '{"repo":{"id":"repo-home","kind":"folder"}}' ;;
   'worktree show') ok "{\"worktree\":{\"id\":\"repo-home::$home\",\"path\":\"$home\"}}" ;;
-  'terminal create') : > "$D/orca-created"; ok "{\"terminal\":{\"handle\":\"$seat\"}}" ;;
+  'terminal create') : > "$D/orca-created"; ok "{\"terminal\":{\"handle\":\"$seat\",\"executionHostId\":\"local\",\"processId\":$(cat "$D/orca-create-process-id")}}" ;;
   'terminal read')
     if [ -f "$D/orca-exited" ]; then ok '{"terminal":{"status":"exited","source":"screen","tail":[]}}'
     elif [ -f "$D/orca-agent.pid" ] && kill -0 "$(cat "$D/orca-agent.pid")" 2>/dev/null \
