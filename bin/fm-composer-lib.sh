@@ -281,9 +281,8 @@ fm_composer_stop_scope() {
 }
 
 # _fm_composer_stop_text: in the stop scope, the separator pair's content. For
-# agy it drops only the leading `>` and keeps all other non-blank content,
-# including styled text and nested shapes; only a sole bare `>` proves empty.
-# It fails without that leading prompt proof.
+# agy it drops agy's leading `>` and fails when the first non-blank row does
+# not lead with it, because that is not agy's composer.
 _fm_composer_stop_text() {  # <screen> <styled>
   local screen=$1 styled=$2 row raw content joined='' seen=0
   [ "$FM_COMPOSER_HARNESS" = agy ] || seen=1
@@ -291,7 +290,7 @@ _fm_composer_stop_text() {  # <screen> <styled>
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
     # Borderless, so no side-border strip: a typed `||` row stays text.
-    if [ "$styled" = 1 ] && [ "$FM_COMPOSER_HARNESS" != agy ]; then
+    if [ "$styled" = 1 ]; then
       content=$(printf '%s\n' "$raw" | fm_composer_strip_ghost)
     else
       content=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
@@ -1129,23 +1128,10 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH=
   local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
-  local agy_stop=0 pi_first_content='' agy_panel_rows_proven=1 agy_rule=''
-  local agy_task_row='^●[[:space:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:space:]]+.+[[:space:]]running$'
-  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then agy_stop=1; fi
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
   pi_max=$FM_COMPOSER_PI_MAX_LINES
   case "$pi_max" in ''|*[!0-9]*|0) pi_max=8 ;; esac
-  if [ "$agy_stop" = 1 ]; then
-    # Transcript rules can be narrower than the live full-width composer.
-    # Only rules matching the bottom rule may bound agy's stop-scope input.
-    while IFS= read -r probe; do
-      fm_composer_normalize_trim_var probe
-      if _fm_composer_pi_separator_row "$probe"; then agy_rule=$probe; fi
-    done <<EOF
-$pane
-EOF
-  fi
   while IFS= read -r line; do
     indent=${line%%[![:space:]]*}
     left_stripped="${line#"${line%%[![:space:]]*}"}"
@@ -1187,18 +1173,9 @@ EOF
     # Pi separator rows: a solid `─` rule at least 8 columns wide. A separator
     # closes the preceding candidate and immediately opens the next, so an
     # earlier transcript rule can never outrank the live bottom composer pair.
-    # In agy's stop scope, retain a `>` pair only across proven background
-    # task panels (agy 1.5.30: bullet, timestamp, task, running). Any other
-    # later pair is ambiguous: a pasted rule could have split a real draft.
-    if _fm_composer_pi_separator_row "$trimmed" \
-       && { [ "$agy_stop" = 0 ] || [ "$trimmed" = "$agy_rule" ]; }; then
+    if _fm_composer_pi_separator_row "$trimmed"; then
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
-      if [ "$agy_stop" = 1 ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ]; then
-        if [ "$agy_panel_rows_proven" != 1 ] || [ -z "$pi_first_content" ]; then
-          FM_COMPOSER_SCAN_PI_PAIR_VALID=0
-        fi
-      elif [ "$pi_open" -ge 0 ] \
-         && { [ "$agy_stop" = 0 ] || [[ "$pi_first_content" = '>'* ]]; }; then
+      if [ "$pi_open" -ge 0 ]; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
         FM_COMPOSER_SCAN_PI_OPEN=$pi_open
         FM_COMPOSER_SCAN_PI_CLOSE=$row
@@ -1212,17 +1189,11 @@ EOF
       fi
       pi_open=$row
       pi_lines=0
-      pi_first_content=''
-      agy_panel_rows_proven=1
       pi_glyph_row=-1
       pi_glyph=''
     else
       if [ "$pi_open" -ge 0 ]; then
         pi_lines=$((pi_lines + 1))
-        [ -n "$pi_first_content" ] || pi_first_content=$trimmed
-        if [ "$agy_stop" = 1 ] && [ -n "$trimmed" ] && ! [[ "$trimmed" =~ $agy_task_row ]]; then
-          agy_panel_rows_proven=0
-        fi
         if [ "$pi_glyph_row" -lt 0 ] && [ "$row_glyph_row" -ge 0 ]; then
           pi_glyph_row=$row_glyph_row
           pi_glyph=$row_glyph
@@ -1417,11 +1388,6 @@ EOF
 $pane
 EOF
   if [ -n "$cy" ] && [ "$top" -ge 0 ] && [ "$top" -lt "$cy" ]; then
-    FM_COMPOSER_SCAN_UNSAFE=1
-  fi
-  if [ "$agy_stop" = 1 ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
-     && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" != 1 ]; then
-    # Ambiguity must block extraction and alternate envelopes as well as pi.
     FM_COMPOSER_SCAN_UNSAFE=1
   fi
 }
@@ -2112,16 +2078,6 @@ _fm_composer_select_cursorless() {  # <plain> <caps>
   FM_COMPOSER_SELECTED_FIRST=-1
   FM_COMPOSER_SELECTED_LAST=-1
   FM_COMPOSER_SELECTED_AMBIG=0
-  [ "$FM_COMPOSER_SCAN_UNSAFE" = 0 ] || return 1
-  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then
-    # The proven agy pair owns its whole region, never a nested candidate.
-    [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
-      && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || return 1
-    FM_COMPOSER_SELECTED_KIND=pi
-    FM_COMPOSER_SELECTED_FIRST=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
-    FM_COMPOSER_SELECTED_LAST=$((FM_COMPOSER_SCAN_PI_CLOSE - 1))
-    return 0
-  fi
   if _fm_composer_locate_footer_zone "$plain"; then footer=1; fi
   if [ "$FM_COMPOSER_SCAN_BOX_BOTTOM" -ge 0 ]; then
     generic=$FM_COMPOSER_SCAN_BOX_BOTTOM
@@ -2502,17 +2458,6 @@ EOF
   fi
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
-  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then
-    if ! _fm_composer_select_cursorless "$plain" "$caps" \
-       || { [ -n "$cy" ] \
-            && { [ "$cy" -lt "$FM_COMPOSER_SELECTED_FIRST" ] \
-                 || [ "$cy" -gt "$FM_COMPOSER_SELECTED_LAST" ]; }; }; then
-      printf 'unknown'
-    else
-      _fm_composer_pi_verdict "$screen" "$styled" "$has_identity" "$identity"
-    fi
-    return 0
-  fi
   # The lazy Cortex identity pass: only a caller that asked for it
   # (cortex=ask), has not yet supplied an identity, and sees a titled rounded
   # glyph box as its selected shape needs the probe; every other read keeps
