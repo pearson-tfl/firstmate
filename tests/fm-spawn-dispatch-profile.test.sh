@@ -2632,6 +2632,10 @@ SH
     encoded="$CASE_DIR/encoded-prompt"
     prompt="$CASE_DIR/prompt"
     FM_ROLE_PROMPT="$envelope" PATH="$FAKEBIN_DIR:$PATH" bash -c "$launch" || fail "could not consume $kind launch command"
+    # The agy session override must not leak into another harness's argv.
+    if grep -Fxq -- --settings "$envelope" || grep -Fq showFeedbackSurvey "$envelope"; then
+      fail "codex $kind launch received agy's survey setting"
+    fi
     sed -n '/FIRSTMATE_OP: v1 launch-brief:/,$p' "$envelope" > "$encoded"
     "$ROOT/bin/fm-operational-input.sh" body < "$encoded" > "$prompt" ||
       fail "could not decode $kind launch-brief envelope"

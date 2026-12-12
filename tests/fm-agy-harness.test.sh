@@ -556,6 +556,10 @@ if [ "${1:-}" = models ]; then
   printf 'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n'
   exit 0
 fi
+if [ -n "${FM_FAKE_AGY_ARGV:-}" ]; then
+  printf '%s\0' "$@" > "$FM_FAKE_AGY_ARGV"
+  exit 0
+fi
 echo "fake agy must never execute" >&2
 exit 9
 SH
@@ -647,6 +651,22 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   assert_not_contains "$launch" "__AGYBIN__" "agy launch left its binary placeholder unsubstituted"
   assert_not_contains "$launch" "__MODELFLAG__" "agy launch left its model placeholder unsubstituted"
   assert_not_contains "$launch" "__BRIEF__" "agy launch left its brief placeholder unsubstituted"
+  # Execute the delivered command, not a re-parsed template: quoting must
+  # preserve the session-only JSON as one argument at the real CLI boundary.
+  FM_FAKE_AGY_ARGV="$CASE_DIR/argv" PATH="$FAKEBIN_DIR:$BASE_PATH" bash -c "$launch" \
+    || fail "agy launch command could not execute the argv-capture harness"
+  python3 - "$CASE_DIR/argv" <<'PY'
+import json, pathlib, sys
+args = pathlib.Path(sys.argv[1]).read_bytes().decode().split('\0')[:-1]
+assert args.count('--settings') == 1, f'expected one session override: {args}'
+settings = json.loads(args[args.index('--settings') + 1])
+assert settings == {'showFeedbackSurvey': False}, f'unexpected session settings: {settings}'
+assert args[args.index('--model') + 1] == 'gemini-3.8-flash-low'
+assert args[args.index('--effort') + 1] == 'low'
+assert '--dangerously-skip-permissions' in args
+assert 'Exercise Antigravity dispatch.' in args[args.index('--prompt-interactive') + 1]
+PY
+  expect_code 0 "$?" "agy launch must disable feedback surveys without changing its other arguments"
   meta="$HOME_DIR/state/$id.meta"
   assert_grep 'harness=agy' "$meta" "agy meta did not record its harness"
   assert_grep 'model=gemini-3.8-flash-low' "$meta" "agy meta did not record its model"
