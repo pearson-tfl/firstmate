@@ -238,7 +238,7 @@ test_composer_state_empty_box_with_elided_footer_gap() {
 }
 
 # The steering inbox can read held text above an elided Orca footer gap.
-# This reader does not submit it; Orca doorbells use native status mail.
+# This reader does not submit it; Orca doorbells type the constant line after a listed agent.
 test_task_inbox_reads_held_text_above_elided_footer_gap() {
   local out
   orca_case inbox-composer-text
@@ -3013,8 +3013,13 @@ case "$1 $2" in
       unreadable) exit 1 ;;
       *) printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n' ;;
     esac ;;
-  'orchestration send') printf '{"ok":true,"result":{"message":{"id":"steer"}}}\n' ;;
-  'terminal send') exit 1 ;;
+  'orchestration send')
+    # Live Orca 1.4.305 from a host-local job worker (no ORCA_TERMINAL_HANDLE):
+    # mail fails with no_active_sender_terminal. The doorbell must not depend
+    # on that path.
+    printf '{"ok":false,"error":{"code":"no_active_sender_terminal","message":"Could not determine the calling terminal"}}\n'
+    exit 1 ;;
+  'terminal send') printf '{"ok":true,"result":{"accepted":true}}\n' ;;
   *) exit 1 ;;
 esac
 SH
@@ -3022,18 +3027,21 @@ SH
   for mode in none unreadable working; do
     : > "$LOG"
     out=$(PATH="$FB:$PATH" FM_RING_AGENT="$mode" FM_ORCA_LOG="$LOG" \
-      bash -c '. "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-shell "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+      bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+        . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-shell "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
     if [ "$mode" = working ]; then
       expect_code 0 "$rc" "a listed live agent should receive its doorbell: $out"
-      assert_contains "$(cat "$LOG")" 'orchestration send --to term-shell' 'the live agent must receive its mail notification'
-      assert_not_contains "$(cat "$LOG")" 'terminal send' 'Orca mail must own the final live-agent guard'
+      assert_contains "$(cat "$LOG")" 'terminal send --terminal term-shell' 'the live agent must receive the doorbell in its terminal'
+      assert_contains "$(cat "$LOG")" '--enter' 'the doorbell must be submitted, not left untyped'
+      assert_contains "$(cat "$LOG")" 'Firstmate instruction waiting' 'the doorbell must carry the constant inbox line'
+      assert_not_contains "$(cat "$LOG")" 'orchestration send' 'native mail cannot wake a terminal TUI from a job worker'
     else
       expect_code 3 "$rc" "an unproven Orca shell must receive no doorbell ($mode): $out"
       assert_not_contains "$(cat "$LOG")" 'terminal send' 'no input without positive agent presence'
       [ -f "$rec" ] || fail 'a held ring must preserve the durable instruction'
     fi
   done
-  pass 'Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent'
+  pass 'Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent through terminal send'
 }
 
 test_pin_loss_alerts_once_without_changing_orca_placement

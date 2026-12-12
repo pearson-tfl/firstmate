@@ -134,7 +134,7 @@ Rows the shell printed between recorded agents are not recorded, so after a rela
 A proven close drops the terminal's recording; a terminal lost any other way, such as an Orca restart, leaves its bounded recording behind (code).
 The composer read declares those omitted blank rows to the shared classifier (`blanks=elided` in `bin/fm-composer-lib.sh`), so a known agent footer such as `? for shortcuts` that sat one blank row below an empty composer does not make it read stale, while a shell prompt or transcript below a stale composer still does; the steering inbox reads a held composer's text with the same declaration (fake Orca).
 Without a row limit that read is the viewport, so Orca serves the viewport-only read the Kimi trust gate requires (fake Orca); the interrupt screen checks do not rely on it, because it has never been verified with a real Devin or Command Code on it (code).
-An ordinary metadata-routed `fm-send.sh` steer becomes a durable instruction; [native doorbell delivery](#second-mate-seats) owns its Orca wake path (fake Orca).
+An ordinary metadata-routed `fm-send.sh` steer becomes a durable instruction; [doorbell delivery](#second-mate-seats) owns its Orca wake path (fake Orca).
 On the typed plane, `fm-send.sh` verifies composer clearance through the fleet-wide classifier in `bin/fm-composer-lib.sh`, retrying Enter without retyping when a slash popup first fills an argument placeholder (fake Orca).
 The composer read is the bottom rows of the drawn screen, so a stale startup banner cannot compete with the bottom-anchored composer (fake Orca).
 Orca's native draft field can veto an empty drawn composer when held text is absent from those rows (real Orca); malformed draft metadata reads `unknown` and cannot permit an exit (fake Orca).
@@ -173,7 +173,9 @@ Spawn refuses when Orca resolves the home to an entry at another path, and the n
 A refused seat spawn follows the [read-only empty-shell policy](#shell-ownership) and never removes the home (code).
 Retiring the second mate closes its terminal and never asks Orca to remove the home's entry (fake Orca).
 `fm-control.sh <seat> resume --backend orca` moves a seat onto Orca on its recorded session through this same seat-terminal path ([`agent-control.md`](agent-control.md) `resume`); a [real-Orca move](verification/runtime-backends.md#orca-second-mate-backend-move) from tmux kept the conversation (real Orca).
-Steering doorbells use Orca native status mail after positive listed-agent evidence, never PTY text or Enter, so an agent exiting between the check and delivery cannot leave shell input (real Orca).
+Steering doorbells type the constant inbox line into a listed Orca terminal in one `terminal send --enter` after positive listed-agent evidence (real Orca).
+Native orchestration mail is not that wake: a host-local job worker has no caller terminal (`no_active_sender_terminal` unless `--from` is set), and mail to `term_…` queues until a shell prompt while a TUI is running (real Orca).
+The doorbell's leading `: ` is the POSIX no-op if the agent exits between the listing and the send (code).
 The recovery sweep relaunches a seat that reads missing only when Orca reports its terminal exited, or still lists the home's entry with no live terminal in it, because the desktop app re-attaches terminals under new handles after a restart (code).
 A pane whose agents all name another valid session id is another seat's: it neither blocks that proof nor a restore, which opens a fresh terminal when no other candidate is left (real kernel process, synthetic Orca).
 When the recorded session already runs in another terminal of the home, that relaunch hands it to owner `resume` under the sweep's own control lock, which rebinds the record and starts nothing (real kernel process, synthetic Orca).

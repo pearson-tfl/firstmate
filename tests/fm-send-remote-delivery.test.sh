@@ -31,9 +31,10 @@
 #      inbox even past a pending composer and keeps its expectation armed.
 #   9. A remote secondmate whose host runs it as an Orca terminal still lands
 #      the durable remote inbox record, then the host delivers the constant
-#      inbox notice through native Orca status mail, never terminal input or
-#      a paired call from the parent; a failed doorbell never fails the send;
-#      a Herdr remote route never calls Orca.
+#      inbox notice by typing the constant doorbell into the listed terminal,
+#      never native orchestration mail or a paired call from the parent; a
+#      failed doorbell never fails the send; a Herdr remote route never calls
+#      Orca.
 #  10. The host-local launch and a remote spawn accept --backend orca rather
 #      than refusing it as Herdr-only.
 set -u
@@ -165,7 +166,10 @@ case "$1 $2" in
     else
       printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab:leaf","state":"working"}]}}\n'
     fi ;;
-  'terminal send') echo 'refusing PTY input from an inbox doorbell' >&2; exit 97 ;;
+  'terminal send') printf '{"ok":true,"result":{"accepted":true}}\n' ;;
+  'orchestration send')
+    printf '{"ok":false,"error":{"code":"no_active_sender_terminal"}}\n' >&2
+    exit 1 ;;
   *) printf '{"ok":true,"result":{"status":"accepted","requestId":"req-fake"}}\n' ;;
 esac
 exit 0
@@ -920,18 +924,23 @@ test_remote_orca_steer_lands_and_rings_host_doorbell() {
   esac
   printf '%s' "$body" | grep -Eq 'corr=[a-f0-9]{16}' \
     || fail "the remote Orca record must carry the marked request's corr token: $body"
-  # The host's own CLI delivers a native status notice, never a parent-side
-  # paired route or PTY text that could land in a shell after the agent exits.
-  assert_grep 'orchestration send --to term_rsm --type status' "$orca_log" \
-    "the host must notify its listed Orca agent through native status mail"
+  # The host's own CLI types the constant doorbell into the listed terminal.
+  # Native orchestration mail from the job worker fails without a caller
+  # terminal and does not wake a TUI; the `: ` prefix is the shell no-op if
+  # the agent exits between the listing and the send.
+  assert_grep 'terminal send --terminal term_rsm' "$orca_log" \
+    "the host must type the doorbell into its listed Orca terminal"
+  assert_grep '--enter' "$orca_log" \
+    "the Orca doorbell must be submitted in the same send"
   assert_grep 'Firstmate instruction waiting' "$orca_log" \
     "the Orca doorbell must carry the constant inbox line, not the steer payload"
   assert_no_grep '--environment' "$orca_log" "the Orca doorbell must be rung host-locally: $(cat "$orca_log")"
   assert_no_grep '--on' "$orca_log" "the Orca doorbell must not use the parent's paired route"
-  assert_no_grep 'terminal send' "$orca_log" "an inbox doorbell must never type into the remote PTY"
+  assert_no_grep 'orchestration send' "$orca_log" \
+    "an inbox doorbell must not use native mail that cannot wake a terminal TUI"
   assert_no_grep 'please report one status line' "$orca_log" \
     "the Orca doorbell must not carry the steer payload: $(cat "$orca_log")"
-  pass "fm-send remote: an Orca secondmate gets a durable inbox record and host-local native status notice"
+  pass "fm-send remote: an Orca secondmate gets a durable inbox record and host-local terminal doorbell"
 }
 
 test_remote_orca_doorbell_failure_still_delivers() {

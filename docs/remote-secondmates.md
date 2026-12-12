@@ -25,6 +25,7 @@ The remote second-mate agent defaults to the [Herdr backend](herdr-backend.md) i
 `--backend orca` is the paired-Orca exception: the host's own Orca runs the seat as a terminal, launched by the ordinary host-local Orca secondmate spawn, so the remote home's [worker account pin](configuration.md#worker-account-pin-configclaude-account-configpi-account) and the Firstmate environment (including the session-lock holder) apply.
 An Orca chat cannot carry either, because `orca agent launch` sets no environment and `orca account select` changes the whole host's login.
 Steers still land in the remote home's durable inbox over SSH, and the host rings that terminal with the ordinary doorbell, as it rings a Herdr pane.
+On `--backend orca` that ring is a host-local `terminal send --enter` of the constant doorbell into the listed terminal, not native orchestration mail: mail from the remote job worker has no caller terminal and does not wake a TUI.
 Marked replies and status still return through the existing parent-replies listener.
 Liveness never replaces an Orca-recorded remote seat with a Herdr pane.
 [`orca-backend.md`](orca-backend.md#active-limits) still refuses pointing this home's own Orca adapter at another machine.

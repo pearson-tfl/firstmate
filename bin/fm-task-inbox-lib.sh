@@ -439,9 +439,14 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
-# Ring best-effort. Orca requires a positively listed agent and uses native
-# status mail, never terminal input or Enter. Other backends use one liveness
-# pre-check, an advisory composer check and a minimal submit retry budget.
+# Ring best-effort. Orca requires a positively listed agent, then types the
+# doorbell in one `terminal send --enter`. Native orchestration mail cannot
+# wake a terminal TUI from a host-local job worker: without a caller terminal
+# it fails `no_active_sender_terminal`, and with `--from` it queues until a
+# shell prompt while a program is running. The doorbell's leading `: ` is the
+# POSIX no-op if the agent exits between the listing and the send. Other
+# backends use one liveness pre-check, an advisory composer check and a
+# minimal submit retry budget.
 # Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
 # that is not provably automation's own (the watcher re-rings later), 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead/missing or Orca
@@ -473,11 +478,9 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
       *) return 3 ;;
     esac
     line=$(fm_task_inbox_doorbell_line "$rec") || return 2
-    # Native Orca mail owns its final live-agent delivery guard. Firstmate
-    # never types this doorbell (or Enter) into an Orca PTY, even if the agent
-    # exits between our positive pre-check and the mail call.
-    fm_backend_orca_run_json fm_backend_orca_cli orchestration send --to "$target" \
-      --type status --subject 'Firstmate instruction waiting' --body "$line" --json >/dev/null 2>&1 || return 2
+    # Listed-agent proof is the live-agent guard. Type the doorbell in one
+    # send so a running TUI receives it; `: ` keeps a raced shell a no-op.
+    fm_backend_orca_send_text_line "$target" "$line" >/dev/null 2>&1 || return 2
     return 0
   fi
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
