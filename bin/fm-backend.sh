@@ -797,7 +797,7 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
   # The adapter verifies its handle, workspace, tty and kernel birth identity.
   # shellcheck disable=SC2034
   FM_BACKEND_ORCA_SHELL_RECORD=${meta%.meta}.orca-shell.json
-  FM_BACKEND_ORCA_PROCESS_RECORD=${meta%.meta}.orca-process.json
+  export FM_BACKEND_ORCA_PROCESS_RECORD=${meta%.meta}.orca-process.json
   return 0
 }
 

@@ -408,6 +408,7 @@ fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]
   : > "$marker"
 )
 
+# shellcheck disable=SC2031 # seat_alert's subshell deliberately keeps its FM_HOME default local
 fm_backend_orca_alert_clear() {  # <kind> <identity>
   local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key
   [ -n "${FM_STATE_OVERRIDE:-${FM_HOME:-}}" ] && [ -d "$state" ] || return 0
