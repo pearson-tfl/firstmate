@@ -1130,8 +1130,8 @@ test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity() {
   proj="$TMP_ROOT/rebind-$mode-project"; wt="$TMP_ROOT/rebind-$mode-wt"
   home="$TMP_ROOT/rebind-$mode-home"
   state="$home/state"; data="$home/data"; config="$home/config"
-  recorded=term-stale; attempts=1
-  if [ "$mode" = recorded ]; then recorded=term-live; attempts=2; fi
+  recorded='term-stale'; attempts=1
+  if [ "$mode" = recorded ]; then recorded='term-live'; attempts=2; fi
   fm_git_worktree "$proj" "$wt" "fm/$id"
   mkdir -p "$data/$id" "$state" "$config"
   write_spawn_brief "$data" "$id"
