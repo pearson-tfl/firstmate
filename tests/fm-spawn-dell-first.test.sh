@@ -54,7 +54,29 @@ printf 'probed\n' >> "$FM_TEST_PROBE_LOG"
 printf '%s\n' "$host" >> "$FM_TEST_PROBE_LOG.hosts"
 cat "$reading"
 SH
-  chmod +x "$FAKEBIN/uname" "$FAKEBIN/ssh"
+  cat > "$FAKEBIN/hostname" <<'SH'
+#!/bin/sh
+printf '%s\n' "${FM_TEST_HOSTNAME:-mac-fixture}"
+SH
+  chmod +x "$FAKEBIN/uname" "$FAKEBIN/hostname" "$FAKEBIN/ssh"
+  mkdir -p "$CASE_DIR/pysite"
+  cat > "$CASE_DIR/pysite/sitecustomize.py" <<'PY'
+import os
+from pathlib import Path
+
+def getloadavg():
+    seen = Path(os.environ['FM_TEST_PROBE_LOG'] + '.load')
+    value = os.environ.get('FM_TEST_LOAD', '1')
+    if seen.exists():
+        value = os.environ.get('FM_TEST_LATE_LOAD', value)
+    with seen.open('a') as log:
+        log.write(value + '\n')
+    if value == 'unreadable':
+        raise OSError('fixture load read failed')
+    return float(value), 0.0, 0.0
+
+os.getloadavg = getloadavg
+PY
   printf '%s\n' "$ROOM" > "$READING"
   printf '%s\n' 'dell-v100 arch: missing none; gaps plaud (reasons in /x/tools.json)' > "$TOOLS_LINE"
   AHR_DIR="$HOME_DIR/user-home/Code/Agent-Harness-Reconfig"
@@ -101,7 +123,8 @@ PY
 }
 
 spawn() {
-  FM_TEST_PROBE_LOG="$PROBE_LOG" FM_TEST_DELL_READING="$READING" \
+  PYTHONPATH="$CASE_DIR/pysite" \
+    FM_TEST_PROBE_LOG="$PROBE_LOG" FM_TEST_DELL_READING="$READING" \
     FM_TEST_TOOLS_LINE="$TOOLS_LINE" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
     FM_TEST_HETZ_READING="$CASE_DIR/hetz.json" FM_TEST_HETZ_TOOLS="$CASE_DIR/hetz-tools.line" \
     fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN" "$@"
@@ -159,6 +182,74 @@ hosts_probed() {
   [ "$(tr '\n' ' ' < "$PROBE_LOG.hosts" 2>/dev/null)" = "$1" ] ||
     fail "hosts probed: '$(tr '\n' ' ' < "$PROBE_LOG.hosts" 2>/dev/null)', wanted '$1'"
 }
+
+make_case dell-hetz-room
+two_hosts
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 ship)
+STATUS=$?
+refused 'hetzner-ax102 has room'
+assert_contains "$OUT" 'fm-backlog-handoff.sh hetzmate dell-hetz-room' 'Dell launch names the Hetzner helper'
+hosts_probed 'hetzner-ax102 '
+pass 'a Dell home sends work to its Hetzner helper before launching locally'
+
+make_case dell-no-hetz
+rm -r "$HOME_DIR/user-home/Code"
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=11.99 ship)
+STATUS=$?
+expect_code 0 "$STATUS" "Dell launch without a Hetzner helper should work: $OUT"
+[ "$(tr '\n' ' ' < "$PROBE_LOG.load")" = '11.99 11.99 ' ] || fail 'local load was not freshly checked at admission and launch'
+[ -s "$LAUNCH_LOG" ] || fail 'Dell fallback did not launch'
+[ ! -e "$PROBE_LOG" ] || fail 'Dell fallback probed itself'
+! grep -q '^mac_reason=' "$HOME_DIR/state/$ID.meta" || fail 'Dell fallback wrote mac_reason'
+pass 'a Dell home without a Hetzner helper launches locally without the AHR checkout'
+
+for load in 12 26; do
+  make_case "dell-load-$load"
+  OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=$load ship --mac-reason 'Mac-only files ~/Documents/x')
+  STATUS=$?
+  refused 'Dell 1-minute load'
+  logged 'refused:'
+done
+pass 'Dell load at or above 12 refuses even with a Mac reason'
+
+make_case dell-late-load
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=1 FM_TEST_LATE_LOAD=12 ship)
+STATUS=$?
+refused 'Dell 1-minute load 12'
+pass 'a Dell load rise after admission refuses before launch and rolls back the task record'
+
+for load in nan inf unreadable; do
+  make_case "dell-load-$load"
+  OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=$load ship)
+  STATUS=$?
+  refused 'Dell 1-minute load'
+done
+pass 'unusable Dell load readings fail closed'
+
+for fault in full unreachable; do
+  make_case "dell-hetz-$fault"
+  two_hosts
+  printf '%s\n' "$LOW" > "$CASE_DIR/hetz.json"
+  failure=0
+  [ "$fault" != unreachable ] || failure=1
+  OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_HETZ_FAILURE=$failure ship)
+  STATUS=$?
+  expect_code 0 "$STATUS" "unusable Hetzner allows the Dell when its load is low: $OUT"
+  [ -s "$LAUNCH_LOG" ] || fail 'Dell fallback did not launch'
+  if [ "$fault" = full ]; then
+    hosts_probed 'hetzner-ax102 '
+  else
+    assert_contains "$OUT" 'warning' 'unreadable Hetzner warns before local fallback'
+    [ ! -e "$PROBE_LOG" ] || fail 'Dell fallback probed itself'
+  fi
+done
+pass 'full or unreadable Hetzner helpers allow a low-load Dell fallback'
+
+make_case dell-unknown-tool
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 ship --needs-tool nosuchtool)
+STATUS=$?
+refused 'correct or omit --needs-tool'
+pass 'unknown-tool advice on Dell does not suggest an ignored Mac reason'
 
 make_case non-resource-reason
 OUT=$(ship --mac-reason 'no Hetzner partner home')
@@ -479,19 +570,39 @@ refused 'no remote partner registered'
 [ ! -e "$PROBE_LOG" ] || fail 'known tool with no partners needs no remote probes'
 pass 'a known tool does not authorize the no-partner Mac fallback'
 
+agent_free_endpoint() {
+  # The relaunch preflight needs a positively agent-free endpoint.
+  mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
+  cat > "$FAKEBIN/tmux" <<'SH'
+#!/bin/sh
+case "$*" in *'#{pane_current_command}'*) printf 'bash\n'; exit 0 ;; esac
+exec "$(dirname "$0")/tmux-inner" "$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
+make_case dell-relaunch
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 ship)
+STATUS=$?
+expect_code 0 "$STATUS" "initial Dell launch: $OUT"
+: > "$LAUNCH_LOG"
+rm "$PROBE_LOG.load"
+agent_free_endpoint
+OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=dell-v100 FM_TEST_LOAD=26 spawn "$ID" --relaunch)
+STATUS=$?
+[ "$STATUS" -ne 0 ] || fail "high-load Dell relaunch should refuse: $OUT"
+assert_contains "$OUT" 'Dell 1-minute load 26' 'Dell relaunch rechecks load'
+[ ! -s "$LAUNCH_LOG" ] || fail 'high-load Dell relaunch received a launch'
+[ -e "$HOME_DIR/state/$ID.meta" ] || fail 'refused relaunch lost its existing task record'
+[ "$(tr '\n' ' ' < "$PROBE_LOG.load")" = '26 ' ] || fail 'relaunch did not read fresh local load'
+pass 'Dell relaunch retains placement but refuses a fresh high load before delivery'
+
 make_case relaunch
 OUT=$(ship --mac-reason 'Outlook mailbox session on this Mac')
 STATUS=$?
 launched_with 'Outlook mailbox session on this Mac'
 : > "$LAUNCH_LOG"
-# The relaunch preflight needs a positively agent-free endpoint.
-mv "$FAKEBIN/tmux" "$FAKEBIN/tmux-inner"
-cat > "$FAKEBIN/tmux" <<'SH'
-#!/bin/sh
-case "$*" in *'#{pane_current_command}'*) printf 'bash\n'; exit 0 ;; esac
-exec "$(dirname "$0")/tmux-inner" "$@"
-SH
-chmod +x "$FAKEBIN/tmux"
+agent_free_endpoint
 OUT=$(spawn "$ID" --relaunch)
 STATUS=$?
 expect_code 0 "$STATUS" "relaunch is never placed: $OUT"
@@ -503,17 +614,17 @@ STATUS=$?
 pass 'relaunch is untouched by placement and keeps mac_reason'
 
 for kind in ship scout; do
-  make_case "dell-$kind"
+  make_case "other-linux-$kind"
   rm -r "$HOME_DIR/user-home/Code"
   ARGS=(--scout)
   [ "$kind" = scout ] || ARGS=(--mode no-mistakes --yolo off)
-  OUT=$(FM_TEST_KERNEL=Linux spawn "$ID" "$PROJ_DIR" "${ARGS[@]}")
+  OUT=$(FM_TEST_KERNEL=Linux FM_TEST_HOSTNAME=hetzner-ax102 FM_TEST_LOAD=26 spawn "$ID" "$PROJ_DIR" "${ARGS[@]}")
   STATUS=$?
-  expect_code 0 "$STATUS" "Dell-hosted $kind is unaffected: $OUT"
-  [ ! -e "$PROBE_LOG" ] || fail 'Dell-hosted spawn ran placement'
-  ! grep -q '^mac_reason=' "$HOME_DIR/state/$ID.meta" || fail 'Dell-hosted spawn wrote mac_reason'
+  expect_code 0 "$STATUS" "other Linux $kind is unaffected: $OUT"
+  [ ! -e "$PROBE_LOG" ] && [ ! -e "$PROBE_LOG.load" ] || fail 'other Linux spawn ran placement'
+  ! grep -q '^mac_reason=' "$HOME_DIR/state/$ID.meta" || fail 'other Linux spawn wrote mac_reason'
 done
-pass 'Dell-hosted ship and scout need no placement and write no mac_reason'
+pass 'non-Dell Linux ship and scout remain untouched, even at high load'
 
 make_case batch
 OUT=$(spawn "$ID=$PROJ_DIR" --mode no-mistakes --yolo off --mac-reason='Mac launchd job com.example.demo needs live proof')
