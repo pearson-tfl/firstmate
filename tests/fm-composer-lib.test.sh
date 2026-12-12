@@ -1598,6 +1598,43 @@ test_agy_stop_step_skips_background_task_panel() {
   pass "fm-composer: agy stop-step reads only its composer above a background-task panel"
 }
 
+test_agy_stop_pair_owns_nested_draft_content() {
+  local fixture screen caps expected cursor out
+  for fixture in glyph box; do
+    screen=$(< "$ROOT/tests/fixtures/agy-nested-$fixture-draft.screen")
+    case "$fixture" in
+      glyph) expected='keep this draft ❯' ;;
+      box) expected='keep this draft ╭───╮ │ ❯ │ ╰───╯' ;;
+    esac
+    for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
+      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        assert_screen "agy pair owns nested $fixture draft" pending "$caps" "$screen"
+      out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        fm_composer_extract_selected_content "$caps" "$screen")
+      [ "$out" = "$expected" ] || fail "agy must extract the whole nested $fixture draft, got '$out'"
+      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        assert_screen "agy nested $fixture alone is draft text" pending "$caps" "${screen/> keep this draft/>}"
+      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        assert_screen "agy nested $fixture without outer prompt proof" unknown "$caps" "${screen/> keep this draft/not a composer}"
+    done
+    for cursor in 1 2; do
+      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        assert_screen "agy cursor cannot select nested $fixture" pending "$CAPS_TMUX" "$screen" "$cursor" probe-absent
+    done
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy cursor outside pair cannot borrow its proof" unknown "$CAPS_TMUX" "$screen" 0 probe-absent
+  done
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy cursor inside pasted box reads the outer draft" pending "$CAPS_TMUX" "$screen" 3 probe-absent
+  screen=${screen/> keep this draft/>$'\033[2mkeep this draft\033[0m'}
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy styled draft bytes are never an idle placeholder" pending "$CAPS_STYLED" "$screen"
+  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ "$out" = 'keep this draft ╭───╮ │ ❯ │ ╰───╯' ] || fail "agy must preserve dim draft content, got '$out'"
+  pass "fm-composer: agy stop pair owns all nested draft content"
+}
+
 test_agy_box_reads_by_structure_only_in_the_stop_step() {
   local caps rule screen out
   caps=$'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20'
@@ -2119,4 +2156,5 @@ test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
 test_agy_box_reads_by_structure_only_in_the_stop_step
 test_agy_stop_step_skips_background_task_panel
+test_agy_stop_pair_owns_nested_draft_content
 test_pi_pair_reads_by_structure_only_in_the_stop_step

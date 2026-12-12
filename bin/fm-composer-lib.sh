@@ -281,8 +281,9 @@ fm_composer_stop_scope() {
 }
 
 # _fm_composer_stop_text: in the stop scope, the separator pair's content. For
-# agy it drops agy's leading `>` and fails when the first non-blank row does
-# not lead with it, because that is not agy's composer.
+# agy it drops only the leading `>` and keeps all other non-blank content,
+# including styled text and nested shapes; only a sole bare `>` proves empty.
+# It fails without that leading prompt proof.
 _fm_composer_stop_text() {  # <screen> <styled>
   local screen=$1 styled=$2 row raw content joined='' seen=0
   [ "$FM_COMPOSER_HARNESS" = agy ] || seen=1
@@ -290,7 +291,7 @@ _fm_composer_stop_text() {  # <screen> <styled>
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
     # Borderless, so no side-border strip: a typed `||` row stays text.
-    if [ "$styled" = 1 ]; then
+    if [ "$styled" = 1 ] && [ "$FM_COMPOSER_HARNESS" != agy ]; then
       content=$(printf '%s\n' "$raw" | fm_composer_strip_ghost)
     else
       content=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
@@ -2112,6 +2113,15 @@ _fm_composer_select_cursorless() {  # <plain> <caps>
   FM_COMPOSER_SELECTED_LAST=-1
   FM_COMPOSER_SELECTED_AMBIG=0
   [ "$FM_COMPOSER_SCAN_UNSAFE" = 0 ] || return 1
+  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then
+    # The proven agy pair owns its whole region, never a nested candidate.
+    [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
+      && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || return 1
+    FM_COMPOSER_SELECTED_KIND=pi
+    FM_COMPOSER_SELECTED_FIRST=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+    FM_COMPOSER_SELECTED_LAST=$((FM_COMPOSER_SCAN_PI_CLOSE - 1))
+    return 0
+  fi
   if _fm_composer_locate_footer_zone "$plain"; then footer=1; fi
   if [ "$FM_COMPOSER_SCAN_BOX_BOTTOM" -ge 0 ]; then
     generic=$FM_COMPOSER_SCAN_BOX_BOTTOM
@@ -2492,6 +2502,17 @@ EOF
   fi
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
+  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then
+    if ! _fm_composer_select_cursorless "$plain" "$caps" \
+       || { [ -n "$cy" ] \
+            && { [ "$cy" -lt "$FM_COMPOSER_SELECTED_FIRST" ] \
+                 || [ "$cy" -gt "$FM_COMPOSER_SELECTED_LAST" ]; }; }; then
+      printf 'unknown'
+    else
+      _fm_composer_pi_verdict "$screen" "$styled" "$has_identity" "$identity"
+    fi
+    return 0
+  fi
   # The lazy Cortex identity pass: only a caller that asked for it
   # (cortex=ask), has not yet supplied an identity, and sees a titled rounded
   # glyph box as its selected shape needs the probe; every other read keeps
