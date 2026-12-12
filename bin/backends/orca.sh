@@ -245,8 +245,26 @@ fm_backend_orca_repo_ensure() {  # <project-path> [folder]
   printf '%s' "$repo_id"
 }
 
-fm_backend_orca_worktree_create() {  # <project-path> <name>
-  local project=$1 name=$2 repo_id out wt_id wt_path terminal
+# Both Orca create forms expose the same terminal result. Keep its PID/birth
+# capture in one owner rather than losing identity on implicit terminal creation.
+fm_backend_orca_record_create_root() {  # <create-record> <handle> <path>; create JSON on stdin
+  local record=$1 terminal=$2 path=$3 pid
+  pid=$(node -e '
+const t = JSON.parse(require("fs").readFileSync(0, "utf8")).result?.terminal;
+if (t?.executionHostId !== "local" || !Number.isSafeInteger(t.processId) || t.processId < 1) process.exit(1);
+process.stdout.write(String(t.processId));
+') || {
+    echo "error: Orca create has no verifiable local process identity for $terminal; refusing launch" >&2
+    return 1
+  }
+  python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" record-root "$record" "$terminal" "$pid" "$path" || {
+    echo "error: cannot save Orca create process identity for $terminal" >&2
+    return 1
+  }
+}
+
+fm_backend_orca_worktree_create() {  # <project-path> <name> [create-record]
+  local project=$1 name=$2 record=${3:-} repo_id out wt_id wt_path terminal
   repo_id=$(fm_backend_orca_repo_ensure "$project") || return 1
   out=$(fm_backend_orca_cli worktree create --repo "id:$repo_id" --name "$name" --no-parent --setup skip --json) || return 1
   wt_id=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-id) || {
@@ -265,6 +283,13 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
     fi
     return 2
   }
+  if [ -n "$record" ] && [ -n "$terminal" ] &&
+     ! printf '%s' "$out" | fm_backend_orca_record_create_root "$record" "$terminal" "$wt_path"; then
+    # Keep the complete recovery identity on a failed save, just as for an
+    # unavailable worktree path; only the caller owns proof-gated abort cleanup.
+    printf '%s\t%s\t%s' "$wt_id" "$wt_path" "$terminal"
+    return 2
+  fi
   printf '%s\t%s' "$wt_id" "$wt_path"
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
@@ -475,25 +500,19 @@ fm_backend_orca_prune_empty() {  # <worktree-id> <path> <keep-handle> [listing]
 }
 
 fm_backend_orca_terminal_create() {  # <worktree-id> <title> [create-record]
-  local worktree_id=$1 title=$2 record=${3:-} out terminal pid
+  local worktree_id=$1 title=$2 record=${3:-} out terminal
   fm_backend_orca_tool_check || return 1
   out=$(fm_backend_orca_cli terminal create --worktree "id:$worktree_id" --title "$title" --json) || return 1
   terminal=$(printf '%s' "$out" | fm_backend_orca_json_get terminal-handle) || {
     echo "error: orca terminal create did not return a terminal handle for $title" >&2
     return 1
   }
-  if [ -n "$record" ]; then
-    pid=$(printf '%s' "$out" | node -e '
-const t = JSON.parse(require("fs").readFileSync(0, "utf8")).result?.terminal;
-if (t?.executionHostId !== "local" || !Number.isSafeInteger(t.processId) || t.processId < 1) process.exit(1);
-process.stdout.write(String(t.processId));
-') || pid=
-    if [ -n "$pid" ]; then
-      python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" record-root "$record" "$terminal" "$pid" "${worktree_id#*::}" || {
-        echo "error: cannot save Orca create process identity for $terminal" >&2
-        return 1
-      }
-    fi
+  if [ -n "$record" ] &&
+     ! printf '%s' "$out" | fm_backend_orca_record_create_root "$record" "$terminal" "${worktree_id#*::}"; then
+    # The allocation exists even though it cannot be launched. Preserve its
+    # handle for the caller's proof-gated abort and retained-terminal alert.
+    printf '%s' "$terminal"
+    return 2
   fi
   printf '%s' "$terminal"
 }

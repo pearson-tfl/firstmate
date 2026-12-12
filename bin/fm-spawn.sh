@@ -5628,8 +5628,8 @@ EOF
     # owns that argument). Open ONE fresh terminal in that worktree; the record
     # published below rebinds terminal= to it.
     fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$WT" '' || true
-    ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
     ORCA_TERMINAL_ABORT_CLEANUP=1
+    ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
     T=$ORCA_TERMINAL
     WT_TARGET=$T
     # The same pre-key guard as a first spawn; abort cleanup still proves emptiness.
@@ -6008,13 +6008,13 @@ EOF
       fi
       # Prune before create so a removable leftover cannot precede the seat.
       fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$PROJ_ABS" '' || true
-      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       ORCA_TERMINAL_ABORT_CLEANUP=1
+      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       T=$ORCA_TERMINAL
       fm_backend_orca_fresh_shell "$T" "$ORCA_WORKTREE_ID" || exit 1
     else
       set +e
-      ORCA_WT_RAW=$(fm_backend_orca_worktree_create "$PROJ_ABS" "$W")
+      ORCA_WT_RAW=$(fm_backend_orca_worktree_create "$PROJ_ABS" "$W" "$STATE/$ID.orca-process.json")
       ORCA_WT_STATUS=$?
       set -e
       if [ "$ORCA_WT_STATUS" -ne 0 ]; then

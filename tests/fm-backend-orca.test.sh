@@ -952,7 +952,7 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   log="$LOG"
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-spawn"}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-spawn::/orca/wt-spawn","path":"%s"},"terminal":{"handle":"term-spawn"}}}\n' "$wt" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-spawn::/orca/wt-spawn","path":"%s"},"terminal":{"handle":"term-spawn","executionHostId":"local","processId":%s}}}\n' "$wt" "$$" > "$RESP/3.out"
   # Two settled reads of a bare prompt, then Orca places the terminal in the
   # new worktree and lists no agent on its pane: spawn's proof before its first key.
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/4.out" > "$RESP/5.out"
@@ -971,6 +971,9 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   assert_grep "terminal=term-spawn" "$state/$id.meta" "meta missing terminal handle"
   assert_grep "orca_worktree_id=wt-spawn::/orca/wt-spawn" "$state/$id.meta" "meta missing Orca worktree id"
   assert_grep "worktree=$wt" "$state/$id.meta" "meta missing Orca worktree path"
+  assert_present "$state/$id.orca-process.json" 'implicit-terminal spawn must retain returned local create identity'
+  assert_grep "orca_process_id=$$" "$state/$id.meta" 'implicit-terminal spawn must publish its returned create PID'
+  grep -Eq '^orca_process_birth=.+$' "$state/$id.meta" || fail 'implicit-terminal spawn must publish kernel birth with its create PID'
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create' \
     "spawn should reuse the implicit terminal returned by Orca worktree creation"
   assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-spawn::/orca/wt-spawn'$'\x1f''--json' \
@@ -999,6 +1002,39 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   fi
   rm -rf "/tmp/fm-$id" "$(dirname "$staged")"
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
+}
+
+test_spawn_refuses_implicit_terminal_without_create_identity() {
+  local id=orcaunrecorded proj wt data state config out status
+  proj="$TMP_ROOT/unrecorded-project"; wt="$TMP_ROOT/unrecorded-wt"
+  data="$TMP_ROOT/unrecorded-data"; state="$TMP_ROOT/unrecorded-state"; config="$TMP_ROOT/unrecorded-config"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  orca_case unrecorded-create
+  printf '1\n' > "$RESP/1.exit"
+  printf '{"ok":true,"result":{"repo":{"id":"repo-unrecorded"}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-unrecorded::%s","path":"%s"},"terminal":{"handle":"term-unrecorded","executionHostId":"local"}}}\n' "$wt" "$wt" > "$RESP/3.out"
+  # The normal pre-key screen is otherwise valid. Only the create identity
+  # is missing, so an unrelated renderer refusal cannot make this case pass.
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/4.out" > "$RESP/5.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-unrecorded","worktreeId":"wt-unrecorded::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$wt" > "$RESP/6.out"
+  printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/7.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term-unrecorded","worktreeId":"wt-unrecorded::%s"}]}}\n' "$wt" > "$RESP/8.out"
+  out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    bash "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail 'spawn must refuse an implicit terminal without a saved create identity'
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send' 'an unrecorded create must receive no launch input'
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' 'missing create identity cannot authorize terminal closure'
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' 'an unproven allocation must retain its workspace'
+  assert_present "$state/$id.meta" 'unproven create refusal must retain recovery metadata'
+  assert_grep 'cleanup_recovery=orca' "$state/$id.meta" 'refusal must not publish ordinary running metadata'
+  assert_grep 'terminal=term-unrecorded' "$state/$id.meta" 'recovery must name the returned unrecorded terminal'
+  pass 'public spawn refuses missing create identity without input or destructive cleanup and retains recovery'
 }
 
 make_native_resume_agent() {
@@ -1212,16 +1248,16 @@ test_spawn_retains_an_unproven_companion_in_the_new_worktree() {
   log="$LOG"
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-stray"}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-stray::/orca/wt-stray","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker"}}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-stray::%s","path":"%s"}}}\n' "$wt" "$wt" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker","executionHostId":"local","processId":%s}}}\n' "$$" > "$RESP/4.out"
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/5.out" > "$RESP/6.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker","worktreeId":"wt-stray::/orca/wt-stray","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/7.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-worker","worktreeId":"wt-stray::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$wt" > "$RESP/7.out"
   printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/8.out"
-  printf '%s\n' '{"ok":true,"result":{"terminals":[
-    {"handle":"term-companion","worktreeId":"wt-stray::/orca/wt-stray"},
-    {"handle":"term-worker","worktreeId":"wt-stray::/orca/wt-stray"},
+  printf '{"ok":true,"result":{"terminals":[
+    {"handle":"term-companion","worktreeId":"wt-stray::%s"},
+    {"handle":"term-worker","worktreeId":"wt-stray::%s"},
     {"handle":"term-other","worktreeId":"wt-other::/orca/wt-other"}
-  ]}}' > "$RESP/9.out"
+  ]}}\n' "$wt" "$wt" > "$RESP/9.out"
   printf '{"ok":true,"result":{"close":{"ptyKilled":true}}}\n' > "$RESP/10.out"
   printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n' > "$RESP/11.out"
   for ((n = 11; n >= 4; n--)); do mv "$RESP/$n.out" "$RESP/$((n + 1)).out"; done
@@ -1230,12 +1266,12 @@ test_spawn_retains_an_unproven_companion_in_the_new_worktree() {
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
     "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
-  expect_code 0 $? "fm-spawn.sh --backend orca should succeed after closing the companion"$'\n'"$out"
+  expect_code 0 $? "fm-spawn.sh --backend orca should succeed while retaining the unproven companion"$'\n'"$out"
   assert_contains "$(cat "$log")" $'orca\x1f''worktree'$'\x1f''create'$'\x1f''--repo'$'\x1f''id:repo-stray'$'\x1f''--name'$'\x1f'"fm-$id"$'\x1f''--no-parent'$'\x1f''--setup'$'\x1f''skip'$'\x1f''--json' \
     "spawn must still create the worktree with --setup skip"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create'$'\x1f''--worktree'$'\x1f''id:wt-stray::/orca/wt-stray'$'\x1f''--title'$'\x1f'"fm-$id"$'\x1f''--json' \
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create'$'\x1f''--worktree'$'\x1f'"id:wt-stray::$wt"$'\x1f''--title'$'\x1f'"fm-$id"$'\x1f''--json' \
     "spawn must create the worker terminal when worktree create returns no handle"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f''id:wt-stray::/orca/wt-stray'$'\x1f''--json' \
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''list'$'\x1f''--worktree'$'\x1f'"id:wt-stray::$wt"$'\x1f''--json' \
     "spawn must list only the new worktree after the worker is live"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-companion' \
     "spawn must not close an unproven companion merely because it is listed"
@@ -1304,7 +1340,7 @@ SH
   fi
   printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/$((offset + 4)).out"
   offset=$((offset + 1))
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat"}}}\n' > "$RESP/$((offset + 4)).out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-seat","executionHostId":"local","processId":%s}}}\n' "$$" > "$RESP/$((offset + 4)).out"
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["seat$"]}}}\n' | tee "$RESP/$((offset + 5)).out" > "$RESP/$((offset + 6)).out"
   printf '{"ok":true,"result":{"terminal":{"handle":"term-seat","worktreeId":"repo-home::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$subhome" > "$RESP/$((offset + 7)).out"
   printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/$((offset + 8)).out"
@@ -1479,7 +1515,7 @@ test_spawn_refuses_orca_nonisolated_worktree() {
   orca_case bad-spawn
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-bad"}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-bad::/orca/wt-bad","path":"%s"},"terminal":{"handle":"term-bad"}}}\n' "$proj" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-bad::/orca/wt-bad","path":"%s"},"terminal":{"handle":"term-bad","executionHostId":"local","processId":%s}}}\n' "$proj" "$$" > "$RESP/3.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -1605,13 +1641,13 @@ test_spawn_retains_unproven_orca_resources_on_metadata_abort() {
   orca_case meta-fail
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-meta-fail"}}}\n' > "$RESP/2.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-meta-fail::/orca/wt-meta-fail","path":"%s"}}}\n' "$wt" > "$RESP/3.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-meta-fail::%s","path":"%s"}}}\n' "$wt" "$wt" > "$RESP/3.out"
   printf '{"ok":true,"result":{"terminals":[]}}\n' > "$RESP/4.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail"}}}\n' > "$RESP/5.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","executionHostId":"local","processId":%s}}}\n' "$$" > "$RESP/5.out"
   printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${wt##*/}" | tee "$RESP/6.out" > "$RESP/7.out"
-  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail","tabId":"tab-1","leafId":"leaf-1"}}}\n' > "$RESP/8.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$wt" > "$RESP/8.out"
   printf '{"ok":true,"result":{"agents":[]}}\n' > "$RESP/9.out"
-  printf '{"ok":true,"result":{"terminals":[{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::/orca/wt-meta-fail"}]}}\n' > "$RESP/10.out"
+  printf '{"ok":true,"result":{"terminals":[{"handle":"term-meta-fail","worktreeId":"wt-meta-fail::%s"}]}}\n' "$wt" > "$RESP/10.out"
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
@@ -3059,6 +3095,7 @@ test_close_foreign_terminals_refuses_unreadable_list_without_closing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
 test_spawn_writes_orca_metadata_and_launches_harness codex
+test_spawn_refuses_implicit_terminal_without_create_identity
 test_resume_removes_the_old_tab_before_replacement
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity
 test_failed_resume_preserves_meta_when_the_only_pane_has_no_seat_identity recorded
