@@ -40,7 +40,12 @@
 #                             under the claim lock, remove state/.lock,
 #                             state/.lock-session and state/.lock-receipt only
 #                             when line 1 is holder:<name>; otherwise exit 1,
-#                             changing nothing.
+#                             changing nothing. Successful release renames
+#                             the one-line holder record to .lock-released;
+#                             acquisition clears that record under the claim
+#                             lock before publishing a new claim. This lets
+#                             the Claude turn-end guard recognize deliberate
+#                             shutdown by the same holder, not mere lock loss.
 #
 # Launch handoff (both require FM_LOCK_HOLDER=<name>):
 #   FM_LOCK_HOLDER=<name> fm-lock.sh reserve --absent-only
@@ -91,6 +96,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
 LOCK_SESSION="$STATE/.lock-session"
 LOCK_RECEIPT="$STATE/.lock-receipt"
+LOCK_RELEASED="$STATE/.lock-released"
 
 # Harness identity (FM_HARNESS_RE, holder liveness, trusted session id) is owned
 # by the shared session-lock lib so the Claude Stop auto-arm applies the exact
@@ -482,7 +488,8 @@ if [ "$RELEASE" -eq 1 ]; then
     exit 1
   fi
   if ! rm -f "$LOCK_RECEIPT" 2>/dev/null ||
-     ! rm -f "$LOCK_SESSION" 2>/dev/null || ! rm -f "$LOCK" 2>/dev/null; then
+     ! rm -f "$LOCK_SESSION" 2>/dev/null || ! rm -f "$LOCK_RELEASED" 2>/dev/null ||
+     ! mv -f "$LOCK" "$LOCK_RELEASED" 2>/dev/null; then
     echo "error: cannot clear the session lock; operate read-only until resolved" >&2
     exit 1
   fi
@@ -494,6 +501,12 @@ fi
 if [ "$RECEIPT_API" -eq 0 ]; then
   take_claim_lock
   named_claim_check_or_refuse
+fi
+
+# Revoke the deliberate-shutdown exception before publishing any new claim.
+if ! rm -f "$LOCK_RELEASED" 2>/dev/null; then
+  echo "error: cannot write session lock; operate read-only until resolved" >&2
+  exit 1
 fi
 
 # The sidecar goes first: this holder beside a previous session's id would let
