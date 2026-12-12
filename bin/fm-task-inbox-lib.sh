@@ -439,15 +439,16 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
-# Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
-# composer pre-check, then the backend's submit machinery with a minimal retry
-# budget, verdict discarded.
+# Ring best-effort. Orca requires a positively listed agent and uses native
+# status mail, never terminal input or Enter. Other backends use one liveness
+# pre-check, an advisory composer check and a minimal submit retry budget.
 # Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
 # that is not provably automation's own (the watcher re-rings later), 2 the backend send
-# failed, 3 skipped because the endpoint is positively dead or missing (nothing
-# typed; recovery owns the record). No return value is delivery proof; the
-# acknowledgement move is the only delivery signal.
-# The skip is deliberately narrow: only an exact `pending` verdict can defer,
+# failed, 3 skipped because the endpoint is positively dead/missing or Orca
+# cannot positively confirm an agent (nothing typed; recovery owns the record).
+# No return value is delivery proof; acknowledgement is the only delivery signal.
+# The following composer policy applies to the non-Orca typed path only.
+# Its skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
 # CONSTANT line the worker recovers semantically, while skipping on ambiguous
@@ -503,7 +504,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
       [ "$cstate" != pending ] || return 1
       ;;
   esac
-  # Accepted residual race: terminal input and Enter are separate delivery
+  # Accepted non-Orca residual race: input and Enter are separate delivery
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
