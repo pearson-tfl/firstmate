@@ -1364,7 +1364,9 @@ Those inherited values are defaults and rules only; `fm-spawn` still permits a c
 
 ### Claude secondmate seat plugins (config/secondmate-seat-plugins)
 
-The primary can opt its Claude secondmates into an existing per-seat plugin map by putting that map's absolute JSON path in the local, gitignored `config/secondmate-seat-plugins` file.
+The primary can opt its Claude secondmates into an existing per-seat launch map by putting that map's absolute JSON path in the local, gitignored `config/secondmate-seat-plugins` file.
+The map can add plugins and environment, select a seat-specific skill posture, and exclude native web tools where operator commands replace them, without changing profile-wide defaults.
+The map producer owns skill selection and command visibility; Firstmate applies its explicit overrides rather than deriving a policy from installed skills.
 [`fm-secondmate-seat-plugins.sh`](../bin/fm-secondmate-seat-plugins.sh)'s header owns the map format, seat-key convention, argument quoting, and settings merge.
 This is a data-only integration: no external launcher is imported and no external repository path is built into Firstmate.
 For example, a Mac operator using a local loadout seat map can point the file at that map without copying its entries or changing shared Claude settings.
