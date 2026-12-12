@@ -1523,17 +1523,24 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
 # on a recorded agy task reads it by structure; every other read keeps the
 # by-design `unknown` steering relies on.
 # agy 1.5.30, captured read-only from productivity-pm on Orca, 2026-12-12.
-# Only the live composer/footer rows are retained; the user path is anonymized.
+# Fixtures retain both the full viewport and its composer/footer crop, with
+# identifying paths and transcript prose anonymized.
 test_agy_stop_step_skips_background_task_panel() {
-  local screen caps typed out harness ambiguous row corrupted rule task_row
+  local screen caps typed out harness ambiguous row corrupted rule task_row full
   task_row='  ● [21:05:35] /Users/operator/firstmate-homes/productivity-pm/bin/fm-watch-arm.sh running'
   screen=$(< "$ROOT/tests/fixtures/agy-background-task.screen")
+  full=$(< "$ROOT/tests/fixtures/agy-background-task-full.screen")
   ambiguous=$(< "$ROOT/tests/fixtures/agy-pasted-rule-draft.screen")
   rule=${screen%%$'\n'*}
   typed=${screen/$'\n>\n'/$'\n> keep this draft\n||\n'}
   for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
       assert_screen "agy empty composer above background task" empty "$caps" "$screen"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy full viewport skips transcript pairs" empty "$caps" "$full"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy full viewport preserves the real draft" pending "$caps" \
+      "${full/$'\n>\n'/$'\n> keep this draft\n||\n'}"
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
       assert_screen "agy draft above background task" pending "$caps" "$typed"
     out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
@@ -1554,6 +1561,7 @@ test_agy_stop_step_skips_background_task_panel() {
       '● command running' \
       '● [21:05:35] command stopped' \
       $'● [21:05:35] command running\nkeep this draft' \
+      $'● [21:05:35] command running\n❯' \
       '' \
       '>'; do
       corrupted=${screen/"$task_row"/"$row"}
@@ -1575,6 +1583,9 @@ test_agy_stop_step_skips_background_task_panel() {
     assert_screen "agy cursor inside draft above task panel" pending "$CAPS_TMUX" "$typed" 1 probe-absent
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
     assert_screen "agy cursor cannot prove a split draft empty" unknown "$CAPS_TMUX" "$ambiguous" 1 probe-absent
+  corrupted=${screen/"$task_row"/"$task_row"$'\n❯'}
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy cursor on a panel glyph cannot bypass ambiguity" unknown "$CAPS_TMUX" "$corrupted" 4 probe-absent
   FM_COMPOSER_HARNESS=agy \
     assert_screen "agy steering still refuses above task panel" unknown "$CAPS_PLAIN" "$screen"
   # Other stop scopes still select the last separator pair, including its text.

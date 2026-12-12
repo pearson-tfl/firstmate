@@ -1,0 +1,30 @@
+      ▄▀▀▄        Antigravity CLI 1.5.30
+     ▀▀▀▀▀▀       operator@example.invalid (Google AI Ultra)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     ~/firstmate-homes/example-pm
+  ▄▀▀      ▀▀▄
+────────────────────────────────────────────────────────────
+> Read the handoff at /Users/operator/firstmate-homes/example-pm/state/handoff.md and continue.
+49.7k in | 5.1k out | 4.0k thinking
+● Bash(/Users/operator/firstmate-homes/example-pm/bin/fm-watch-arm.sh) (ctrl+o to expand)
+  Handoff picked up; waiting for new work.
+27.7k in | 3.9k out | 3.2k thinking
+● Bash(check-inbox) (ctrl+o to expand)
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: read the steering inbox and act in numeric order.
+● Bash(check-inbox) (ctrl+o to expand)
+  Parent steering inbox is clear; ready for restart.
+4.6k in | 685 out | 304 thinking
+● Bash(handle-inbox) (ctrl+o to expand)
+  Handled the previous message; ready for restart.
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: read the steering inbox and act in numeric order.
+● Bash(check-inbox) (ctrl+o to expand)
+  Parent steering inbox is clear; ready for restart.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [21:05:35] /Users/operator/firstmate-homes/productivity-pm/bin/fm-watch-arm.sh running
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                                                                                                   auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+Ultra · gemini-5h 100% left ↺4h53m · gemini-7d 47% left ↺3d17h · 3p-5h 100% left · 3p-7d 100% left · ctx 21% (90.3k/1.0M)
