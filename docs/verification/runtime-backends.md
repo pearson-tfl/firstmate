@@ -3136,11 +3136,10 @@ ok - direct and owner resume retain unproven input and complete metadata without
 ok - public spawn refuses missing create identity without input or destructive cleanup and retains recovery
 ok - profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss
 ok - owner resume retains recorded unproven shell without input/rebind and alerts selected refusal once
-ok - Orca doorbell refuses unlisted or unreadable agents without typing, and rings a listed agent through terminal send
+ok - Orca doorbell refuses unlisted or unreadable agents without typing, skips a pending composer, and rings a listed agent through terminal send
 ```
 
 Native Orca 1.4.305 on hetzner-ax102 showed `orca orchestration send --to term_…` from a host-local job worker fail with `no_active_sender_terminal`, and with `--from bot:firstmate` queue until a shell prompt while a TUI is running.
-The current ring is `terminal send --enter` after a listed agent.
 An agentless ring still returns 3 without typing, with its instruction retained on disk.
 Read-only comparison with an authorized saved-tab control established that renderer listings omit dormant tabs retained in the active profile store.
 That store evidence supports namespace-emptiness verification, never pre-close shell-input admission.

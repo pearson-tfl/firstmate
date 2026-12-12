@@ -439,8 +439,9 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
-# Ring best-effort. Orca requires a positively listed agent, then types the
-# doorbell in one `terminal send --enter`. Native orchestration mail cannot
+# Ring best-effort. Orca requires a positively listed agent, skips a proven
+# pending composer, then types the doorbell in one `terminal send --enter`.
+# Native orchestration mail cannot
 # wake a terminal TUI from a host-local job worker: without a caller terminal
 # it fails `no_active_sender_terminal`, and with `--from` it queues until a
 # shell prompt while a program is running. The doorbell's leading `: ` is the
@@ -452,8 +453,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # failed, 3 skipped because the endpoint is positively dead/missing or Orca
 # cannot positively confirm an agent (nothing typed; recovery owns the record).
 # No return value is delivery proof; acknowledgement is the only delivery signal.
-# Orca skips on a proven pending composer, then one-shot `terminal send --enter`.
-# The following composer policy also applies to the non-Orca typed path.
+# The following composer policy applies to the non-Orca typed path only.
 # Its skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
