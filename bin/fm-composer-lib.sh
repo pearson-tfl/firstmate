@@ -2218,7 +2218,7 @@ _fm_composer_elided_footer_tail() {  # <plain> <start>
   [ "$n" -ge 1 ]
 }
 
-fm_composer_extract_selected_content() {  # <caps> <screen>
+_fm_composer_extract_selected_content_baseline() {  # <caps> <screen>
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
   footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
@@ -2425,7 +2425,7 @@ fm_composer_dialog_sink_release() {
   fi
 }
 
-fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
+_fm_composer_classify_screen_baseline() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
   local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain
   # Note the dialog before any early return so a pending picker is still named.
@@ -2704,4 +2704,131 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     idle|done) printf 'empty' ;;
     *) printf 'unknown' ;;
   esac
+}
+
+# Agy's final running-task panel shares its opening rule with the composer.
+# Remove only its content and closing rule; keep every other byte and map the
+# cursor across the removed rows. An unproved or empty panel is left intact.
+_fm_composer_agy_prepare_screen() {  # <screen> [cursor]
+  local screen=$1 plain line trimmed row=0 open=-1 rule='' valid=1 nonblank=0
+  local panel_open=-1 panel_close=-1 panel_valid=0 panel_nonblank=0 cursor=${2:-}
+  local task='^●[[:space:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:space:]]+.+[[:space:]]running$'
+  FM_COMPOSER_AGY_SCREEN=$screen
+  FM_COMPOSER_AGY_CURSOR=$cursor
+  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  while IFS= read -r line; do
+    trimmed=$line
+    fm_composer_normalize_trim_var trimmed
+    if _fm_composer_pi_separator_row "$trimmed"; then
+      panel_open=$open
+      panel_close=$row
+      panel_valid=$valid
+      panel_nonblank=$nonblank
+      [ "$trimmed" = "$rule" ] || panel_valid=0
+      open=$row
+      rule=$trimmed
+      valid=1
+      nonblank=0
+    elif [ "$open" -ge 0 ] && [ -n "$trimmed" ]; then
+      nonblank=$((nonblank + 1))
+      [[ "$trimmed" =~ $task ]] || valid=0
+    fi
+    row=$((row + 1))
+  done <<EOF
+$plain
+EOF
+  [ "$panel_open" -ge 0 ] && [ "$panel_valid" = 1 ] \
+    && [ "$panel_nonblank" -gt 0 ] || return 0
+  FM_COMPOSER_AGY_SCREEN=''
+  row=0
+  while IFS= read -r line; do
+    if [ "$row" -le "$panel_open" ] || [ "$row" -gt "$panel_close" ]; then
+      FM_COMPOSER_AGY_SCREEN=$FM_COMPOSER_AGY_SCREEN$line$'\n'
+    fi
+    row=$((row + 1))
+  done <<EOF
+$screen
+EOF
+  FM_COMPOSER_AGY_SCREEN=${FM_COMPOSER_AGY_SCREEN%$'\n'}
+  case "$cursor" in
+    ''|*[!0-9]*) ;;
+    *)
+      cursor=$((10#$cursor))
+      if [ "$cursor" -gt "$panel_open" ] && [ "$cursor" -le "$panel_close" ]; then
+        FM_COMPOSER_AGY_CURSOR=removed-panel
+      elif [ "$cursor" -gt "$panel_close" ]; then
+        FM_COMPOSER_AGY_CURSOR=$((cursor - panel_close + panel_open))
+      fi
+      ;;
+  esac
+}
+
+# This proof may only downgrade an agy empty result, never promote one.
+# The last pair must contain a sole nonblank bare `>`. Earlier matching-width
+# rules or unclaimed rows below it make that region ambiguous, not empty.
+_fm_composer_agy_empty_region() {  # <prepared-screen>
+  local plain line trimmed row=0 seen=0 rule rules=0
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  _fm_composer_scan_screen "$plain" '' 1
+  [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
+    && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || return 1
+  rule=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_CLOSE" "$plain")
+  fm_composer_normalize_trim_var rule
+  while IFS= read -r line; do
+    trimmed=$line
+    fm_composer_normalize_trim_var trimmed
+    [ "$trimmed" != "$rule" ] || rules=$((rules + 1))
+    if [ "$row" -gt "$FM_COMPOSER_SCAN_PI_OPEN" ] \
+       && [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ] && [ -n "$trimmed" ]; then
+      [ "$trimmed" = '>' ] && [ "$seen" = 0 ] || return 1
+      seen=1
+    elif [ "$row" -gt "$FM_COMPOSER_SCAN_PI_CLOSE" ] && [ -n "$trimmed" ]; then
+      # Captured agy furniture: shortcut/model row, quota row, or the older
+      # path/model status row. Unknown footer wording fails closed.
+      if ! fm_composer_idle_matches "$trimmed" "$FM_COMPOSER_SHORTCUTS_FOOTER_RE_DEFAULT" sensitive; then
+        case "$trimmed" in
+          'Ultra · gemini-'*' · ctx '*) ;;
+          '~/'*'Gemini '*' · '*) ;;
+          *) return 1 ;;
+        esac
+      fi
+    fi
+    row=$((row + 1))
+  done <<EOF
+$plain
+EOF
+  [ "$seen" = 1 ] && [ "$rules" = 2 ]
+}
+
+fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
+  if [ "${FM_COMPOSER_HARNESS:-}" != agy ]; then
+    _fm_composer_classify_screen_baseline "$@"
+    return
+  fi
+  local state rc
+  _fm_composer_agy_prepare_screen "$2" "${3:-}"
+  state=$(_fm_composer_classify_screen_baseline "$1" "$FM_COMPOSER_AGY_SCREEN" \
+    "$FM_COMPOSER_AGY_CURSOR" "${4:-}")
+  rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  if [ "$state" = empty ] && ! _fm_composer_agy_empty_region "$FM_COMPOSER_AGY_SCREEN"; then
+    state=pending
+  fi
+  printf '%s' "$state"
+}
+
+fm_composer_extract_selected_content() {  # <caps> <screen>
+  if [ "${FM_COMPOSER_HARNESS:-}" != agy ]; then
+    _fm_composer_extract_selected_content_baseline "$@"
+    return
+  fi
+  local content rc
+  _fm_composer_agy_prepare_screen "$2"
+  content=$(_fm_composer_extract_selected_content_baseline "$1" "$FM_COMPOSER_AGY_SCREEN")
+  rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  if [ -z "$content" ] && ! _fm_composer_agy_empty_region "$FM_COMPOSER_AGY_SCREEN"; then
+    return 1
+  fi
+  printf '%s' "$content"
 }

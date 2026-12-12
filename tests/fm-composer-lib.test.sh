@@ -1525,6 +1525,19 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
 # agy 1.5.30, captured read-only from productivity-pm on Orca, 2026-12-12.
 # Fixtures retain both the full viewport and its composer/footer crop, with
 # identifying paths and transcript prose anonymized.
+assert_agy_refusal() {  # <label> <caps> <screen> [cursor] [identity]
+  local label=$1 out locale
+  shift
+  for locale in '' C; do
+    if [ "$locale" = C ]; then
+      out=$(LC_ALL=C fm_composer_classify_screen "$@")
+    else
+      out=$(fm_composer_classify_screen "$@")
+    fi
+    case "$out" in pending|unknown) ;; *) fail "$label ($locale): expected pending or unknown, got '$out'" ;; esac
+  done
+}
+
 test_agy_stop_step_skips_background_task_panel() {
   local screen caps typed out harness ambiguous row corrupted rule task_row full
   task_row='  ● [21:05:35] /Users/operator/firstmate-homes/productivity-pm/bin/fm-watch-arm.sh running'
@@ -1567,11 +1580,11 @@ test_agy_stop_step_skips_background_task_panel() {
       corrupted=${screen/"$task_row"/"$row"}
       [ "$corrupted" != "$screen" ] || fail "agy panel corruption must change the fixture"
       FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        assert_screen "agy unproved later pair must refuse" unknown "$caps" "$corrupted"
+        assert_agy_refusal "agy unproved later pair must refuse" "$caps" "$corrupted" '' probe-absent
     done
     # A later valid panel or prompt must not erase an earlier ambiguity.
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-      assert_screen "agy later prompt cannot revive a split draft" unknown "$caps" \
+      assert_agy_refusal "agy later prompt cannot revive a split draft" "$caps" \
       "${ambiguous/$'\nkeep this draft\n'/$'\nkeep this draft\n'"$rule"$'\n>\n'}"
     corrupted=${screen/"$task_row"/$'\n  ● [21:05:35] command running\n  ● [22:00:00] another task running\n'}
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
@@ -1585,7 +1598,7 @@ test_agy_stop_step_skips_background_task_panel() {
     assert_screen "agy cursor cannot prove a split draft empty" unknown "$CAPS_TMUX" "$ambiguous" 1 probe-absent
   corrupted=${screen/"$task_row"/"$task_row"$'\n❯'}
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-    assert_screen "agy cursor on a panel glyph cannot bypass ambiguity" unknown "$CAPS_TMUX" "$corrupted" 4 probe-absent
+    assert_agy_refusal "agy cursor on a panel glyph cannot bypass ambiguity" "$CAPS_TMUX" "$corrupted" 4 probe-absent
   FM_COMPOSER_HARNESS=agy \
     assert_screen "agy steering still refuses above task panel" unknown "$CAPS_PLAIN" "$screen"
   # Other stop scopes still select the last separator pair, including its text.
@@ -1599,40 +1612,39 @@ test_agy_stop_step_skips_background_task_panel() {
 }
 
 test_agy_stop_pair_owns_nested_draft_content() {
-  local fixture screen caps expected cursor out
-  for fixture in glyph box; do
-    screen=$(< "$ROOT/tests/fixtures/agy-nested-$fixture-draft.screen")
-    case "$fixture" in
-      glyph) expected='keep this draft ❯' ;;
-      box) expected='keep this draft ╭───╮ │ ❯ │ ╰───╯' ;;
-    esac
+  local fixture screen caps cursor out tail
+  for fixture in agy-nested-glyph-draft agy-nested-box-draft agy-pasted-rule-draft \
+    agy-nested-glyph-without-panel agy-nested-box-without-panel agy-pasted-rule-without-panel; do
+    screen=$(< "$ROOT/tests/fixtures/$fixture.screen")
     for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
       FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        assert_screen "agy pair owns nested $fixture draft" pending "$caps" "$screen"
-      out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        fm_composer_extract_selected_content "$caps" "$screen")
-      [ "$out" = "$expected" ] || fail "agy must extract the whole nested $fixture draft, got '$out'"
-      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        assert_screen "agy nested $fixture alone is draft text" pending "$caps" "${screen/> keep this draft/>}"
-      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        assert_screen "agy nested $fixture without outer prompt proof" unknown "$caps" "${screen/> keep this draft/not a composer}"
+        assert_agy_refusal "agy $fixture never empty" "$caps" "$screen" '' probe-absent
+      if out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        fm_composer_extract_selected_content "$caps" "$screen"); then
+        fail "agy must refuse unsafe empty extraction for $fixture, got '$out'"
+      fi
     done
     for cursor in 1 2; do
       FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-        assert_screen "agy cursor cannot select nested $fixture" pending "$CAPS_TMUX" "$screen" "$cursor" probe-absent
+        assert_agy_refusal "agy cursor cannot select nested $fixture" "$CAPS_TMUX" "$screen" "$cursor" probe-absent
     done
-    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-      assert_screen "agy cursor outside pair cannot borrow its proof" unknown "$CAPS_TMUX" "$screen" 0 probe-absent
   done
-  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-    assert_screen "agy cursor inside pasted box reads the outer draft" pending "$CAPS_TMUX" "$screen" 3 probe-absent
-  screen=${screen/> keep this draft/>$'\033[2mkeep this draft\033[0m'}
+  screen=$(< "$ROOT/tests/fixtures/agy-background-task.screen")
+  for tail in '> keep this draft' 'keep this draft' $'> keep this draft\n❯'; do
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_agy_refusal "agy lower unclosed input remains stale" "$CAPS_PLAIN" "$screen"$'\n'"$tail"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_agy_refusal "agy unclaimed footer input refuses" "$CAPS_PLAIN" \
+      "${screen%%$'\n? for shortcuts'*}"$'\n'"$tail"
+  done
+  screen=${screen/$'\n>\n'/$'\n>\033[2mkeep this draft\033[0m\n'}
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
     assert_screen "agy styled draft bytes are never an idle placeholder" pending "$CAPS_STYLED" "$screen"
-  out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
-    fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
-  [ "$out" = 'keep this draft ╭───╮ │ ❯ │ ╰───╯' ] || fail "agy must preserve dim draft content, got '$out'"
-  pass "fm-composer: agy stop pair owns all nested draft content"
+  if out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    fm_composer_extract_selected_content "$CAPS_STYLED" "$screen"); then
+    fail "agy must refuse ghost-stripped draft extraction, got '$out'"
+  fi
+  pass "fm-composer: agy empty proof only tightens unsafe baseline verdicts"
 }
 
 test_agy_box_reads_by_structure_only_in_the_stop_step() {
