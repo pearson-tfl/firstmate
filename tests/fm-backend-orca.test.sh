@@ -854,10 +854,10 @@ test_worktree_create_retains_identity_when_path_missing() {
   pass 'fm_backend_orca_worktree_create: missing placement preserves identity without eager cleanup'
 }
 
-# Orca's worktree create opens a first untitled terminal and does not return
-# its handle. Spawn then creates the worker terminal. Extras, including
-# disconnected ones, must be proven empty or retained with a single alert;
-# neither the worker nor a terminal under another worktree is a candidate.
+# Extra panes can remain beside a worker, including disconnected entries.
+# Listing placement alone cannot authorize closing them; the shared admission
+# gate owns retention and alerts. Neither the worker nor a terminal under
+# another worktree is a cleanup candidate.
 test_close_foreign_terminals_closes_only_extras_in_that_worktree() {
   local out home count
   orca_case close-foreign-same-wt
