@@ -37,6 +37,25 @@ The scratch terminal was closed after the check; no agent terminal received inpu
 `tests/fm-backend-orca.test.sh` pins the raw CR mapping without `--enter`, and `tests/fm-spawn-orca-worktree.test.sh` requires a nonzero Orca key-send failure's JSON error message on spawn stderr.
 The [Orca backend guide](../orca-backend.md#setup) owns the current key-delivery behavior.
 
+## Orca agy stop-scope composer with background tasks
+
+Verified read-only on 2026-12-12 on macOS arm64 with Orca 1.4.308 and agy 1.5.30.
+A real idle seat rendered its empty `>` composer between full-width rules, then a background watcher panel bounded by another rule below it.
+The stop-scope classifier returned `empty` while that task remained running; no input, interrupt, or relaunch was sent.
+The stop-scope policy is owned by `fm_composer_stop_scope` in `bin/fm-composer-lib.sh`.
+Refresh this live check against an authorized agy terminal showing that layout, with `$repo` naming the checkout under test and `$terminal` its Orca handle:
+
+```sh
+bash -c '. "$1/bin/backends/orca.sh"; FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 fm_backend_orca_composer_state "$2"; printf "\\n"' _ "$repo" "$terminal"
+```
+
+```text
+empty
+```
+
+`bash bin/fm-test-run.sh tests/fm-composer-lib.test.sh` refreshes the portable regression using the captured composer/footer fixture, including pending drafts, content extraction, missing prompt proof, cursor and cursorless profiles, locale independence, and unchanged non-agy scopes.
+The existing opt-in agy harness-signal guard is documented in the [agy verification record](agy.md#refreshing-this-record).
+
 ## Orca agy secondmate recovery
 
 Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 and agy 1.5.29, using Gemini 4 Neon low in two disposable Firstmate homes.

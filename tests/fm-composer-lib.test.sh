@@ -1522,6 +1522,41 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
 # row, a rule, `? for shortcuts`, the status row. Only fm-control's stop step
 # on a recorded agy task reads it by structure; every other read keeps the
 # by-design `unknown` steering relies on.
+# agy 1.5.30, captured read-only from productivity-pm on Orca, 2026-12-12.
+# Only the live composer/footer rows are retained; the user path is anonymized.
+test_agy_stop_step_skips_background_task_panel() {
+  local screen caps typed out harness
+  screen=$(< "$ROOT/tests/fixtures/agy-background-task.txt")
+  typed=${screen/$'\n>\n'/$'\n> keep this draft\n||\n'}
+  for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy empty composer above background task" empty "$caps" "$screen"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy draft above background task" pending "$caps" "$typed"
+    out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      fm_composer_extract_selected_content "$caps" "$typed")
+    [ "$out" = 'keep this draft ||' ] || fail "agy must extract only the draft above its task panel, got '$out'"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy panel with no prompt proof" unknown "$caps" "${screen/$'\n>\n'/$'\nnot a composer\n'}"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy prompt after blank rows" empty "$caps" "${screen/$'\n>\n'/$'\n\n>\n'}"
+  done
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy cursor inside composer above task panel" empty "$CAPS_TMUX" "$screen" 1 probe-absent
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy cursor inside draft above task panel" pending "$CAPS_TMUX" "$typed" 1 probe-absent
+  FM_COMPOSER_HARNESS=agy \
+    assert_screen "agy steering still refuses above task panel" unknown "$CAPS_PLAIN" "$screen"
+  # Other stop scopes still select the last separator pair, including its text.
+  for harness in pi pi-signed; do
+    FM_COMPOSER_HARNESS=$harness FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "$harness still reads the last pair" pending "$CAPS_PLAIN" "$screen"
+  done
+  FM_COMPOSER_HARNESS=claude FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "other harnesses do not borrow agy proof" unknown "$CAPS_PLAIN" "$screen"
+  pass "fm-composer: agy stop-step reads only its composer above a background-task panel"
+}
+
 test_agy_box_reads_by_structure_only_in_the_stop_step() {
   local caps rule screen out
   caps=$'styled=0\ncursor=0\nidentity=0\nblanks=elided\nrows=20'
@@ -2042,4 +2077,5 @@ test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
 test_agy_box_reads_by_structure_only_in_the_stop_step
+test_agy_stop_step_skips_background_task_panel
 test_pi_pair_reads_by_structure_only_in_the_stop_step

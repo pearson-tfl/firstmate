@@ -1128,6 +1128,8 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH=
   local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
+  local agy_stop=0 pi_first_content=''
+  if fm_composer_stop_scope && [ "$FM_COMPOSER_HARNESS" = agy ]; then agy_stop=1; fi
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
   pi_max=$FM_COMPOSER_PI_MAX_LINES
@@ -1173,9 +1175,12 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     # Pi separator rows: a solid `─` rule at least 8 columns wide. A separator
     # closes the preceding candidate and immediately opens the next, so an
     # earlier transcript rule can never outrank the live bottom composer pair.
+    # In agy's stop scope, only a pair starting with `>` is its composer:
+    # a lower background-task panel must not replace it.
     if _fm_composer_pi_separator_row "$trimmed"; then
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
-      if [ "$pi_open" -ge 0 ]; then
+      if [ "$pi_open" -ge 0 ] \
+         && { [ "$agy_stop" = 0 ] || [[ "$pi_first_content" = '>'* ]]; }; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
         FM_COMPOSER_SCAN_PI_OPEN=$pi_open
         FM_COMPOSER_SCAN_PI_CLOSE=$row
@@ -1189,11 +1194,13 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
       fi
       pi_open=$row
       pi_lines=0
+      pi_first_content=''
       pi_glyph_row=-1
       pi_glyph=''
     else
       if [ "$pi_open" -ge 0 ]; then
         pi_lines=$((pi_lines + 1))
+        [ -n "$pi_first_content" ] || pi_first_content=$trimmed
         if [ "$pi_glyph_row" -lt 0 ] && [ "$row_glyph_row" -ge 0 ]; then
           pi_glyph_row=$row_glyph_row
           pi_glyph=$row_glyph
