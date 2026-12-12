@@ -723,7 +723,9 @@ if a[0] == 'status':
 elif a[0] == 'repo':
     result = {'repo': {'id': 'repo-readback'}}
 elif cmd == 'worktree create':
-    result = {'worktree': {'id': 'wt-readback::' + wt, 'path': wt}, 'terminal': {'handle': 'term-readback'}}
+    result = {'worktree': {'id': 'wt-readback::' + wt, 'path': wt}, 'terminal': {
+        'handle': 'term-readback', 'executionHostId': 'local',
+        'processId': int(os.environ['FM_READBACK_PROCESS_ID'])}}
 elif cmd == 'terminal show':
     result = {'terminal': {'handle': 'term-readback', 'worktreeId': 'wt-readback::' + wt, 'tabId': 'tab-1', 'leafId': 'leaf-1'}}
 elif cmd == 'terminal list':
@@ -753,7 +755,7 @@ print(json.dumps({'ok': True, 'result': result}))
 PY
   chmod +x "$FAKEBIN/claude" "$FAKEBIN/orca"
   ln -s orca "$FAKEBIN/orca-ide"
-  out=$(FM_READBACK_ROOT="$ROOT_DIR" FM_READBACK_CASE="$CASE" FM_READBACK_WT="$WT" FM_READBACK_SERVED_ROOT="$CASE/orca-account-4" \
+  out=$(FM_READBACK_ROOT="$ROOT_DIR" FM_READBACK_CASE="$CASE" FM_READBACK_WT="$WT" FM_READBACK_PROCESS_ID="$$" FM_READBACK_SERVED_ROOT="$CASE/orca-account-4" \
     spawn_ship "$id" --backend orca --model opus --effort high 2>&1); rc=$?
   expect_code 1 "$rc" "a proven mismatch must refuse a successful spawn: $out"
   assert_contains "$out" "LAUNCH MISMATCH $id: asked account=2 model=opus; served account-root=$CASE/orca-account-4 model=unknown." 'the served root must come from the fake native hook'
