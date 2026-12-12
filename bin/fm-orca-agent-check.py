@@ -247,8 +247,8 @@ def root_shell(handle, workspace, record):
 
 
 def empty_prompt(workspace):
-    """Conservative empty-input proof: only known bare prompts, never a tail
-    that merely contains a prompt glyph. Unknown/custom prompts are retained.
+    """Classify candidate bare-prompt frames, not primary-prompt or empty-input
+    state. A continuation prompt can render the same frame.
     """
     data = json.load(sys.stdin)
     terminal = data.get('result', {}).get('terminal', {})
