@@ -1637,6 +1637,9 @@ test_agy_stop_pair_owns_nested_draft_content() {
       assert_agy_refusal "agy unclaimed footer input refuses" "$CAPS_PLAIN" \
       "${screen%%$'\n? for shortcuts'*}"$'\n'"$tail"
   done
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_agy_refusal "agy mismatched inner rule cannot hide a draft" "$CAPS_PLAIN" \
+    "${screen/$'\n>\n'/$'\n> keep this draft\n────────────────\n>\n'}"
   screen=${screen/$'\n>\n'/$'\n>\033[2mkeep this draft\033[0m\n'}
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
     assert_screen "agy styled draft bytes are never an idle placeholder" pending "$CAPS_STYLED" "$screen"

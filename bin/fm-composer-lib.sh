@@ -2767,13 +2767,16 @@ EOF
 # The last pair must contain a sole nonblank bare `>`. Earlier matching-width
 # rules or unclaimed rows below it make that region ambiguous, not empty.
 _fm_composer_agy_empty_region() {  # <prepared-screen>
-  local plain line trimmed row=0 seen=0 rule rules=0
+  local plain line trimmed row=0 seen=0 rule opening rules=0
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
     && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || return 1
   rule=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_CLOSE" "$plain")
   fm_composer_normalize_trim_var rule
+  opening=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_OPEN" "$plain")
+  fm_composer_normalize_trim_var opening
+  [ "$opening" = "$rule" ] || return 1
   while IFS= read -r line; do
     trimmed=$line
     fm_composer_normalize_trim_var trimmed
