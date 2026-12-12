@@ -3928,7 +3928,7 @@ test_secondmate_plugins_survive_relaunch_and_resume() {
       node - "$dir/map.json" "$label" <<'JS' || fail "could not write seat map"
 const fs = require('fs');
 const [file, label] = process.argv.slice(2);
-fs.writeFileSync(file, JSON.stringify({seats: {[label === 'mapped' ? 'fm-seat-trial' : 'fm-other']: {launch: {plugin_dirs: ['/plugins/seat trial'], settings: {env: {TRIAL_VERSION: 'v5'}}}}}}));
+fs.writeFileSync(file, JSON.stringify({seats: {[label === 'mapped' ? 'fm-seat-trial' : 'fm-other']: {launch: {plugin_dirs: ['/plugins/seat trial'], settings: {env: {TRIAL_VERSION: 'v5'}, skillOverrides: {implement: 'on', 'writing-for-agents': 'user-invocable-only'}}, disallowed_tools: ['WebFetch', 'WebSearch']}}}}));
 JS
       out=$(run_control "$dir" "$id" "$verb"); rc=$?
       expect_code 0 "$rc" "secondmate $label $verb should succeed: $out"
@@ -3936,8 +3936,11 @@ JS
       if [ "$label" = mapped ]; then
         assert_contains "$lit" "--plugin-dir '/plugins/seat trial'" "seat plugin must reach the new Claude command"
         assert_equals v5 "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).env.TRIAL_VERSION' "$dir/home/state/$id.claude-settings.json")" "seat env must survive lifecycle replacement"
+        assert_contains "$lit" "--disallowedTools 'WebFetch,WebSearch'" "web tool exclusions must survive lifecycle replacement"
+        assert_equals user-invocable-only "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).skillOverrides["writing-for-agents"]' "$dir/home/state/$id.claude-settings.json")" "typed-only skill posture must survive lifecycle replacement"
       else
         assert_not_contains "$lit" '--plugin-dir' "unmapped seat must stay unchanged"
+        assert_not_contains "$lit" '--disallowedTools' "unmapped seat must retain native web tools"
       fi
       if [ "$verb" = resume ]; then
         assert_contains "$lit" "--resume '$sid'" "plugin launch must still resume the recorded session"

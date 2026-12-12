@@ -96,27 +96,20 @@ Load `session-start-recovery` when the digest reports unfinished checks, actiona
 ## 4. Harness and runtime dispatch
 
 - Load `harness-adapters` before every spawn or recovery and before trust handling, skill invocation, interrupt, exit, resume, or adapter verification.
-- The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, and `agy`, plus `muse`, `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `polytoken`, `cortex`, and `kiro` for crewmates and scouts only; never dispatch on an unverified adapter.
+- Dispatch only on an adapter verified for the requested seat; `harness-adapters` owns the supported set.
 - If static `config/crew-harness` or `config/secondmate-harness` names an unverified adapter, report it and fall back only to a verified adapter rather than launching it.
 - Worker logins are a shared pool that agents choose from: on a pin refusal or a login near its limit, pick a login with room using the usage-monitor's `best-login.py` and change the worker account pin (`config/claude-account`, `config/pi-account`) yourself under a dated backup, then verify the next launch passes its sign-in check; a login `config/account-rules` forbids stays forbidden, and only when no allowed login is signed in with room do you report the needed login.
 
-`docs/configuration.md` owns dispatch-profile and runtime-backend schemas, `bin/fm-harness.sh` owns static resolution, and `bin/fm-spawn.sh` owns launch flags and fail-closed validation.
-When dispatch profiles exist, consult them at every crewmate or scout intake and pass the resolved concrete profile required by `fm-spawn`.
-Routing precedence is an explicit per-task captain override, then the best-fit configured rule, then the configured default, then the static crewmate harness.
-Firstmate alone resolves a matched profile array: begin with `quota-axi`'s default TOON at that intake, using the skill's narrow TOON-then-`--json` fallback only for genuine ambiguity, evaluate every configured candidate against that current output, and choose under the skill's `preferred_provider` procedure with inspectable `spendPriority` as the one quota-perspective ranker after its eligibility, reasoning-class, and runway-feasibility gates.
-Account for every candidate with the catalog evidence, provider relationship, applicable quota and authentication facts, remaining uncertainty, fit and reasoning class, and the spendPriority and runway evidence used in selection; never omit a candidate, guess, fall back silently, or call the result quota-informed without them.
-Establish model support and provider family from that harness's own authoritative catalog, then apply the [account and scope matching rules in `quota-array-dispatch`](skills/quota-array-dispatch/SKILL.md#1-eligibility).
-When a home-wide `shared_quota` or selected-rule `declared_order` opt-out applies, use `quota-array-dispatch`'s declared-order procedure instead of quota reading and ranking, accounting for every candidate with the applicable home or rule declaration (schema: `docs/configuration.md` "Crew dispatch profiles").
-Missing model-level quota, a missing authentication source, unmeasurable headroom, or unmodeled authentication is disclosed uncertainty that keeps a candidate eligible, never a credential or login escalation.
-Only concrete contradictory evidence blocks a candidate, such as an authoritative catalog proving the model unsupported or proof that the credential selected for that surface is unusable; never infer a credential store, provider family, or quota mapping from a harness, model, or source name, and never launch another harness's CLI to judge a candidate.
-Preserve malformed profile configuration as an actionable error rather than selecting around it.
-When every candidate is tight, preserve the captain's strongest-reasoning class rather than silently downgrading it solely to conserve quota; stop and report the tight choice if that class cannot proceed.
-Break genuine evidence ties without array-order or harness bias.
-`quota-axi` owns how model or product windows relate to bounding account windows and remains data-only.
-Load `quota-array-dispatch` before choosing among a matched profile array; that skill is the single owner of the TOON-first spendPriority selection procedure.
-Run `bin/fm-dispatch-resolve.sh` directly on the written brief in the same turn, with no preflight, and on `clear` pass its `profile:` line to `fm-spawn` unless you state a reason to override; `ambiguous`, `escalate`, `error`, and off all mean the intake above, unchanged (contract: `docs/configuration.md` "Typed dispatch resolution").
-The generic effort fallback and its precedence are owned by `harness-adapters`: explicit captain and standing configured effort win; otherwise use low for well-understood explicit work, xhigh for ambiguous investigation or design, intermediate levels proportionally, and never max without explicit captain preference.
-Do not add model-specific versions of that policy.
+Before resolving a dispatch, load `harness-adapters` and read its `references/common/dispatch.md` for profile resolution and launch preparation.
+Consult configured profiles at every crewmate or scout intake: explicit captain override, best-fit rule, configured default, then static harness.
+Firstmate alone selects from a matched profile array; load `quota-array-dispatch` before choosing, including for a declared-order opt-out.
+Account for every candidate with its own authoritative catalog, provider, applicable account/scope quota and authentication evidence, uncertainty, reasoning class, spendPriority and runway, or the applicable quota opt-out declaration.
+Missing quota or authentication evidence is disclosed uncertainty, not ineligibility or a login escalation.
+Only concrete contradictory catalog or selected-credential evidence blocks a candidate; never infer provider, credential store or quota mapping from names, or judge a candidate through another harness's CLI.
+Malformed configuration remains an actionable error; never select around it.
+Preserve the strongest required reasoning class when quota is tight, stopping if it cannot proceed; genuine ties must not favor array order or harness identity.
+`quota-axi` stays data-only; `quota-array-dispatch` owns TOON-first selection, preferred-provider handling and opt-outs.
+`harness-adapters` owns effort precedence and fallback; never use max without explicit captain preference or add model-specific fallback policy.
 
 `secondmate-provisioning` owns secondmate harness pins and inherited local material, while `harness-adapters` owns the harness consequences.
 Dispatch only on a backend that `fm-spawn` validates as spawn-capable; pass an explicit per-spawn `--backend` only under that exact task's own authority, never as later-task precedent (selection contract: [`docs/configuration.md`](../docs/configuration.md) "Runtime backend").
@@ -171,7 +164,8 @@ When the captain invokes `/stow`, load the `stow` skill for its memory curation,
 
 ## 7. Task lifecycle
 
-The delivery lifecycle is an always-loaded operational contract; referenced scripts own exact commands, flags, and data mechanics.
+Keep the lifecycle invariants below resident.
+Before task intake, authoring a brief, or dispatch, load `harness-adapters` and read its `references/common/dispatch.md`, then the executable owner's header or help for concrete flags.
 
 ### Intake and authority
 
@@ -197,15 +191,12 @@ Classify the deliverable:
 - A diagnostic request, report, recommendation, or implementation-ready finding is evidence, not authorization to change code.
 - Load `diagnostic-reasoning` before scoping a reported bug and before acting on a diagnostic report.
 
-Resolve every ship task's concrete delivery mode and `yolo` merge posture at intake.
-Pass the mode explicitly to the brief, and pass both values explicitly to the spawn and any scout promotion; each command refuses to guess the values it consumes.
-A current explicit captain instruction wins; otherwise the project's registry entry is the captain's standing posture, and dropping below its rigor needs a reason you can state.
-Resolve the project's registered ship-branch prefix the same way, via `bin/fm-project-mode.sh --branch-prefix <project>`, and pass it explicitly to the brief, ship spawn, and scout promotion as `--branch-prefix` (default `fm/` needs no flag).
-When the work must start from and target a branch other than the project's default, such as a named feature or release branch, pass it to the ship or scout brief and spawn as `--base-branch <branch>`; any promotion reads it from task meta.
-For a ship task whose project is this firstmate repository, pass the project directory to the brief as `--project` and record any captain-approved one-task contribution consent as `--upstream-consent <host>/<owner>/<repo>` on the brief, spawn, and promotion; `bin/fm-spawn.sh` refuses a publishing contract this home's role does not authorize.
-On a `no-mistakes-prod-only` project, classify the task's surface: internal-only tooling, automation, contributor or operator process, and release or submission work ships `direct-PR`, while product-facing, mixed, and uncertain work ships `no-mistakes`; never infer internal-only from file location or project name.
-An unregistered project or absent registry resolves to `no-mistakes` with yolo off, and the registration gap goes to the captain.
-Record the resulting mode, `yolo` merge posture, and the one-line reason for any deviation in the backlog item note.
+Resolve and explicitly pass each ship's delivery mode and `yolo` posture at intake: current captain instruction wins, otherwise the registry's standing posture; explain any reduction in rigor.
+Preserve the registered branch prefix and any non-default base branch across the brief, spawn and promotion, and record task-scoped upstream consent when required.
+On a `no-mistakes-prod-only` project, internal-only tooling, automation, contributor/operator process, and release/submission work ships `direct-PR`; product-facing, mixed and uncertain work ships `no-mistakes`.
+Never infer internal-only from location or project name.
+An unregistered project or absent registry means `no-mistakes`, yolo off, and reporting the registration gap to the captain.
+Record mode, merge posture and any deviation reason in the backlog note.
 
 Treat file or subsystem overlap as a risk signal rather than an automatic reason to wait, and dispatch isolated work immediately with no concurrency cap when each change can be independently implemented and validated and the selected delivery path can reconcile ordinary rebases or conflicts.
 A project's declared machine capacity (`config/project-capacity`) still bounds that dispatch: a spawn beyond it exits 75 without launching, and its item stays queued rather than blocked.
@@ -222,13 +213,10 @@ When the configured tasks-axi backlog gate applies, the spawn itself moves the w
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
-Steer a worker with ordinary text through fail-closed `fm-send`: the message becomes a durable record in the task's steering inbox (multi-line text is legal, local and remote alike) and the worker's terminal receives only a constant doorbell line, with the watcher re-ringing an unacknowledged local message and escalating a stuck one (`bin/fm-task-inbox-lib.sh`; `bin/fm-send.sh` owns the typed-plane carve-outs).
-A remote secondmate steer rides the same durable-inbox model through the remote transport; after an unconfirmed delivery, only the exact `FM_PENDING_REPLY_EXISTING_CORR=<id>` resend command printed by `fm-send` is safe because it preserves the request body for remote enqueue deduplication (`bin/fm-send.sh` header).
-When a steer answers an open keyed decision or blocker, pass `fm-send`'s `--resolve-key` so the answer itself closes that decision record at answer time, identically for local and remote workers (contract: `bin/fm-send.sh` header).
-`fm-send` is the data plane for text the worker should read; never use its key or text paths for interrupt, exit, or other lifecycle control, because routing-marked lifecycle text becomes chat the worker reasons about instead of executing.
-Drive a worker's lifecycle through `bin/fm-control.sh <task-id> interrupt|exit|relaunch`, which owns the per-runtime mechanics, verifies each action, and never tears down or discards anything ([`docs/agent-control.md`](../docs/agent-control.md)).
-A secondmate's routed reply returns through status or a document pointer, not by firstmate peeking into its chat.
-For the parent-owned correlation, recovery, and escalation contract on marked secondmate requests, see `bin/fm-pending-reply-lib.sh`.
+Before steering, answering a keyed decision, or retrying remote delivery, read `bin/fm-send.sh --help` and follow its durable-inbox and correlation contract.
+Use `fm-send` only for worker-readable text; after unconfirmed remote delivery, use only its exact printed resend command, and close a keyed decision with the answer's `--resolve-key`.
+Use `bin/fm-control.sh` for interrupt, exit and relaunch, never `fm-send` key/text paths; control preserves work and never authorizes discard or cleanup.
+Secondmate replies return through status or a document pointer, never by peeking into their chat; `bin/fm-pending-reply-lib.sh` owns marked-request correlation, recovery and escalation.
 When the captain adds or changes an ask mid-task, append the captain's words without added speaker labels or direct address to that brief's `## Captain's intent` and relay those words to the worker; Firstmate build constraints stay in `## Firstmate spec` or the steer.
 Supervise all live work under section 8.
 
@@ -389,11 +377,10 @@ Before filing, holding, handing off, or reconciling backlog work, re-evaluating 
 
 ## 11. Crewmate briefs
 
-`bin/fm-brief.sh` and its help own scaffold syntax, generated variants, status protocol, delivery-mode definitions of done, and exact safety mechanics.
-Use its scaffold as the contract, then fill `## Captain's intent` (`{TASK}`) with the captain's own ask and any boundary the captain stated, plus the context needed to read it, including the substance of any report, decision, or PR the ask refers to; never widen the ask there into a general goal or an enumerated coverage list, because the reviewer treats that subsection as acceptance criteria.
-Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; a generalization, consistency sweep, or extra hardening the captain did not ask for is follow-up work to note, not scope to add.
-`bin/fm-dod-lib.sh` owns intent authoring without added speaker labels or direct address, its provenance markers, what a no-mistakes worker may pass as `--intent`, and the string's self-sufficiency rule.
-Keep additions task-specific rather than repeating lifecycle instructions, and alter generated sections only when the task genuinely differs from the standard shape.
+Before scaffolding or filling a brief, read `bin/fm-brief.sh --help` for authoring and delivery procedures; use its scaffold as the safety contract.
+Keep the captain's ask, stated boundaries and necessary context in `## Captain's intent`, without widening acceptance criteria or adding speaker labels/direct address.
+Keep build instructions in `## Firstmate spec`; unrequested generalization, sweeps and hardening remain follow-up work.
+`bin/fm-dod-lib.sh` owns intent provenance and the self-sufficient no-mistakes `--intent` contract.
 
 Every ship brief must retain the worktree-isolation assertion and stop if launched in the primary checkout.
 If a ship task touches firstmate's shared tracked material, explicitly require `firstmate-coding-guidelines` before editing.
