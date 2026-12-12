@@ -1525,8 +1525,11 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
 # agy 1.5.30, captured read-only from productivity-pm on Orca, 2026-12-12.
 # Only the live composer/footer rows are retained; the user path is anonymized.
 test_agy_stop_step_skips_background_task_panel() {
-  local screen caps typed out harness
+  local screen caps typed out harness ambiguous row corrupted rule task_row
+  task_row='  ● [21:05:35] /Users/operator/firstmate-homes/productivity-pm/bin/fm-watch-arm.sh running'
   screen=$(< "$ROOT/tests/fixtures/agy-background-task.screen")
+  ambiguous=$(< "$ROOT/tests/fixtures/agy-pasted-rule-draft.screen")
+  rule=${screen%%$'\n'*}
   typed=${screen/$'\n>\n'/$'\n> keep this draft\n||\n'}
   for caps in "$CAPS_PLAIN" "$CAPS_STYLED" "$CAPS_STYLED_NOID"; do
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
@@ -1540,11 +1543,38 @@ test_agy_stop_step_skips_background_task_panel() {
       assert_screen "agy panel with no prompt proof" unknown "$caps" "${screen/$'\n>\n'/$'\nnot a composer\n'}"
     FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
       assert_screen "agy prompt after blank rows" empty "$caps" "${screen/$'\n>\n'/$'\n\n>\n'}"
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy pasted rule must not hide a later draft" unknown "$caps" "$ambiguous"
+    if out=$(FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      fm_composer_extract_selected_content "$caps" "$ambiguous"); then
+      fail "agy must not extract a truncated composer across an ambiguous pair, got '$out'"
+    fi
+    for row in \
+      '[21:05:35] command running' \
+      '● command running' \
+      '● [21:05:35] command stopped' \
+      $'● [21:05:35] command running\nkeep this draft' \
+      '' \
+      '>'; do
+      corrupted=${screen/"$task_row"/"$row"}
+      [ "$corrupted" != "$screen" ] || fail "agy panel corruption must change the fixture"
+      FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+        assert_screen "agy unproved later pair must refuse" unknown "$caps" "$corrupted"
+    done
+    # A later valid panel or prompt must not erase an earlier ambiguity.
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy later prompt cannot revive a split draft" unknown "$caps" \
+      "${ambiguous/$'\nkeep this draft\n'/$'\nkeep this draft\n'"$rule"$'\n>\n'}"
+    corrupted=${screen/"$task_row"/$'\n  ● [21:05:35] command running\n  ● [22:00:00] another task running\n'}
+    FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+      assert_screen "agy multiple proven task rows and blanks are furniture" empty "$caps" "$corrupted"
   done
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
     assert_screen "agy cursor inside composer above task panel" empty "$CAPS_TMUX" "$screen" 1 probe-absent
   FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
     assert_screen "agy cursor inside draft above task panel" pending "$CAPS_TMUX" "$typed" 1 probe-absent
+  FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_STEP=1 \
+    assert_screen "agy cursor cannot prove a split draft empty" unknown "$CAPS_TMUX" "$ambiguous" 1 probe-absent
   FM_COMPOSER_HARNESS=agy \
     assert_screen "agy steering still refuses above task panel" unknown "$CAPS_PLAIN" "$screen"
   # Other stop scopes still select the last separator pair, including its text.

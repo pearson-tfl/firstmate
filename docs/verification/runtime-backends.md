@@ -53,7 +53,7 @@ bash -c '. "$1/bin/backends/orca.sh"; FM_COMPOSER_HARNESS=agy FM_COMPOSER_STOP_S
 empty
 ```
 
-`bash bin/fm-test-run.sh tests/fm-composer-lib.test.sh` refreshes the portable regression using the captured composer/footer fixture, including pending drafts, content extraction, missing prompt proof, cursor and cursorless profiles, locale independence, and unchanged non-agy scopes.
+`bash bin/fm-test-run.sh tests/fm-composer-lib.test.sh` refreshes the portable regression using the captured composer/footer fixture, including pending drafts, ambiguous pasted rules, unproved task panels, content extraction, missing prompt proof, cursor and cursorless profiles, locale independence, and unchanged non-agy scopes.
 The existing opt-in agy harness-signal guard is documented in the [agy verification record](agy.md#refreshing-this-record).
 
 ## Orca agy secondmate recovery
