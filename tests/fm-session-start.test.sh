@@ -976,6 +976,50 @@ EOF
   pass "summary compacts optional previews under safety load and explicitly redirects oversized rules without clipping policy"
 }
 
+test_placement_summary_budget_keeps_claude_contract_read_pointer() {
+  local rec root home fakebin out rule i long_home
+  rec=$(new_world placement-claude-contract-budget)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  mkdir -p "$root/.agents"
+  printf 'Read .agents/firstmate-supervisor.md for supervisor instructions.\n' > "$root/AGENTS.md"
+  printf 'SUPERVISOR_CONTRACT_BYTES\n' > "$root/.agents/firstmate-supervisor.md"
+  # shellcheck disable=SC2016 # Literal Markdown pointer.
+  rule='- **Pool B before Pool A.** Each home launches new workers on Pool B, then Pool A, while one has room and runs heavy work (tests, builds, browsing, scraping) there unless a step needs a workstation, naming each reason; every worker runs a long test suite on the compute host as a scratch clone over ssh in parallel batches, reading the result back, workstation for edits and platform-only steps; before choosing the machine for a worker or heavy step, read `captain-shared.d/dell-first.md`.'
+  printf '%s\n' "$rule" > "$home/data/captain-shared.md"
+  for i in 1 2 3; do
+    printf 'kind=ship\nwindow=\nworktree=/isolated/sample-%s\n' "$i" > "$home/state/lane-$i.meta"
+  done
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=pocock env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --source startup)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "Claude startup summary with a contract read pointer exceeds 2000 bytes"
+  assert_contains "$out" "$rule" "Claude compaction lost the operative rule"
+  assert_contains "$out" "Before any other action, read \`$root/.agents/firstmate-supervisor.md\` completely." \
+    "Claude compaction lost the complete-contract read pointer"
+  assert_contains "$out" 'This notice is not the contract' "Claude compaction lost the contract-notice warning"
+  assert_contains "$out" 'next step (L' "Claude compaction lost the closing pointer"
+
+  # The too-large fallback must still carry the summary-only contract read pointer:
+  # a long home path keeps even the compacted summary over budget.
+  long_home=$TMP_ROOT/placement-claude-long$(printf '/%s' "$(printf 'd%.0s' $(seq 1 200))" "$(printf 'e%.0s' $(seq 1 200))" "$(printf 'f%.0s' $(seq 1 200))")
+  mkdir -p "$(dirname "$long_home")"
+  ln -s "$home" "$long_home"
+  out=$(FM_HOME="$long_home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    FM_LOCK_HOLDER=pocock env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --source compact --reemit)
+  [ "$(printf '%s\n' "$out" | wc -c)" -le 2000 ] || fail "Claude oversized summary exceeds 2000 bytes"
+  assert_contains "$out" 'STARTUP SUMMARY TOO LARGE' "the long-home fixture did not reach the too-large fallback"
+  assert_contains "$out" "Before any other action, read \`$root/.agents/firstmate-supervisor.md\` completely." \
+    "oversized Claude summary lost the complete-contract read pointer"
+  assert_contains "$out" 'captain-shared.d/dell-first.md' "oversized Claude summary lost the full-rule pointer"
+  assert_not_contains "$out" 'SUPERVISOR_CONTRACT_BYTES' "Claude summary carried contract bytes"
+  pass "Claude summaries keep the contract read pointer inside the placement preview budget"
+}
+
 test_placement_rule_missing_source_is_disclosed() {
   local rec root home fakebin out kind
   rec=$(new_world placement-missing)
@@ -3809,6 +3853,7 @@ test_placement_rule_leads_startup_reading
 test_placement_rule_markdown_forms
 test_placement_rule_retains_nested_constraints
 test_placement_summary_budgets_safety_previews
+test_placement_summary_budget_keeps_claude_contract_read_pointer
 test_placement_rule_missing_source_is_disclosed
 test_ordinary_startup_matches_public_output_fixture
 test_card_cited_holds_leave_all_startup_projections

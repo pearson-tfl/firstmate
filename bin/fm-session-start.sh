@@ -349,8 +349,11 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 # remains the read surface; a too-large quote is an explicit delivery diagnostic.
 print_startup_summary() {
   local file=$1 compact omit_rule=0
+  # Only a full contract dump bypasses compaction; Claude's short read pointer
+  # passes through unchanged and is re-emitted by the too-large fallback below.
   if [ "$(wc -c < "$file")" -le 2000 ] \
-    || grep -q '^CURRENT AGENTS.md - INSTRUCTION REFRESH$' "$file"; then
+    || { grep -q '^CURRENT AGENTS.md - INSTRUCTION REFRESH$' "$file" \
+      && ! grep -q '^Before any other action, read `' "$file"; }; then
     cat "$file"
     return
   fi
@@ -365,7 +368,8 @@ print_startup_summary() {
       NR == rule_line && omit_rule {
         print "placement rule: too large to quote here; read the full digest prefix (full rule: captain-shared.d/dell-first.md) before choosing a host."; next
       }
-      /^(lanes|orphan status logs|afk|supervision) \(L[0-9]+\):/ {
+      /^(=+)?$/ { next }
+      /^(lanes|orphan status logs|afk|supervision|network checks) \(L[0-9]+\):/ {
         sub(/: .*/, ": read digest"); print; next
       }
       { print }
@@ -379,8 +383,11 @@ print_startup_summary() {
   done
   # Pathological remaining metadata must not silently overrun the preview.
   # The diagnostic requires the full safety records before any action.
+  # shortcut: path lengths are not budgeted, so root and home paths of several
+  # hundred bytes each can still overrun 2,000 bytes; budget them if such homes appear.
   printf 'STARTUP SUMMARY TOO LARGE: read the full digest prefix for placement (full rule: captain-shared.d/dell-first.md), then its lock, role, wake queue and supervision instructions before acting.\n'
   grep '^Full digest:' "$file"
+  sed -n '/^Before any other action, read `/,/^Then read the current seat selector/p' "$file"
 }
 
 if [ "$RENDER_BACKLOG" -eq 0 ] && [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
