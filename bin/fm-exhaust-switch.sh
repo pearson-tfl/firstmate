@@ -146,8 +146,9 @@ check_seat() {  # <meta>
   verdict=$(fm_busy_classify_meta "$meta" "$id" "$STATE")
   case "$verdict" in idle*) ;; *) return 0 ;; esac
   if [ "$harness" = omp ]; then
-    login=$(fm_omp_profile_login "$(fm_meta_get "$meta" omp_profile)" "$(fm_account_rules_list 2>/dev/null)")
-    [ -n "$(fm_meta_get "$meta" omp_profile)" ] || login=omp:default
+    # omp's unnamed default profile maps to its login too, so a named profile
+    # sharing that login is not a move target.
+    login=$(fm_omp_profile_login "$(fm_meta_get "$meta" omp_profile)" "$(fm_omp_cswap_list 2>/dev/null)")
   else
     login=$(claude_login "$meta")
     [ -n "$login" ] || { record_set "$id" "key=$key" "status=failed" "detail=no cswap account is known for this Claude seat" "reported=0"; return 0; }
@@ -192,10 +193,10 @@ action_check() {
 }
 
 action_move() {  # <id> <login>
-  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list
+  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list mate
   case "$(fm_meta_get "$meta" harness)" in
     omp)
-      list=$(fm_account_rules_list 2>/dev/null)
+      list=$(fm_omp_cswap_list 2>/dev/null)
       if [ -z "$(fm_omp_profile_logins "$list")" ]; then
         # Without a named profile the resume would land on the same login.
         out="error: no omp profile under $(fm_omp_root)/profiles has a login to move to"
@@ -213,7 +214,9 @@ action_move() {  # <id> <login>
       ;;
     claude)
       project=$(fm_worker_account_project "$(fm_meta_get "$meta" project)")
-      if target=$(fm_account_rules_pick "$CONFIG" "$project" "${login#cswap:}" 2>&1); then
+      mate=
+      [ "$(fm_meta_get "$meta" kind)" != secondmate ] || mate=$id
+      if target=$(fm_account_rules_pick "$CONFIG" "$project" "${login#cswap:}" "$mate" 2>&1); then
         out=$("$CONTROL_BIN" "$id" account "$target" 2>&1)
         rc=$?
         to="cswap:$target"

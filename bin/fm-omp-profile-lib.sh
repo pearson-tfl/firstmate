@@ -18,7 +18,8 @@
 # config/account-rules lines, and the exhausted-login record all come from
 # bin/fm-worker-account-lib.sh's fm_account_rules_ranked, so profiles that
 # share a login share one budget. A login cswap does not list ranks after every
-# listed one, as unknown usage. A machine with no named profile keeps today's
+# listed one, as unknown usage, and is no candidate when config/account-rules
+# exists. A machine with no named profile keeps today's
 # ambient launch byte for byte; a machine whose profiles are all exhausted,
 # forbidden, or out of headroom refuses rather than landing on one. Profiles
 # without an Anthropic login are never picked.
@@ -87,7 +88,7 @@ fm_omp_root() {
 # login, otherwise login:<12-hex digest of login and organization>. Nothing is
 # printed for a profile without one. Never prints a login itself.
 fm_omp_profile_logins() {
-  local list=$1 only=${2:-} dir name db row email org num
+  local list=$1 only=${2:-} dir name key
   if ! command -v sqlite3 >/dev/null 2>&1; then
     [ -z "$(find "$(fm_omp_root)/profiles" -mindepth 3 -maxdepth 3 -name agent.db 2>/dev/null | head -n 1)" ] \
       || echo "warning: sqlite3 not found; omp profile logins cannot be read, so omp profiles are not chosen by usage" >&2
@@ -97,53 +98,74 @@ fm_omp_profile_logins() {
     name=${dir%/}
     name=${name##*/}
     [ -z "$only" ] || [ "$name" = "$only" ] || continue
-    db="$dir/agent/agent.db"
-    [ -f "$db" ] || continue
-    row=$(sqlite3 -readonly -separator $'\t' "$db" \
-      "select json_extract(data,'\$.email'), json_extract(data,'\$.orgId') from auth_credentials
-       where provider = 'anthropic' and disabled_cause is null order by id limit 1" 2>/dev/null) || continue
-    [ -n "$row" ] || continue
-    email=${row%%$'\t'*}
-    org=${row#*$'\t'}
-    num=$(printf '%s\n' "$list" | jq -r --arg e "$email" --arg o "$org" \
-      'first(.accounts[]? | select((.email // "" | ascii_downcase) == ($e | ascii_downcase)
-        and ($o == "" or .organizationUuid == null or .organizationUuid == $o)) | .number) // empty' 2>/dev/null)
-    if [ -n "$num" ]; then
-      printf '%s\tcswap:%s\n' "$name" "$num"
-    else
-      printf '%s\tlogin:%s\n' "$name" "$(printf '%s|%s' "$email" "$org" | tr '[:upper:]' '[:lower:]' | shasum -a 256 | cut -c1-12)"
-    fi
+    key=$(fm_omp_db_login "$dir/agent/agent.db" "$list")
+    [ -z "$key" ] || printf '%s\t%s\n' "$name" "$key"
   done
+}
+
+# fm_omp_db_login <agent.db> <cswap-list-json>
+# Prints the login key of one omp agent database's enabled Anthropic login
+# (the keys fm_omp_profile_logins describes), or nothing without one.
+fm_omp_db_login() {
+  local db=$1 list=$2 row email org num
+  [ -f "$db" ] || return 0
+  row=$(sqlite3 -readonly -separator $'\t' "$db" \
+    "select json_extract(data,'\$.email'), json_extract(data,'\$.orgId') from auth_credentials
+     where provider = 'anthropic' and disabled_cause is null order by id limit 1" 2>/dev/null) || return 0
+  [ -n "$row" ] || return 0
+  email=${row%%$'\t'*}
+  org=${row#*$'\t'}
+  num=$(printf '%s\n' "$list" | jq -r --arg e "$email" --arg o "$org" \
+    'first(.accounts[]? | select((.email // "" | ascii_downcase) == ($e | ascii_downcase)
+      and ($o == "" or .organizationUuid == null or .organizationUuid == $o)) | .number) // empty' 2>/dev/null)
+  if [ -n "$num" ]; then
+    printf 'cswap:%s\n' "$num"
+  else
+    printf 'login:%s\n' "$(printf '%s|%s' "$email" "$org" | tr '[:upper:]' '[:lower:]' | shasum -a 256 | cut -c1-12)"
+  fi
 }
 
 # fm_omp_profile_login <profile> [<cswap-list-json>]
 # Prints one profile's login key: its fm_omp_profile_logins key, or
-# omp:<profile> when it holds no Anthropic login (its own budget).
+# omp:<profile> when it holds no Anthropic login (its own budget). An empty
+# profile is omp's unnamed default profile, keyed omp:default without a login.
 fm_omp_profile_login() {
   local key
-  key=$(fm_omp_profile_logins "${2:-}" "$1" | cut -f2)
-  printf '%s\n' "${key:-omp:$1}"
+  if [ -n "$1" ]; then
+    key=$(fm_omp_profile_logins "${2:-}" "$1" | cut -f2)
+  elif command -v sqlite3 >/dev/null 2>&1; then
+    key=$(fm_omp_db_login "$(fm_omp_root)/agent/agent.db" "${2:-}")
+  fi
+  printf '%s\n' "${key:-omp:${1:-default}}"
 }
 
-# fm_omp_profile_pick <config-dir> <project-name> [<excluded-login>]
+# fm_omp_cswap_list: cswap's account list for login mapping. Without cswap
+# installed the list is empty and logins key by digest; an installed cswap that
+# fails prints one error and returns 1, because a login mapped by digest would
+# miss its cswap:<num> rules and exhausted record.
+fm_omp_cswap_list() {
+  if command -v cswap >/dev/null 2>&1; then
+    fm_account_rules_list
+  else
+    printf '%s\n' '{"schemaVersion":1,"accounts":[]}'
+  fi
+}
+
+# fm_omp_profile_pick <config-dir> <project-name> [<excluded-login>] [<secondmate-id>]
 # Prints the profile the usage rule above chooses, or nothing when this
-# machine has no named profile with an Anthropic login. On refusal prints one
-# error and returns 1.
+# machine has no named profile with an Anthropic login. A login cswap does not
+# list is a candidate only without config/account-rules, whose lines name cswap
+# accounts. On refusal prints one error and returns 1.
 fm_omp_profile_pick() {
-  local config=$1 project=$2 exclude=${3:-} list logins ranked restricted=0 picked
+  local config=$1 project=$2 exclude=${3:-} mate=${4:-} list logins ranked unlisted=1 picked
   [ -n "$(find "$(fm_omp_root)/profiles" -mindepth 3 -maxdepth 3 -name agent.db 2>/dev/null | head -n 1)" ] || return 0
-  list=$(fm_account_rules_list 2>/dev/null) || list='{"schemaVersion":1,"accounts":[]}'
+  list=$(fm_omp_cswap_list) || return 1
   logins=$(fm_omp_profile_logins "$list")
   [ -n "$logins" ] || return 0
-  ranked=$(fm_account_rules_ranked "$config" "$project" "$list") || return 1
-  # A project line is an allowlist of cswap accounts, which an unlisted login
-  # can never satisfy.
-  if [ -e "$config/account-rules" ] && fm_account_rules_parse "$config/account-rules" \
-      | awk -v p="$project" '$1 == "project" && tolower($2) == tolower(p) { found = 1 } END { exit !found }'; then
-    restricted=1
-  fi
+  ranked=$(fm_account_rules_ranked "$config" "$project" "$list" "" "$mate") || return 1
+  { [ ! -e "$config/account-rules" ] && [ ! -L "$config/account-rules" ]; } || unlisted=0
   picked=$(awk -F'\t' -v ranked="$(printf '%s' "$ranked" | tr '\n' ' ')" -v out="$(fm_login_exhausted_list | tr '\n' ' ')" \
-      -v exclude="$exclude" -v restricted="$restricted" '
+      -v exclude="$exclude" -v unlisted="$unlisted" '
     BEGIN {
       n = split(ranked, r, " ")
       for (i = 1; i < n; i += 2) rank["cswap:" r[i]] = r[i + 1]
@@ -152,7 +174,7 @@ fm_omp_profile_pick() {
     }
     $2 == exclude || ($2 in gone) { next }
     $2 ~ /^cswap:/ { if ($2 in rank) print rank[$2] "\t" $1; next }
-    restricted == 0 { print 1001 "\t" $1 }
+    unlisted == 1 { print 1001 "\t" $1 }
   ' <<<"$logins" | sort -t $'\t' -k1,1n -k2,2 | head -n 1 | cut -f2)
   if [ -z "$picked" ]; then
     echo "error: no omp profile under $(fm_omp_root)/profiles has a login with usage left for '$project' (rules, usage, and exhausted logins in $(fm_login_exhausted_file) leave none${exclude:+ besides $exclude}); refusing to launch on an exhausted login" >&2
@@ -170,7 +192,7 @@ fm_omp_profile_pick() {
 # naming the source and returns 1. bin/fm-spawn.sh runs it before any endpoint
 # exists, and bin/fm-control.sh before a relaunch stops the live agent.
 fm_omp_profile_select() {
-  local harness=$1 config=$2 mate=${3:-} raw=${4:-} worker=${5:-} project=${6:-} cfg name rc login picked source
+  local harness=$1 config=$2 mate=${3:-} raw=${4:-} worker=${5:-} project=${6:-} cfg name rc login picked source list
   if [ -n "$worker" ]; then
     if [ "$harness" != omp ] || [ -n "$mate" ] || [ -n "$raw" ]; then
       echo "error: --omp-profile requires a ship or scout using the canonical --harness omp launch" >&2
@@ -194,7 +216,7 @@ fm_omp_profile_select() {
     0) ;;
     3)
       [ -z "$raw" ] || return 0
-      picked=$(fm_omp_profile_pick "$config" "$project") || return 1
+      picked=$(fm_omp_profile_pick "$config" "$project" "" "$mate") || return 1
       [ -z "$picked" ] || printf '%s\tusage\n' "$picked"
       return 0
       ;;
@@ -214,9 +236,10 @@ fm_omp_profile_select() {
     fi
     source="$cfg pins omp profile $name"
   fi
-  login=$(fm_omp_profile_login "$name" "$(fm_account_rules_list 2>/dev/null)")
+  list=$(fm_omp_cswap_list) || return 1
+  login=$(fm_omp_profile_login "$name" "$list")
   if fm_login_exhausted_list | grep -qxF "$login"; then
-    picked=$(fm_omp_profile_pick "$config" "$project" "$login") || return 1
+    picked=$(fm_omp_profile_pick "$config" "$project" "$login" "$mate") || return 1
     if [ -n "$picked" ]; then
       echo "notice: $source, whose login $login is recorded exhausted; launching on $picked by usage instead" >&2
       printf '%s\tusage\n' "$picked"

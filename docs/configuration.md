@@ -1694,7 +1694,9 @@ Every canonical omp launch from this machine - ship, scout, or local secondmate,
 The candidates are the profiles under omp's own root (`$HOME/${PI_CONFIG_DIR:-.omp}/profiles`) that hold an enabled Anthropic login in `agent/agent.db`, read without writing.
 Each profile's login is matched to a `cswap list --json` account by login and organization, and the profiles are ranked exactly as [account rules](#account-rules-configaccount-rules) rank cswap accounts, including this home's `forbid` and `project` lines when it has `config/account-rules`.
 Profiles that share a login therefore share one budget: they rank together and are skipped together.
-A login cswap does not list ranks after every listed one, and a `project` line, which names cswap accounts, excludes it.
+A login cswap does not list ranks after every listed one, and is no candidate when this home has `config/account-rules`, whose lines name cswap accounts.
+An installed cswap that cannot list its accounts refuses the launch rather than mapping logins without it.
+omp's unnamed default profile maps to its login the same way, so a seat moved off it never lands on a named profile sharing that exhausted login.
 A login recorded as exhausted by the [exhausted-login switch](#exhausted-login-switch) is skipped until its recorded wait passes, whichever home recorded it.
 The model catalog check before launch reads the chosen profile, the task record carries `omp_profile=<name>` and `omp_profile_choice=pin` or `usage`, and the choice is reported in `data/account-switches.log` as `omp:<name>`, like an account-rules choice.
 A machine with no named profile holding an Anthropic login launches with no `--profile` flag, unchanged.
@@ -1732,7 +1734,7 @@ An omp seat is resumed on its own session file under the profile the [omp profil
 The move appears in `data/account-switches.log` like any other account choice, and the check prints one line when a move starts and one when it ends, which the watcher delivers as a notification.
 Remote secondmates and raw-command seats are not moved.
 
-Exhausted logins are recorded machine-wide in `${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}`, one line per record: the login (`cswap:<num>`, or `login:<digest>` or `omp:<profile>` for an omp login cswap does not list, `omp:default` for omp's unnamed default profile), the Unix time its wait ends, the time it was recorded, and the seat that hit it.
+Exhausted logins are recorded machine-wide in `${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}`, one line per record: the login (`cswap:<num>`, or `login:<digest>` or `omp:<profile>` for an omp login cswap does not list, `omp:default` for omp's unnamed default profile when it holds no Anthropic login), the Unix time its wait ends, the time it was recorded, and the seat that hit it.
 An omp login's wait ends when the 429 said; a Claude login is held for `FM_EXHAUST_CLAUDE_HOLD_SECONDS` (default 18000).
 Every launch that chooses an account or omp profile skips a login whose wait has not ended, and an expired line no longer counts.
 The record is shared by every Firstmate home on the machine, secondmate homes included, so a login one home finds exhausted is avoided by all of them, and each home's own switch moves only that home's seats.

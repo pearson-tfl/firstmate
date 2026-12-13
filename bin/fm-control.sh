@@ -182,8 +182,9 @@
 # endpoint, or discarding work stays with bin/fm-teardown.sh, which owns the
 # landed-work test.
 #
-# `resume` acts only where the spawn fixed an exact session id
-# (bin/fm-control-lib.sh's header owns that reasoning); on every other adapter
+# `resume` acts only where the launch recorded an exact session (a fixed id,
+# or omp's recorded session file; bin/fm-control-lib.sh's header owns that
+# reasoning); on every other adapter
 # `relaunch` covers the same need, because the brief on disk, not a
 # harness-private session, is the durable instruction.
 #

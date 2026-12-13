@@ -37,8 +37,9 @@
 #      backend is refused rather than performed blind.
 #
 # `resume` is a verb only for the adapters fm_control_agent_session_flag below
-# names: their spawn fixes the agent session id and records it, so resuming
-# that exact id is deterministic. Every other adapter refuses it
+# names: their spawn fixes the agent session id and records it (omp records
+# its live session file instead), so resuming that exact session is
+# deterministic. Every other adapter refuses it
 # (docs/agent-control.md owns the per-adapter resume facts), and `relaunch`
 # stays the default restart, using the brief on disk rather than a
 # harness-private session as its durable instruction. The relaunch-time

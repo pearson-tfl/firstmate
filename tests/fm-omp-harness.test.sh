@@ -643,7 +643,7 @@ const handlers = {};
 mod.default({ on: (name, fn) => { handlers[name] = fn; } });
 // ctx.isIdle() reads false at a natural TUI agent_end on omp; the extension
 // must go idle on a plain agent_end regardless of it.
-const ctx = { isIdle: () => false, sessionManager: { getSessionFile: () => process.env.SESSION_FILE } };
+const ctx = { isIdle: () => false, cwd: process.cwd(), sessionManager: { getSessionFile: () => process.env.SESSION_FILE, getSessionId: () => "fake-session" } };
 switch (process.env.MODE) {
   case "handlers": console.log(Object.keys(handlers).sort().join(" ")); break;
   case "agent-start": await handlers["agent_start"]({ type: "agent_start" }, ctx); break;
@@ -795,6 +795,47 @@ test_profile_choice_by_usage_exhaustion_rules_and_pin() {
   [ -z "$(PATH="$fakebin:$PATH" FM_OMP_ROOT="$world/none" bash -c '. "$1/bin/fm-omp-profile-lib.sh"; fm_omp_profile_select omp /nonexistent "" "" "" p' _ "$ROOT")" ] \
     || fail "a machine with no omp profile must keep the ambient launch"
   pass "omp profile choice: least-used login, shared logins one budget, exhausted and forbidden skipped, pin overrides unless exhausted"
+}
+
+test_profile_choice_follows_account_rules_and_login_identity() {
+  local world root fakebin config out
+  command -v sqlite3 >/dev/null 2>&1 || { pass "omp profile rules: skipped, sqlite3 absent"; return 0; }
+  world="$TMP_ROOT/profile-rules"
+  root="$world/omp-root"
+  fakebin="$world/bin"
+  config="$world/config"
+  mkdir -p "$fakebin" "$config"
+  make_omp_profile "$root" busy login-one org-1 || fail "fixture db"
+  make_omp_profile "$root" spare login-two org-2 || fail "fixture db"
+  make_omp_profile "$root" stranger login-three org-3 || fail "fixture db"
+  make_cswap_list "$fakebin" '{"schemaVersion":1,"accounts":[
+    {"number":1,"email":"login-one","organizationUuid":"org-1","usageStatus":"ok","usage":{"fiveHour":{"pct":80},"sevenDay":{"pct":20}}},
+    {"number":2,"email":"login-two","organizationUuid":"org-2","usageStatus":"ok","usage":{"fiveHour":{"pct":10},"sevenDay":{"pct":30}}}]}'
+  select_profile() {  # <mate>
+    PATH="$fakebin:$PATH" FM_OMP_ROOT="$root" FM_EXHAUSTED_LOGINS="$world/exhausted" bash -c '
+      . "$1/bin/fm-omp-profile-lib.sh"; fm_omp_profile_select omp "$2" "$3" "" "" proj' _ "$ROOT" "$config" "$1" 2>&1
+  }
+  # A secondmate follows the `project secondmates` line like a Claude seat.
+  printf 'project secondmates 1\n' > "$config/account-rules"
+  [ "$(select_profile sm)" = "busy"$'\t'"usage" ] || fail "an omp secondmate must follow the secondmates line: $(select_profile sm)"
+  # Rules name cswap accounts, so a login cswap does not list cannot slip past a pool.
+  printf 'pool 2\n' > "$config/account-rules"
+  printf 'cswap:2 %s 0 test\n' "$(( $(date +%s) + 3600 ))" > "$world/exhausted"
+  out=$(select_profile "") && fail "an unlisted login must not be picked outside the pool: $out"
+  case "$out" in *"refusing to launch on an exhausted login"*) ;; *) fail "the refusal must say why: $out" ;; esac
+  rm -f "$config/account-rules"
+  # An installed cswap that cannot list refuses rather than mapping logins by digest.
+  printf '#!/bin/sh\nexit 1\n' > "$fakebin/cswap"
+  out=$(select_profile "") && fail "a failing cswap must refuse the usage pick: $out"
+  case "$out" in *"cswap list --json failed"*) ;; *) fail "the refusal must name cswap: $out" ;; esac
+  # omp's unnamed default profile keys to its own login, so a named profile
+  # sharing that login is the same budget.
+  make_cswap_list "$fakebin" '{"schemaVersion":1,"accounts":[{"number":2,"email":"login-two","organizationUuid":"org-2"}]}'
+  mkdir -p "$root/agent"
+  cp "$root/profiles/spare/agent/agent.db" "$root/agent/agent.db" || fail "fixture db"
+  out=$(PATH="$fakebin:$PATH" FM_OMP_ROOT="$root" bash -c '. "$1/bin/fm-omp-profile-lib.sh"; fm_omp_profile_login "" "$(cswap list --json)"' _ "$ROOT")
+  [ "$out" = cswap:2 ] || fail "the default profile must key to its login: $out"
+  pass "omp profile choice: secondmates line, pool against unlisted logins, failing cswap refuses, default profile keyed by login"
 }
 
 test_spawn_records_and_reports_a_usage_choice() {
@@ -1567,6 +1608,7 @@ test_antigravity_route_refuses
 test_secondmate_omp_profile_malformed_refuses
 test_busy_extension_lifecycle
 test_profile_choice_by_usage_exhaustion_rules_and_pin
+test_profile_choice_follows_account_rules_and_login_identity
 test_spawn_records_and_reports_a_usage_choice
 test_control_composer_and_model_tables
 test_ownership_proof_is_omp_keyed
