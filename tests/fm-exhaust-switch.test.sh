@@ -84,6 +84,12 @@ FM_OMP_ROOT="$TMP_ROOT/no-omp-root" wait_record noprofile failed || fail "a move
 [ ! -s "$HOME_DIR/control.log" ] || fail "a move with nowhere to go must not touch the seat: $(cat "$HOME_DIR/control.log")"
 out=$(FM_OMP_ROOT="$TMP_ROOT/no-omp-root" run_check)
 case "$out" in *noprofile*) ;; *) fail "the failed move must be reported: $out" ;; esac
+# A fresh 429 on the same login before its wait ends is not another attempt.
+sed -i.bak 's/"timestamp":1794595559049/"timestamp":1794595600000/' "$TMP_ROOT/noprofile.jsonl"
+out=$(FM_TEST_EXHAUST_NOW=1794600000 FM_OMP_ROOT="$TMP_ROOT/no-omp-root" run_check)
+[ -z "$out" ] || fail "a repeat 429 on the login a move failed to leave must not raise a wake: $out"
+grep -qx key=1794595600000 "$STATE/noprofile.exhaust-switch" && fail "a repeat 429 before the wait ends must not start another move"
+mv "$TMP_ROOT/noprofile.jsonl.bak" "$TMP_ROOT/noprofile.jsonl"
 pass "exhaust switch: an omp seat with no other profile to move to is left in place and reported failed"
 
 # A seat spawned before the session record existed is found in omp's own folder.
@@ -177,6 +183,38 @@ HOME=$claude_root wait_record cl failed || fail "a move with no other login must
 out=$(HOME=$claude_root PATH="$TMP_ROOT/solo:$TMP_ROOT/bin:$PATH" run_check)
 case "$out" in *"cl could not be moved off cswap:1: error:"*"; cswap:1 resets 2026-12-13T20:50Z (log:"*) ;; *) fail "the refusal must name the reset: $out" ;; esac
 pass "exhaust switch: a Claude stop holds its login until the reset it names, else the fixed hold, and every message says when"
+
+# A later stop on the login a move just failed to leave is not a new attempt
+# until that login's reset passes.
+: > "$HOME_DIR/control.log"
+cl_stop_at() {  # <timestamp>: a fresh 5-hour stop resetting 20:50Z
+  jq -nc --arg ts "$1" --arg t "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",timestamp:$ts,message:{content:[{type:"text",text:$t}]}}' \
+    > "$claude_root/.claude/projects/-wt/sess-1.jsonl"
+}
+cl_stop_at 2026-12-13T19:57:40.000Z
+out=$(FM_TEST_EXHAUST_NOW=1797191900 HOME=$claude_root PATH="$TMP_ROOT/solo:$TMP_ROOT/bin:$PATH" run_check)
+[ -z "$out" ] || fail "a repeat stop on the login a move failed to leave must not raise a wake: $out"
+grep -qx key=2026-12-13T19:57:40.000Z "$STATE/cl.exhaust-switch" && fail "a repeat stop before the reset must not start another move: $(cat "$STATE/cl.exhaust-switch")"
+cl_stop_at 2026-12-13T20:51:00.000Z
+out=$(FM_TEST_EXHAUST_NOW=1797195100 HOME=$claude_root PATH="$TMP_ROOT/solo:$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"cl ran out of usage on cswap:1"*) ;; *) fail "a stop after the reset must be handled again: $out" ;; esac
+HOME=$claude_root wait_record cl failed || fail "the post-reset move must run: $(cat "$STATE/cl.exhaust-switch.log")"
+pass "exhaust switch: after a failed move, a repeat stop on the same login waits for its reset"
+
+# A failed outcome for a login the seat has since left is closed silently,
+# and an exhaustion on the new login is handled as usual.
+printf 'account=cswap:2\n' >> "$STATE/cl.meta"
+out=$(HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
+[ -z "$out" ] || fail "a failure on a login the seat has left must not be reported: $out"
+[ "$(sed -n 's/^reported=//p' "$STATE/cl.exhaust-switch" | tail -n 1)" = 1 ] || fail "the silenced outcome must be marked reported"
+cl_stop_at 2026-12-13T20:52:00.000Z
+out=$(FM_TEST_EXHAUST_NOW=1797195200 HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"cl ran out of usage on cswap:2"*) ;; *) fail "an exhaustion on the new login must be handled: $out" ;; esac
+# cswap:1 is still held, so the move is refused, and that refusal is reported.
+HOME=$claude_root wait_record cl failed || fail "the move off the new login must run: $(cat "$STATE/cl.exhaust-switch.log")"
+out=$(HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"cl could not be moved off cswap:2"*) ;; *) fail "a failure on the seat's current login must be reported: $out" ;; esac
+pass "exhaust switch: a failure on a login the seat has left is not reported, and its new login is still watched"
 
 # arm registers the check on the watcher cycle; disarm retires it.
 out=$(bash "$ROOT/bin/fm-exhaust-switch.sh" arm) || fail "arm failed: $out"

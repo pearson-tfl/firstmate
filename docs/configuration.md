@@ -1738,8 +1738,10 @@ On each cycle it reads each omp and Claude seat's own session file, never its sc
 An omp seat has run out when its last reply failed with a 429 whose `retry-after-ms` is beyond `FM_EXHAUST_MIN_WAIT_MS` (default 300000, omp's own `retry.maxDelayMs`), the case in which omp stops retrying.
 A Claude seat has run out when its last reply is Claude Code's usage stop: an API error message with error `rate_limit` whose text reads "You've hit your ... limit", "You've reached your ... limit", or "You're out of usage credits"; the transient server throttle that carries the same error tag ("not your usage limit") is ignored.
 A seat that is still working is left for a later cycle; once it reads idle, the switch records the login as exhausted and starts the move, and each failure is acted on once.
+After a move fails to leave a login, later usage stops on that seat and login start no new move and raise no new notification until that login's wait ends.
+A usage stop on a login the seat has moved to by other means is handled as usual.
 An omp seat is resumed on its own session file under the profile the [omp profile choice](#omp-profile-choice) now picks; a Claude seat is moved with `fm-control.sh <id> account <num>` to the cswap account the account rules rank best, leaving out the one it ran out on.
-The move appears in `data/account-switches.log` like any other account choice, and the check prints one line when a move starts and one when it ends, which the watcher delivers as a notification.
+The move appears in `data/account-switches.log` like any other account choice, and the check prints one line when a move starts and one when it ends (unless it failed and the seat is already on another login), which the watcher delivers as a notification.
 Remote secondmates and raw-command seats are not moved.
 
 Exhausted logins are recorded machine-wide in `${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}`, one line per record: the login (`cswap:<num>`, or `login:<digest>` or `omp:<profile>` for an omp login cswap does not list, `omp:default` for omp's unnamed default profile when it holds no Anthropic login), the Unix time its wait ends, the time it was recorded, and the seat that hit it.

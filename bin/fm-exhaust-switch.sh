@@ -25,7 +25,8 @@
 #           own usage-stop text, never its transient throttle (claude_exhaustion).
 # A seat is moved only once its busy state reads idle (bin/fm-busy-lib.sh), so
 # a seat still retrying or working is left until a later cycle, and each error
-# is acted on once (state/<id>.exhaust-switch keeps its key).
+# is acted on once (state/<id>.exhaust-switch keeps its key; a failed record
+# also holds its login until its `until`, compared with seat_login).
 #
 # The move records the login in the machine-wide exhausted-login record
 # (bin/fm-worker-account-lib.sh), so no launch from any home picks it until its
@@ -36,7 +37,8 @@
 #   claude  bin/fm-control.sh <id> account <num>: the identical conversation
 #           on the cswap account fm_account_rules_pick ranks best.
 # The launch owner appends the move to data/account-switches.log. Each start
-# and each outcome prints one line, which the watcher turns into a wake.
+# and each outcome prints one line, which the watcher turns into a wake,
+# except a failure on a login the seat has already left.
 # Remote secondmates and raw-command seats are skipped: the control plane
 # cannot move them.
 set -u
@@ -171,6 +173,16 @@ claude_login() {
   fm_account_rules_list 2>/dev/null | jq -r 'first(.accounts[] | select(.active == true) | "cswap:\(.number)") // empty'
 }
 
+# seat_login <meta>: the login a local omp or Claude seat is on now.
+seat_login() {
+  case "$(fm_meta_get "$1" harness)" in
+    # omp's unnamed default profile maps to its login too, so a named profile
+    # sharing that login is not a move target.
+    omp) fm_omp_profile_login "$(fm_meta_get "$1" omp_profile)" "$(fm_omp_cswap_list 2>/dev/null)" ;;
+    claude) claude_login "$1" ;;
+  esac
+}
+
 check_seat() {  # <meta>
   local meta=$1 id harness file found key until login verdict
   id=$(basename "$meta" .meta)
@@ -193,13 +205,13 @@ check_seat() {  # <meta>
   [ "$(record_get "$id" key)" != "$key" ] || return 0
   verdict=$(fm_busy_classify_meta "$meta" "$id" "$STATE")
   case "$verdict" in idle*) ;; *) return 0 ;; esac
-  if [ "$harness" = omp ]; then
-    # omp's unnamed default profile maps to its login too, so a named profile
-    # sharing that login is not a move target.
-    login=$(fm_omp_profile_login "$(fm_meta_get "$meta" omp_profile)" "$(fm_omp_cswap_list 2>/dev/null)")
-  else
-    login=$(claude_login "$meta")
-    [ -n "$login" ] || { record_set "$id" "key=$key" "status=failed" "detail=no cswap account is known for this Claude seat" "reported=0"; return 0; }
+  login=$(seat_login "$meta")
+  [ -n "$login" ] || { record_set "$id" "key=$key" "status=failed" "detail=no cswap account is known for this Claude seat" "reported=0"; return 0; }
+  # A move that failed to leave this login is not retried, or re-reported,
+  # on each later stop before the login's reset.
+  if [ "$(record_get "$id" status)" = failed ] && [ "$(record_get "$id" login)" = "$login" ] \
+    && [ "$(now_epoch)" -lt "$(record_get "$id" until)" ] 2>/dev/null; then
+    return 0
   fi
   fm_login_exhausted_record "$login" "$until" "fm-exhaust-switch:$id" \
     || echo "warning: could not record $login as exhausted in $(fm_login_exhausted_file)" >&2
@@ -215,7 +227,7 @@ check_seat() {  # <meta>
 }
 
 report_outcomes() {
-  local f id status reset
+  local f id status reset now_login
   for f in "$STATE"/*.exhaust-switch; do
     [ -f "$f" ] || continue
     id=$(basename "$f" .exhaust-switch)
@@ -225,7 +237,14 @@ report_outcomes() {
     [ -z "$reset" ] || reset="; $(record_get "$id" login) resets $(iso_minute "$reset")"
     case "$status" in
       done) printf 'exhaust-switch: %s moved from %s to %s on the same conversation%s\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" to)" "$reset" ;;
-      failed) printf 'exhaust-switch: %s could not be moved off %s: %s%s (log: %s)\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" detail)" "$reset" "$STATE/$id.exhaust-switch.log" ;;
+      failed)
+        # The seat has left that login another way, so the failure is moot.
+        now_login=$(seat_login "$STATE/$id.meta")
+        if [ -n "$now_login" ] && [ "$now_login" != "$(record_get "$id" login)" ]; then
+          record_set "$id" "reported=1"
+          continue
+        fi
+        printf 'exhaust-switch: %s could not be moved off %s: %s%s (log: %s)\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" detail)" "$reset" "$STATE/$id.exhaust-switch.log" ;;
       *) continue ;;
     esac
     record_set "$id" "reported=1"
