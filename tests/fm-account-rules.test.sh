@@ -101,6 +101,9 @@ if [ "\${1:-}" = run ]; then
   [ ! -e '$CASE/api-malformed' ] || { echo '{}'; exit 0; }
   printf '%s\n' "\$num" >> '$CASE/cswap-runs'
   root='$CASE/sessions/'"\$num"
+  if [ -f '$CASE/cswap-profiles.json' ]; then
+    root=\$(jq -er --arg n "\$num" '.[\$n]' '$CASE/cswap-profiles.json') || exit 1
+  fi
   if [ "\$num" = "\$(cat '$CASE/cswap-active')" ]; then root='';
   else
     mkdir -p "\$root"
@@ -130,23 +133,10 @@ monitor_case() {
   write_rules 'forbid 1' 'pool 9 8 10' 'limit 9 20'
   local store=${2:-.claude-swap-backup}
   mkdir -p "$HOME_DIR/user-home/$store/sessions"/{8-eight,9-nine,10-ten}
+  modern_cswap
   mv "$FAKEBIN/cswap" "$FAKEBIN/cswap-base"
   cat > "$FAKEBIN/cswap" <<SH
 #!/usr/bin/env bash
-if [ "\${1:-}" = run ] && [ "\${2:-}" = --help ]; then
-  printf 'usage: cswap run account\n  --prepare-only --json\n'
-  exit 0
-fi
-if [ "\${1:-}" = run ] && [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ]; then
-  python3 - "\$2" '$CASE/identities.json' <<'PY'
-import json, pathlib, sys
-n = sys.argv[1]
-roots = [root for root in json.load(open(sys.argv[2]))
-         if pathlib.Path(root).name.startswith(n + '-')]
-print(json.dumps(dict(schemaVersion=1, accountNumber=int(n), configDir=roots[0])))
-PY
-  exit
-fi
 if [ "\${1:-}" = whoami ]; then
   python3 - "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}" '$CASE/identities.json' <<'PY'
 import json, sys
@@ -168,12 +158,14 @@ SH
   python3 - "$CASE" "$HOME_DIR/user-home" "$store" <<'PY'
 import json, pathlib, sys, time
 case, home, store = map(pathlib.Path, sys.argv[1:])
-identities = {}
+identities, profiles = {}, {}
 for n, name in [(8, 'eight'), (9, 'nine'), (10, 'ten')]:
     root = str(home / store / 'sessions' / f'{n}-{name}')
+    profiles[str(n)] = root
     identities[root] = dict(schemaVersion=1, configDir=root, credentialPresent=True,
                             credentialSlot=str(n), credentialEmail=f'a{n}@example.test', verdict='agree')
 (case / 'identities.json').write_text(json.dumps(identities))
+(case / 'cswap-profiles.json').write_text(json.dumps(profiles))
 # Numbers intentionally differ from the Dell. Account 9 exceeds its local cap;
 # account 8 is blocked, and only local slot 10 is healthy and allowed.
 (case / 'monitor.json').write_text(json.dumps(dict(epoch=time.time(), logins=[
@@ -209,6 +201,26 @@ test_linux_picks_from_cswap_xdg_store_without_legacy_backup() {
   expect_code 0 "$rc" "cswap-reported XDG profiles should be eligible: $out"
   assert_equals 10 "$out" 'select the healthy verified identity from the XDG store'
   pass 'Linux account selection uses cswap profiles without a legacy backup store'
+}
+
+test_monitor_default_login_ignores_ambient_profile() {
+  local out rc
+  monitor_case monitor-default .local/share/claude-swap
+  printf '10\n' > "$CASE/cswap-active"
+  python3 - "$CASE/identities.json" "$HOME_DIR/user-home/.claude" <<'PY'
+import json, sys
+p, root = sys.argv[1:]
+d = json.load(open(p))
+stored = next(k for k, r in d.items() if r['credentialSlot'] == '10')
+row = d.pop(stored)
+row['configDir'] = root
+d[root] = row
+json.dump(d, open(p, 'w'))
+PY
+  out=$(CLAUDE_CONFIG_DIR=/ambient-profile monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 0 "$rc" "the prepared default login should ignore an ambient profile: $out"
+  assert_equals 10 "$out" 'the default login retains its verified healthy identity'
+  pass 'monitor follows the prepared default login rather than an ambient profile'
 }
 
 test_xdg_stale_stored_login_refuses_before_preparation() {
@@ -1091,6 +1103,7 @@ fi
 
 test_dell_picks_healthy_verified_identity_for_both_andrew_projects
 test_linux_picks_from_cswap_xdg_store_without_legacy_backup
+test_monitor_default_login_ignores_ambient_profile
 test_xdg_stale_stored_login_refuses_before_preparation
 test_dell_follows_swapped_credential_identity_not_slot_metadata
 test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room
