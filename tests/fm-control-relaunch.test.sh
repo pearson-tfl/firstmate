@@ -695,6 +695,26 @@ test_secondmate_preflight_cannot_bypass_worker_launch_guards() {
   pass "secondmate preflight cannot waive worker or fresh-spawn launch guards"
 }
 
+test_mac_placement_refusal_happens_before_the_agent_stops() {
+  local dir out rc id=rl-mac-place
+  dir=$(new_case mac-place "$id")
+  add_ship_task "$dir" "$id" claude
+  # A Mac home with no remote partner and no recorded Mac-only reason.
+  cat > "$dir/fakebin/uname" <<'SH'
+#!/bin/sh
+case "${1:-}" in ""|-s) echo Darwin ;; *) exec /usr/bin/env -i PATH=/usr/bin:/bin uname "$@" ;; esac
+SH
+  chmod +x "$dir/fakebin/uname"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --harness codex --note "switch runtime"); rc=$?
+  expect_code 1 "$rc" "a Mac replacement without a valid placement must refuse"
+  assert_contains "$out" "no remote partner registered" "refusal must name the placement outcome"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a placement refusal stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "a refused relaunch must leave the task record untouched"
+  pass "fm-control relaunch: a Mac placement refusal happens before the running agent stops"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -3801,6 +3821,7 @@ test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_workflow_scout_onto_unverified_skill_form_refuses_before_stop
 test_exclude_tools_refusals_happen_before_the_agent_stops
+test_mac_placement_refusal_happens_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
 test_prior_harness_turnend_registry_entry_is_cleared

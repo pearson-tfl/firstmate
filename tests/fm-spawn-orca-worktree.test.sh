@@ -1187,7 +1187,7 @@ EOF
       FM_TEST_ORCA_LOG="$case_dir/terminal.log" FM_TEST_ORCA_CONSUME=1 \
       FM_TEST_UNAME="$([ "$setting" = unsupported ] && echo Linux || echo Darwin)" \
       PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" \
-      --mode direct-PR --yolo off --backend orca --mac-reason 'macOS Keychain credential fixture' \
+      --mode direct-PR --yolo off --backend orca --mac-reason 'account: macOS Keychain credential fixture' \
       --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
     status=$?
     [ ! -e "$case_dir/tmux-called" ] || fail "vault source/$setting called tmux: $(cat "$case_dir/tmux-called")"

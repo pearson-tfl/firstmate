@@ -996,7 +996,7 @@ test_grok_launch_prefixes_ahr_pool_apply() {
   chmod +x "$apply"
 
   out=$(AHR_GROK_POOL_APPLY="$apply" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
-    --model grok-4 --effort high --mac-reason 'macOS Keychain credential fixture')
+    --model grok-4 --effort high --mac-reason 'account: macOS Keychain credential fixture')
   status=$?
   expect_code 0 "$status" "grok spawn with the AHR pool apply prefix should succeed"
   launch=$(cat "$LAUNCH_LOG")
