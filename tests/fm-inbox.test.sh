@@ -120,6 +120,80 @@ assert_equals "$expected" "$out" "only pending message files should print, in nu
 [ ! -s "$home/state/.wake-queue" ] || fail "listing steering records must not queue a wake"
 pass "task inbox listing is read-only and orders pending records across sequence widths"
 
+# --- moved-home refusal happens before any inbox or wake write ---------------
+
+home=$(make_home moved)
+printf 'hetzner-ax102:/srv/firstmate-homes/moved\n' > "$home/config/inbox-moved-to"
+set +e
+out=$(run_inbox "$home" note --request-id moved-test --json "TEST moved home" 2>&1)
+code=$?
+set -e
+expect_code 1 "$code" "a moved home's old inbox must refuse note"
+assert_contains "$out" "hetzner-ax102:/srv/firstmate-homes/moved" \
+  "refusal must name the current destination"
+assert_equals "" "$(find "$home/state" -mindepth 1 -print)" \
+  "refusal must create no inbox, reservation, staging file, or wake"
+pass "a moved home refuses capture before creating anything"
+
+home=$(make_home moved-existing)
+note=$(run_inbox "$home" note --request-id existing --json "TEST before move")
+id=$(printf '%s' "$note" | json_get id)
+printf 'hetzner-ax102:/srv/firstmate-homes/moved\n' > "$home/config/inbox-moved-to"
+for subcommand in note announce reply say drain; do
+  case "$subcommand" in
+    note) args=(--request-id existing --json "TEST replay after move") ;;
+    announce) args=("$id") ;;
+    reply) args=("$id" "TEST reply after move") ;;
+    say) args=("$TMP_ROOT/absent.wav") ;;
+    drain) args=(--ack "$id") ;;
+  esac
+  set +e
+  out=$(run_inbox "$home" "$subcommand" "${args[@]}" 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "$subcommand must refuse a moved home"
+  assert_contains "$out" "moved to hetzner-ax102:/srv/firstmate-homes/moved" \
+    "$subcommand must refuse at the location guard, before other effects"
+done
+assert_equals "1" "$(count_notes "$home")" "refusal must leave the old note pending"
+assert_equals "1" "$(count_wakes "$home")" "refusal must not announce again"
+for subcommand in list drain status receipts; do
+  run_inbox "$home" "$subcommand" >/dev/null || fail "$subcommand must remain readable"
+done
+pass "all inbox mutations refuse after a move, while old records stay readable"
+
+other=$(make_home moved-overrides)
+set +e
+out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$other/state" FM_DATA_OVERRIDE="$other/data" \
+  FM_CONFIG_OVERRIDE="$other/config" bash "$INBOX_BIN" note "TEST override bypass" 2>&1)
+code=$?
+set -e
+expect_code 1 "$code" "state/data/config overrides must not hide the home's move marker"
+assert_contains "$out" "hetzner-ax102:/srv/firstmate-homes/moved" "override refusal names destination"
+assert_equals "" "$(find "$other/state" -mindepth 1 -print)" "overridden state must stay untouched"
+pass "home location cannot be bypassed through operational directory overrides"
+
+for marker_case in empty multiline relative invalid-host directory dangling-symlink; do
+  home=$(make_home "moved-invalid-$marker_case")
+  marker="$home/config/inbox-moved-to"
+  case "$marker_case" in
+    empty) : > "$marker" ;;
+    multiline) printf 'hetzner-ax102:/srv/moved\nsecond-line\n' > "$marker" ;;
+    relative) printf 'hetzner-ax102:relative/home\n' > "$marker" ;;
+    invalid-host) printf -- '-option:/srv/moved\n' > "$marker" ;;
+    directory) mkdir "$marker" ;;
+    dangling-symlink) ln -s "$home/absent" "$marker" ;;
+  esac
+  set +e
+  out=$(run_inbox "$home" note "TEST invalid marker" 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "$marker_case move marker must fail closed"
+  assert_contains "$out" "invalid move marker: $marker" "failure must identify the marker to repair"
+  assert_equals "" "$(find "$home/state" -mindepth 1 -print)" "invalid marker must not permit capture"
+done
+pass "malformed and unsafe move markers fail closed with an actionable error"
+
 # --- human note path is unchanged without the new flags ---------------------
 
 home=$(make_home human)

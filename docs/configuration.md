@@ -3439,6 +3439,7 @@ Each is one line in a local, gitignored `config/` file, with an environment vari
 
 That configuration is the whole opt-in: an unconfigured home cannot start the relay and cannot run `fm-inbox.sh say` or `ask`, while `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list` and `drain` need no configuration at all because they make no model call.
 The voice handover depends on `note`, so it keeps working in a home that has configured nothing.
+For an old copy of a moved home, `bin/fm-inbox.sh --help` owns the `config/inbox-moved-to` refusal marker and its publication procedure.
 
 | File | Environment | Holds |
 | --- | --- | --- |

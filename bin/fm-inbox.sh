@@ -94,6 +94,16 @@
 # error when that ls is the last command. Call drain separately, or use
 # `drain && listing`, so a real drain failure is not hidden by the listing.
 #
+# Moved homes: before retiring a local inbox, publish config/inbox-moved-to in
+# that OLD home only, with one line `ssh-alias:/absolute/current/home` copied
+# from its parent's data/secondmates.md route. Publish it before allowing stale
+# writers to resume; do not copy it to the destination home. Its presence
+# refuses note (including replays), say, announce, reply, and drain --ack with
+# exit 1 before any inbox mutation or transcription. Read-only commands still
+# work. An invalid marker fails closed. The marker always belongs to FM_HOME,
+# even when FM_CONFIG_OVERRIDE or FM_STATE_OVERRIDE selects another directory.
+# This is a refusal tombstone, never an automatic redirect or a network call.
+#
 # Environment:
 #   FM_HOME              explicit operational home whose state/ and data/ are used.
 #                       Required except for help and list --task-inbox <directory>.
@@ -158,6 +168,25 @@ INBOX="$STATE/inbox"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 die() { printf 'fm-inbox: %s\n' "$*" >&2; exit 1; }
+
+refuse_moved_home() {
+  local marker="$FM_HOME/config/inbox-moved-to" destination='' line host home lines=0
+  [ -e "$marker" ] || [ -L "$marker" ] || return 0
+  [ -f "$marker" ] && [ ! -L "$marker" ] && [ -r "$marker" ] \
+    || die "invalid move marker: $marker (expected one ssh-alias:/absolute/home line)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    lines=$((lines + 1))
+    destination=$line
+  done < "$marker"
+  [ "$lines" -eq 1 ] \
+    || die "invalid move marker: $marker (expected one ssh-alias:/absolute/home line)"
+  host=${destination%%:*}
+  home=${destination#*:}
+  case "$host" in ''|-*|*[!A-Za-z0-9._-]*) die "invalid move marker: $marker (unsafe SSH alias)" ;; esac
+  case "$home" in /*) ;; *) die "invalid move marker: $marker (home must be absolute)" ;; esac
+  case "$home" in *[$'\r\t']*) die "invalid move marker: $marker (control characters in home)" ;; esac
+  die "refusing inbox writes: $FM_HOME moved to $destination; use its parent's fm-on.sh route"
+}
 
 # First non-comment, non-blank line of a config file, or nothing.
 read_setting() {  # <file-name>
@@ -1153,6 +1182,7 @@ cmd_list() {
 
 cmd_drain() {
   if [ "${1:-}" = "--ack" ]; then
+    refuse_moved_home
     shift
     [ "$#" -gt 0 ] || die "usage: fm-inbox.sh drain --ack <id>..."
     mkdir -p "$INBOX/handled"
@@ -1172,6 +1202,10 @@ cmd_drain() {
 }
 
 # ---------------------------------------------------------------- dispatch
+
+case "${1:-}" in
+  note|announce|reply|say) refuse_moved_home ;;
+esac
 
 case "${1:-}" in
   note)     shift; cmd_note "$@" ;;
