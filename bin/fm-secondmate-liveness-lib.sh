@@ -90,8 +90,9 @@ fm_sm_live_require_locks() {
 # the secondmate-liveness role, so a refusal behind this home's own in-flight
 # episode (the sweep racing the tick) sets FM_SM_LIVE_LOCK_EPISODE=1: callers
 # skip without alerting, since that episode owns the outcome and alerts itself.
-# An episode older than the 600-second untimed-sweep bound is no longer
-# deferred to: the refusal alerts, so a stuck episode cannot silence recovery.
+# An episode older than the 600-second untimed-sweep bound, or one whose claim
+# time cannot be read while its lock stands, is not deferred to: the refusal
+# alerts, so a stuck episode cannot silence recovery.
 fm_secondmate_liveness_lock() {  # <id>
   local role="$STATE/.control-$1.lock/role" claimed
   FM_SM_LIVE_LOCK_REASON='another liveness check is already in progress'
@@ -107,11 +108,11 @@ fm_secondmate_liveness_lock() {  # <id>
       else
         FM_SM_LIVE_LOCK_REASON="a liveness check has held its control lock for ${claimed}s"
       fi
-    elif [ -e "$role" ]; then
-      FM_SM_LIVE_LOCK_REASON='a liveness check holds its control lock for an unreadable time'
-    else
-      # Released between the two reads: that episode just finished.
+    elif [ ! -e "$STATE/.control-$1.lock" ] && [ ! -L "$STATE/.control-$1.lock" ]; then
+      # The lock itself is gone: that episode finished between the two reads.
       FM_SM_LIVE_LOCK_EPISODE=1
+    else
+      FM_SM_LIVE_LOCK_REASON='a liveness check holds its control lock for an unreadable time'
     fi
     return 1
   fi
@@ -153,8 +154,8 @@ fm_secondmate_stopped() {  # <id>
 # contact ends the host episode, independently of endpoint health.
 # Bot delivery/retry belongs to fm-bot-alert-lib.sh and cannot be suppressed by
 # main's receipt. A separate alert lock covers lifecycle-lock refusal too;
-# a refusal behind this home's own liveness episode is not alerted until that
-# episode outlives fm_secondmate_liveness_lock's bound.
+# a refusal behind this home's own young liveness episode is not alerted
+# (fm_secondmate_liveness_lock owns that bound).
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
