@@ -217,6 +217,7 @@ fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
       FM_BOT_ALERT_PENDING=1
     fi
   fi
+  # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
   fm_lock_release "$lock" || { rc=1; FM_BOT_ALERT_PENDING=0; }
   return "$rc"
 }
