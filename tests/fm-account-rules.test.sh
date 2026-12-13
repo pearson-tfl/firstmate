@@ -868,6 +868,24 @@ test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
   pass "a missing reading does not override a project secondmates assignment"
 }
 
+# John, 13 Dec 2026: a project line is order, never a cage. Spent preferred
+# logins fall through to the pool. forbid 3 still excludes.
+test_a_spent_project_line_falls_through_to_the_pool() {
+  local out rc sm
+  new_case spent-project
+  fm_test_cswap_accounts "$CASE" 1 3:0:0 8:10:20 11:100:100
+  write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9 10 5 6 7 4 1 2 11'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a spent project login should fall through to the pool: $out"
+  assert_contains "$out" "account=cswap:8" \
+    "login 11 spent must pick the next pool login with room"
+  assert_not_contains "$out" "account=cswap:3" \
+    "forbid 3 must still exclude login 3 even when it is least used"
+  pass "a spent project line falls through to the pool and never to a forbidden login"
+}
+
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn() {
   local out rc sm
   new_case unread-pin
@@ -1204,6 +1222,7 @@ test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower
 test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn
 test_a_missing_reading_does_not_override_a_project_secondmates_assignment
+test_a_spent_project_line_falls_through_to_the_pool
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn
 test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero
 test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login

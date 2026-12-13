@@ -518,7 +518,9 @@ fm_account_rules_list() {
 # fm_account_rules_ranked <config-dir> <project-name> <cswap-list-json> [<excluded-numbers>] [<secondmate-id>]
 # Prints "<num> <position>" for every cswap account the rules allow the
 # project, best first (position 1 is the account fm_account_rules_pick
-# chooses). An account over its limit, or with an unexpired exhausted-login
+# chooses). A `project` line is order only: its logins first, then every
+# other pool login. Only `forbid`, and a `limit` that is reached, exclude a
+# login. An account over its limit, or with an unexpired exhausted-login
 # record, is left out. An absent rules file allows every account.
 # A non-empty fifth argument is a secondmate id: a `project secondmates`
 # line then matches unless a line names this project's own folder.
@@ -527,7 +529,7 @@ fm_account_rules_list() {
 fm_account_rules_ranked() {
   local config=$1 project=$2 list=$3 rules='' forbidden=${4:-} mate=${5:-} allowed='' pool='' ranked line name want pct
   local limits='{}' source=all alias_allowed='' name_lc um='{}' um_dir um_file now
-  local monitor='{}' candidates platform helper exhausted
+  local monitor='{}' candidates platform helper exhausted preferred=''
   local have_rules=0
   if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
     rules=$(fm_account_rules_parse "$config/account-rules") || return 1
@@ -567,6 +569,12 @@ fm_account_rules_ranked() {
   if [ -z "$allowed" ]; then
     allowed=$pool
     [ -z "$pool" ] || source=pool
+  else
+    # Project list is preference, not a cage (John, 13 Dec 2026). Remaining
+    # pool logins follow. Andrew's seats stay on login 2 via that home's pool
+    # (John, 9 Dec 2026: andrew-pm stays on 2 always).
+    preferred=$allowed
+    [ -z "$pool" ] || allowed="$allowed $pool"
   fi
   # Without a rules file (an omp profile pick) unknown usage ranks last, as
   # for an assigned account, and the Linux monitor is not consulted.
@@ -615,9 +623,9 @@ fm_account_rules_ranked() {
     [ -n "$um" ] || um='{}'
   fi
   ranked=$(printf '%s\n' "$list" | jq -r \
-    --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
+    --arg allowed "$allowed" --arg pref "$preferred" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
     ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
-    | ($source == "project") as $assigned
+    | ($pref | split(" ") | map(select(. != "") | tonumber)) as $pref_nums
     | [ .accounts[]
         | . as $a
         | ($monitor[($a.number|tostring)] // null) as $remote
@@ -656,6 +664,7 @@ fm_account_rules_ranked() {
             or (($spend | type) == "number" and $spend >= 100)
           ) as $over
         | (($has5 | not) or ($has7 | not)) as $unread
+        | ($source == "project" and (($pref_nums | length) == 0 or ($a.number | IN($pref_nums[])))) as $assigned
         | select($over | not)
         | select(($unread | not) or $assigned)
         | {
