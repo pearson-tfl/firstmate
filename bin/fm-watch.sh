@@ -2088,7 +2088,10 @@ secondmate_liveness_tick() {
     fi
   done
   # Retry retired mail even when every seat is healthy or has been retired.
-  fm_bot_alert_retry_pending || failed=1
+  # A failed retry keeps its mail for the next pass and main already holds its
+  # failure notice, so it must not stop supervision (as bootstrap treats it).
+  fm_bot_alert_retry_pending \
+    || triage_log "bot:firstmate pending alert retry failed; kept for the next liveness pass" || true
   if [ "$FM_BOT_ALERT_FAILURE_NEW" = 1 ]; then
     [ -n "$first_reason" ] || first_reason='check: bot:firstmate pending alert delivery failed; retry pending'
   fi
