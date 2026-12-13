@@ -1667,7 +1667,9 @@ A project line is that project's order among the allowed set.
 It does not add a login the pool omitted, and it does not exclude other pool logins.
 When there is no pool, every login except `forbid` is allowed, and the project line is only order.
 A reached `limit` also excludes a login.
-Andrew's seats stay on login 2 because that home's pool starts with 2 and a line names that workspace, so they do not take `project secondmates` (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
+Andrew's seats prefer login 2 because a `project andrew-pm` or `project andrew-assistant` line names that home folder, so they do not take `project secondmates` (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
+A pool that merely starts with 2 still falls through when login 2 is spent.
+Isolation to login 2 alone needs that home's pool to name only 2.
 A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.

@@ -574,9 +574,11 @@ fm_account_rules_ranked() {
   else
     # Project list is preference, not a cage (John, 13 Dec 2026). The pool,
     # when present, is the allowed set; project numbers outside it are not
-    # added. Andrew's seats stay on login 2 via that home's pool (John,
-    # 9 Dec 2026: andrew-pm stays on 2 always). Without a pool, ranked jq
-    # treats empty $only as every login except forbid.
+    # added. Isolation to one login needs that login as the whole pool, not
+    # merely first. Andrew's seats prefer login 2 via a home-folder project
+    # line so they do not take project secondmates (John, 9 Dec 2026).
+    # Without a pool, ranked jq treats empty $only as every login except
+    # forbid.
     preferred=$allowed
     allowed=$pool
   fi
