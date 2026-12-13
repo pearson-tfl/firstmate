@@ -6,7 +6,35 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TMP_ROOT=$(fm_test_tmproot fm-backend-orca-tests)
+# Exercise the whole suite with hostile caller paths, outside the cases' temp
+# root. Check even after a case fails so an escaped note cannot hide behind it.
+if [ "${1:-}" != --run-cases ]; then
+  SENTINEL_ROOT=$(fm_test_tmproot fm-backend-orca-sentinel) || exit 1
+  sentinel="$SENTINEL_ROOT/caller"
+  mkdir -p "$sentinel/home" "$sentinel/state" "$sentinel/data" \
+    "$sentinel/config" "$sentinel/projects" "$sentinel/root" || exit 1
+  FM_HOME="$sentinel/home" FM_ROOT="$sentinel/root" FM_ROOT_OVERRIDE="$sentinel/root" \
+    STATE="$sentinel/state" FM_STATE_OVERRIDE="$sentinel/state" \
+    FM_DATA_OVERRIDE="$sentinel/data" FM_CONFIG_OVERRIDE="$sentinel/config" \
+    FM_PROJECTS_OVERRIDE="$sentinel/projects" FM_WAKE_QUEUE="$sentinel/state/queue" \
+    FM_WAKE_QUEUE_LOCK="$sentinel/state/queue.lock" \
+    bash "$ROOT/tests/fm-backend-orca.test.sh" --run-cases
+  suite_status=$?
+  escaped=$(find "$sentinel" -type f -print) || fail 'cannot inspect caller sentinel'
+  [ -z "$escaped" ] || fail "Orca suite wrote outside its temporary home: $escaped"
+  [ "$suite_status" -eq 0 ] || exit "$suite_status"
+  pass 'Orca suite leaves inherited home, state, and wake paths untouched'
+  exit 0
+fi
+
+TMP_ROOT=$(fm_test_tmproot fm-backend-orca-tests) || exit 1
+# Retained-terminal alerts route through FM_HOME, not a case's state override.
+# Give every case a throwaway operational home and discard caller path routing;
+# cases may still select their own homes and overrides inside TMP_ROOT.
+export FM_HOME="$TMP_ROOT/fm-home"
+unset FM_ROOT FM_ROOT_OVERRIDE STATE FM_STATE_OVERRIDE FM_DATA_OVERRIDE
+unset FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+mkdir -p "$FM_HOME/state" "$FM_HOME/data" "$FM_HOME/config" "$FM_HOME/projects" || exit 1
 # A claude spawn writes workspace trust into the launching user's own store,
 # and the script resolves it as ${CLAUDE_CONFIG_DIR:-${HOME:-}}, so the value
 # is pinned EMPTY beside the throwaway HOME: an inherited one would beat that
