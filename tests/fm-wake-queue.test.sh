@@ -4038,7 +4038,7 @@ test_secondmate_liveness_tick_survives_bot_alert_outage() {
   local mode dir state pid mail cmd line i
   # Main already holds the durable failure notice for each unsent alert, so a
   # bot:firstmate outage must leave the mail queued and the watcher running.
-  for mode in retired active; do
+  for mode in retired active corrupt; do
     dir=$(make_secondmate_liveness_case "liveness-bot-$mode")
     state="$dir/state"
     if [ "$mode" = retired ]; then
@@ -4059,6 +4059,8 @@ test_secondmate_liveness_tick_survives_bot_alert_outage() {
     printf 'check: secondmate sm1 recovery unavailable: test' > "$mail/body"
     printf 'sm1' > "$mail/seat"
     printf 'notified\n' > "$mail/failure-noted"
+    # An unreadable stored receipt is not an outage: no send runs, so it fails closed.
+    [ "$mode" != corrupt ] || printf 'bad receipt!\n' > "$mail/request"
     cat > "$dir/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" != orchestration ] || exit 1
@@ -4067,6 +4069,12 @@ SH
     chmod +x "$dir/fakebin/orca-ide"
 
     run_liveness_leg "$dir" "$mode" FM_FAKE_TMUX_CURRENT_COMMAND="$cmd"; pid=$LIVENESS_PID
+    if [ "$mode" = corrupt ]; then
+      wait_for_exit "$pid" 100 && fail "corrupt: an unreadable receipt did not fail the watcher: $(cat "$dir/watch-$mode.out")"
+      assert_grep 'watcher: secondmate liveness check failed' "$dir/watch-$mode.err" \
+        "corrupt: an unreadable receipt must fail closed"
+      continue
+    fi
     i=0
     until grep -F "$line" "$state/.watch-triage.log" >/dev/null 2>&1 \
       || ! is_live_non_zombie "$pid" || [ "$i" -ge 100 ]; do
@@ -4081,7 +4089,7 @@ SH
     [ ! -s "$state/.wake-queue" ] || fail "$mode: an already-noted send failure queued another wake: $(cat "$state/.wake-queue")"
     [ ! -s "$dir/tmux.log" ] || fail "$mode: the seat was killed or relaunched: $(cat "$dir/tmux.log")"
   done
-  pass "watch liveness: a bot:firstmate outage keeps its mail queued without stopping the watcher"
+  pass "watch liveness: a bot:firstmate outage keeps its mail queued without stopping the watcher; a corrupt receipt still fails closed"
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {

@@ -16,7 +16,8 @@
 # Per-key active locks and per-retired-event locks serialize delivery/retirement.
 # FM_BOT_ALERT_FAILURE_NEW reports a newly queued main failure notice.
 # FM_BOT_ALERT_PENDING=1 after a failed fm_bot_alert means only sends failed:
-# the alert is sent or stored with main's failure notice, and retired mail waits.
+# the alert's own send failed with main's failure notice stored, or only a
+# retired retry failed. FM_BOT_ALERT_SEND_FAILED marks a delivery that tried.
 # FM_BOT_ALERT_SUBJECT_PREFIX may mark isolated live proofs as TEST.
 
 FM_BOT_ALERT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -81,6 +82,7 @@ fm_bot_alert_remove_state() {
 fm_bot_alert_deliver_locked() {
   local base=$1 key subject body seat='' request='' cli out _ receipt_status rc=1
   local -a retry=()
+  FM_BOT_ALERT_SEND_FAILED=0
   fm_bot_alert_state_valid "$base" || return 1
   [ ! -e "$base/sent" ] || return 0
   key=$(cat "$base/key") && fm_bot_alert_key_valid "$key" || return 1
@@ -102,9 +104,11 @@ fm_bot_alert_deliver_locked() {
     out=''
     if [ -n "$cli" ] && out=$(fm_run_timed 20 "$cli" orchestration send --to bot:firstmate --type handoff \
       --subject "$subject" --body-file "$base/body" ${retry[@]+"${retry[@]}"} --json 2>&1); then
+      FM_BOT_ALERT_SEND_FAILED=0
       if printf '%s\n' "$out" > "$base/sent"; then rc=0; fi
       break
     fi
+    FM_BOT_ALERT_SEND_FAILED=1
     # Receipt identity must survive every notification failure/stop/lock wait.
     # A parser failure still owes main a notice, but cannot safely retry now.
     receipt_status=0
@@ -204,9 +208,12 @@ fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
   if [ -n "$seat" ] && ! printf '%s' "$seat" > "$base/seat"; then
     rc=1
   else
-    fm_bot_alert_deliver_locked "$base" || rc=1
-    # Sent or noted: what failed was a send (this one or a retired retry).
-    if [ "$rc" -ne 0 ] && { [ -f "$base/sent" ] || [ -f "$base/failure-noted" ]; }; then
+    if ! fm_bot_alert_deliver_locked "$base"; then
+      rc=1
+      if [ "$FM_BOT_ALERT_SEND_FAILED" = 1 ] && [ -f "$base/failure-noted" ]; then
+        FM_BOT_ALERT_PENDING=1
+      fi
+    elif [ "$rc" -ne 0 ]; then
       FM_BOT_ALERT_PENDING=1
     fi
   fi
