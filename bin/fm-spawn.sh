@@ -609,18 +609,21 @@
 # omp worker profile (--omp-profile <name>, also --omp-profile=<name>):
 #   Optional for a canonical omp ship/scout launch, never a raw command or
 #   secondmate. Uses the name validation in bin/fm-omp-profile-lib.sh. The pin
-#   selects both the catalog and launch and is recorded as omp_profile=.
+#   selects both the catalog and launch and is recorded as omp_profile_pin=.
 #   --relaunch refuses this flag and reuses the recorded pin only while staying
-#   on omp; switching harness clears it. No pin keeps ambient behavior.
+#   on omp; switching harness clears it.
 #   docs/configuration.md "omp worker profile pin" owns the dispatch schema.
 #
-# Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
-#   Opt-in, and read only for a local secondmate's own omp agent;
-#   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
-#   carries --profile <name> right after the omp executable (__OMPPROFILE__),
-#   the catalog check runs under the same profile, and the pin is recorded as
-#   omp_profile= in the task record and on the spawned line. Every spawn,
-#   relaunch, and recovery re-reads the file; an absent file changes nothing.
+# omp profile: every canonical omp launch runs on its pin (the worker pin
+#   above, or a local secondmate's config/secondmate-accounts/<id>/omp-profile)
+#   unless the pin's login is recorded exhausted, else on the profile whose
+#   login has the most usage left; bin/fm-omp-profile-lib.sh owns the choice
+#   and its refusals. The profile rides --profile <name> right after the omp
+#   executable (__OMPPROFILE__), the catalog check runs under it, it is
+#   recorded as omp_profile= (with omp_profile_choice=pin|usage) in the task
+#   record and on the spawned line, and a usage choice appends a
+#   data/account-switches.log line. Every spawn, relaunch, and recovery chooses
+#   again; no pin and no named profile changes nothing.
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDENAME__ the shell-quoted task or secondmate id for Claude's display name
@@ -646,8 +649,8 @@
 #                  own leading space, and is empty on every fresh spawn and for
 #                  every other harness)
 #     __AGENTSESSION__ the exact agent session flag and id on a Claude Code,
-#                  Pi, or pi-signed launch (agent_session_args below owns it;
-#                  supplies its own trailing space, empty for every other harness)
+#                  Pi, or pi-signed launch, and on an omp resume (agent_session_args
+#                  below owns it; supplies its own trailing space, empty otherwise)
 #     __TURNEND__  absolute path to state/<task-id>.turn-ended (for harnesses whose
 #                  turn-end signal rides the launch command, e.g. codex -c notify=[...])
 #     __PIEXT__    absolute path to state/<task-id>.pi-ext.ts (pi busy-state extension,
@@ -656,8 +659,8 @@
 #     __PITURNEND__ absolute path to .pi/extensions/fm-primary-turnend-guard.ts in a pi secondmate home
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
 #     __OMPBIN__   quoted omp path from PATH or the default ~/.bun/bin install
-#     __OMPPROFILE__ optional ` --profile '<name>'` from the selected omp profile
-#                  pin (supplies its own leading space, empty otherwise)
+#     __OMPPROFILE__ optional ` --profile '<name>'` from the omp profile choice
+#                  (pin or usage; supplies its own leading space, empty otherwise)
 #     __OMPEXT__   absolute path to state/<task-id>.omp-ext.ts (omp busy-state extension,
 #                  written by this script; outside the worktree so omp's cwd-only
 #                  auto-discovery cannot load it a second time; a secondmate names
@@ -3353,7 +3356,7 @@ launch_template() {
   # session_stop continuation. The busy extension is the exception: it lives
   # outside the home, so discovery never sees it, and -e is the only load.
   omp)
-    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS __FMLOCKHOLDER__ FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
+    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS __FMLOCKHOLDER__ FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG____AGENTSESSION__-e __OMPEXT__ "$(__SKILLOPENER__ __HARNESS__ encode __BRIEF__)"'
     ;;
   # agy (Antigravity CLI): --prompt-interactive "<brief>" starts the supervised
   # interactive session and auto-submits it, so the brief rides the launch
@@ -3859,29 +3862,6 @@ if [ "$EFFORT" = ultra ]; then
     exit 1
   }
 fi
-# Resolve the omp profile before provisioning or checking the model catalog.
-# Secondmates re-read their file; workers reuse their recorded pin on relaunch.
-if [ "$RELAUNCH" -eq 1 ]; then
-  [ "$OMP_PROFILE_SET" -eq 0 ] || {
-    echo "error: --relaunch keeps the task's recorded omp profile; --omp-profile cannot override it" >&2
-    exit 1
-  }
-  OMP_PROFILE=$(fm_omp_profile_restore "$HARNESS" "$RELAUNCH_PRIOR_HARNESS" "$KIND" "$RELAUNCH_META") || exit 1
-fi
-OMP_PROFILE_MATE=
-[ "$KIND" != secondmate ] || OMP_PROFILE_MATE=$ID
-OMP_PROFILE_RAW=
-[ "$RAW_LAUNCH" = 0 ] || OMP_PROFILE_RAW=$ARG3
-OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW" "$OMP_PROFILE") || exit 1
-if [ "$HARNESS" = omp ]; then
-  case "$MODEL" in
-  antigravity-cli/*)
-    echo "error: Oh My Pi route to Antigravity is closed" >&2
-    exit 1
-    ;;
-  esac
-  omp_model_validate "$OMP_BIN" "$MODEL" "$OMP_PROFILE_PIN" || exit 1
-fi
 if [ "$HARNESS" = agy ]; then
   agy_model_validate "$AGY_BIN" "$MODEL" || exit 1
 fi
@@ -3945,6 +3925,35 @@ if [ "$KIND" = secondmate ] && [ -n "$FIRSTMATE_HOME" ]; then
   WORKER_ACCOUNT_PROJECT=$(fm_worker_account_project "$(resolved_existing_dir "$FIRSTMATE_HOME" 2>/dev/null || printf '%s' "$FIRSTMATE_HOME")")
 else
   WORKER_ACCOUNT_PROJECT=$(fm_worker_account_project "$PROJ")
+fi
+# omp profile (header above; bin/fm-omp-profile-lib.sh): a worker pin (reused
+# from the record on relaunch) or the secondmate pin, else the usage pick,
+# resolved before any endpoint, worktree, or record exists, and before the
+# catalog check that must read the same profile.
+if [ "$RELAUNCH" -eq 1 ]; then
+  [ "$OMP_PROFILE_SET" -eq 0 ] || {
+    echo "error: --relaunch keeps the task's recorded omp profile; --omp-profile cannot override it" >&2
+    exit 1
+  }
+  OMP_PROFILE=$(fm_omp_profile_restore "$HARNESS" "$RELAUNCH_PRIOR_HARNESS" "$KIND" "$RELAUNCH_META") || exit 1
+fi
+OMP_PROFILE_MATE=
+[ "$KIND" != secondmate ] || OMP_PROFILE_MATE=$ID
+OMP_PROFILE_RAW=
+[ "$RAW_LAUNCH" = 0 ] || OMP_PROFILE_RAW=$ARG3
+OMP_PROFILE_CHOICE=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW" "$OMP_PROFILE" "$WORKER_ACCOUNT_PROJECT") || exit 1
+OMP_PROFILE_CHOSEN=${OMP_PROFILE_CHOICE%%$'\t'*}
+# The profile this task ran on before, read now, before the record is rewritten.
+OMP_PROFILE_FROM=
+[ "$RELAUNCH" -eq 0 ] || OMP_PROFILE_FROM=$(fm_meta_get "$RELAUNCH_META" omp_profile)
+if [ "$HARNESS" = omp ]; then
+  case "$MODEL" in
+  antigravity-cli/*)
+    echo "error: Oh My Pi route to Antigravity is closed" >&2
+    exit 1
+    ;;
+  esac
+  omp_model_validate "$OMP_BIN" "$MODEL" "$OMP_PROFILE_CHOSEN" || exit 1
 fi
 WORKER_ACCOUNT_OVERRIDE=${FM_CONTROL_ACCOUNT:-}
 if [ -z "$WORKER_ACCOUNT_OVERRIDE" ]; then
@@ -4248,7 +4257,10 @@ new_agent_session_uuid() {
 agent_session_args() {
   local flag prior=
   [ "$RAW_LAUNCH" = 0 ] || return 0
-  [ "$RESUME_SESSION" -eq 0 ] || prior=$(fm_meta_get "$RELAUNCH_META" agent_session_id)
+  if [ "$RESUME_SESSION" -eq 1 ]; then
+    [ "$HARNESS" != omp ] || prior=$(fm_omp_session_file "$STATE" "$ID")
+    [ -n "$prior" ] || prior=$(fm_meta_get "$RELAUNCH_META" agent_session_id)
+  fi
   if [ "$RESUME_SESSION" -eq 1 ]; then
     flag=$(fm_control_agent_session_flag "$HARNESS" resume) || {
       echo "error: $HARNESS has no verified resume form for an exact session; relaunch $ID instead" >&2
@@ -7665,8 +7677,17 @@ const busyEvent = (state: string, event: string) =>
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
     ], () => resolve());
   });
+// The live session file, for bin/fm-control.sh resume and
+// bin/fm-exhaust-switch.sh (bin/fm-omp-profile-lib.sh fm_omp_session_file).
+const recordSession = (_event: any, ctx: any) => {
+  try {
+    const file = ctx?.sessionManager?.getSessionFile?.();
+    if (file) writeFileSync("$STATE_REAL/$ID.omp-session", file + "\\n");
+  } catch {}
+};
 export default function (pi: any) {
-  pi.on("session_start", (_event: any, ctx: any) => {
+  pi.on("session_start", (event: any, ctx: any) => {
+    recordSession(event, ctx);
     const file = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL/$ID.launch-readback.json");
     const receipt = { generation: "$BUSY_GEN", harness: "omp", cwd: ctx.cwd,
       session: ctx.sessionManager.getSessionId(),
@@ -7674,7 +7695,11 @@ export default function (pi: any) {
     writeFileSync(file + ".tmp", JSON.stringify(receipt), { mode: 0o600 });
     renameSync(file + ".tmp", file);
   });
-  pi.on("agent_start", () => busyEvent("busy", "agent-start"));
+  pi.on("session_switch", recordSession);
+  pi.on("agent_start", (event: any, ctx: any) => {
+    recordSession(event, ctx);
+    return busyEvent("busy", "agent-start");
+  });
   pi.on("agent_end", (event: any) => {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
@@ -7967,7 +7992,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_process_id orca_process_birth cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id tmux_socket tmux_window_id required_skills_window", keys, " ")
+      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile omp_profile_choice omp_profile_pin busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_process_id orca_process_birth cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential agent_session_id account_override account_root claude_draft_dir host_boot_id tmux_socket tmux_window_id required_skills_window", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -8021,9 +8046,14 @@ preserve_relaunch_meta() {
     echo "account_root=${WORKER_ACCOUNT_ROOT:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
     [ -z "$CLAUDE_DRAFT_DIR" ] || echo "claude_draft_dir=$CLAUDE_DRAFT_DIR"
   fi
-  # The selected omp profile, whether pinned for a secondmate or selected
-  # for a worker by fm_omp_profile_select; omit it when no profile applies.
-  [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
+  # The chosen omp profile (pin or usage) and how it was chosen, plus a
+  # worker's own pin, only when one applies, so every other task record stays
+  # byte-identical.
+  [ -z "$OMP_PROFILE_CHOSEN" ] || {
+    echo "omp_profile=$OMP_PROFILE_CHOSEN"
+    echo "omp_profile_choice=${OMP_PROFILE_CHOICE#*$'\t'}"
+  }
+  [ -z "$OMP_PROFILE" ] || echo "omp_profile_pin=$OMP_PROFILE"
   # The exact agent session id, only on an adapter that can be pinned to one,
   # so every other task record stays byte-identical.
   [ -z "$AGENT_SESSION_ID" ] || echo "agent_session_id=$AGENT_SESSION_ID"
@@ -8293,7 +8323,7 @@ gemini) LAUNCH=${LAUNCH//__GEMINISETTINGS__/"$(shell_quote "$STATE_REAL/$ID.gemi
 omp)
   LAUNCH=${LAUNCH//__OMPBIN__/"$(shell_quote "$OMP_BIN")"}
   OMPPROFILE=
-  [ -z "$OMP_PROFILE_PIN" ] || OMPPROFILE=" --profile $(shell_quote "$OMP_PROFILE_PIN")"
+  [ -z "$OMP_PROFILE_CHOSEN" ] || OMPPROFILE=" --profile $(shell_quote "$OMP_PROFILE_CHOSEN")"
   LAUNCH=${LAUNCH//__OMPPROFILE__/$OMPPROFILE}
   LAUNCH="PATH=$(shell_quote "$OMP_LAUNCH_PATH"):\"\$PATH\" $LAUNCH"
   ;;
@@ -9102,7 +9132,7 @@ SPAWN_DELIVERY=
 SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
-[ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+[ -z "$OMP_PROFILE_CHOSEN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_CHOSEN"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
@@ -9115,6 +9145,10 @@ cswap:*)
   fm_account_rules_report "$DATA" "$ID" "${WORKER_ACCOUNT_FROM:-none}" "$WORKER_ACCOUNT_DECLARED"
   ;;
 esac
+# A usage-chosen omp profile reports the same way, as omp:<profile>.
+if [ "${OMP_PROFILE_CHOICE#*$'\t'}" = usage ]; then
+  fm_account_rules_report "$DATA" "$ID" "${OMP_PROFILE_FROM:+omp:}${OMP_PROFILE_FROM:-none}" "omp:$OMP_PROFILE_CHOSEN"
+fi
 # The start-proof record: the watcher's inbox ladder rings it, and keeps
 # ringing after an acknowledgement, until every required skill's start proof
 # is in the status file (bin/fm-task-inbox-lib.sh's proof gate).
