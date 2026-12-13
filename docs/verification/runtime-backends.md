@@ -4969,11 +4969,13 @@ $ grep -rh --include='*.jsonl' '"error":"rate_limit"' ~/.claude/projects \
 ```
 
 `bin/fm-exhaust-switch.sh` counts a usage stop only when the text starts with "You've hit your", "You've reached your", or "You're out of usage", and `tests/fm-exhaust-switch.test.sh` pins the throttle as not a stop.
-A new usage-stop wording that matches neither form leaves the seat where it is rather than moving it, so after a Claude Code upgrade run the token-free guard, which replays the last week's real records through the switch and fails naming the version on any unrecognised wording:
+A new usage-stop wording that matches neither form leaves the seat where it is rather than moving it, and a stop whose "resets ..." text no longer parses falls back to the fixed hold, so after a Claude Code upgrade run the token-free guard.
+It replays the last week's real records through the switch, measured from each stop's own time, and fails naming the version on any unrecognised wording or on a stop naming a reset that the login is not held until.
+On 2026-12-13 on Linux x86_64 (hetzner-ax102):
 
 ```text
 $ bin/fm-test-run.sh tests/fm-exhaust-switch-claude-live-e2e.test.sh
-ok - Claude Code 2.1.325 (Claude Code): 7 distinct rate_limit wordings from real transcripts read correctly as usage stop or throttle
+ok - Claude Code 2.1.346 (Claude Code): 8 distinct rate_limit wordings from real transcripts read correctly as usage stop or throttle, 8 held until the reset they name
 ```
 
 ### Remote second mate on Linux

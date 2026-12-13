@@ -142,7 +142,7 @@ pass "exhaust switch: a Claude usage stop moves to the best other cswap account 
 claude_case() {
   local ts=$1 text=$2 now=$3 until=$4 iso
   iso=$(date -u -d "@$until" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$until" +%Y-%m-%dT%H:%MZ)
-  jq -nc --arg t "$text" --arg ts "$ts" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",apiErrorStatus:429,timestamp:$ts,message:{content:[{type:"text",text:$t}]}}' \
+  jq -nc --arg t "$text" --arg ts "$ts" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",apiErrorStatus:429,timestamp:(if $ts == "null" then null else $ts end),message:{content:[{type:"text",text:$t}]}}' \
     > "$claude_root/.claude/projects/-wt/sess-1.jsonl"
   out=$(FM_TEST_EXHAUST_NOW=$now HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
   case "$out" in *"cl ran out of usage on cswap:1 (wait until $iso)"*) ;; *) fail "'$text' at $ts must wait until $iso: $out" ;; esac
@@ -162,6 +162,11 @@ claude_case 2026-12-13T23:30:00.000Z "You've hit your session limit · resets 9a
 claude_case 2026-12-13T19:44:00.000Z "You've reached your Fable limit. Run /usage-credits to continue" 1797191000 1797209000
 claude_case 2026-12-13T19:45:00.000Z "You've hit your 5-hour limit · resets 8:50pm (Mars/Olympus)" 1797191000 1797209000
 claude_case 2026-12-13T19:46:00.000Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" 1797196000 1797214000
+claude_case 2026-12-13T19:48:00.000Z "You've hit your weekly limit · resets Dec 13, 7pm (UTC)" 1797191000 1797209000
+claude_case 2026-12-13T19:49:00.000Z "You've hit your weekly limit · resets Feb 30, 12pm (UTC)" 1797191000 1797209000
+# A late-December stop naming early January crosses into the next year.
+claude_case 2026-12-31T23:00:00.000Z "You've hit your weekly limit · resets Jan 2, 9am (UTC)" 1798758000 1798880400
+claude_case null "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" 1797191000 1797209000
 # A refused move names the reset too.
 mkdir -p "$TMP_ROOT/solo"
 sed 's/,{"number":2[^]]*}//' "$TMP_ROOT/bin/cswap" > "$TMP_ROOT/solo/cswap" && chmod +x "$TMP_ROOT/solo/cswap"

@@ -109,7 +109,7 @@ claude_exhaustion() {
     | select(.isApiErrorMessage == true and .error == "rate_limit")
     | ([.message.content[]? | select(.type == "text") | .text] | join("")) as $text
     | select($text | test("^You(\u0027ve| have) (hit|reached) your |^You\u0027re out of usage"))
-    | "\(.timestamp)\t\((.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601?) // "")\t\($text | gsub("\n"; " "))"' 2>/dev/null)
+    | "\(.timestamp)\t\((.timestamp // "" | tostring | sub("\\.[0-9]+"; "") | fromdateiso8601?) // "")\t\($text | gsub("\n"; " "))"' 2>/dev/null)
   [ -n "$stop" ] || return 0
   key=${stop%%$'\t'*}
   now=$(now_epoch)
@@ -133,18 +133,21 @@ claude_reset() {
     $ENV{TZ} = $tz;
     tzset();
     my @l = localtime($stop);
-    my $t;
+    my ($d, $mi, $y) = ($l[3], $l[4], $l[5]);
     if (defined $mon) {
       my %months;
       @months{qw(jan feb mar apr may jun jul aug sep oct nov dec)} = 0 .. 11;
-      my $mi = $months{lc $mon};
+      ($d, $mi) = ($day, $months{lc $mon});
       exit 1 unless defined $mi;
-      $t = mktime(0, $m, $h, $day, $mi, $l[5], 0, 0, -1);
-      $t = mktime(0, $m, $h, $day, $mi, $l[5] + 1, 0, 0, -1) if defined $t && $t <= $stop;
-    } else {
-      $t = mktime(0, $m, $h, $l[3], $l[4], $l[5], 0, 0, -1);
-      $t = mktime(0, $m, $h, $l[3] + 1, $l[4], $l[5], 0, 0, -1) if defined $t && $t <= $stop;
+      # Only a late-year stop naming an early-year date crosses into the next year.
+      $y++ if $mi < $l[4] - 6;
     }
+    my $t = mktime(0, $m, $h, $d, $mi, $y, 0, 0, -1);
+    $t = mktime(0, $m, $h, ++$d, $mi, $y, 0, 0, -1) if !defined $mon && defined $t && $t <= $stop;
+    exit 1 unless defined $t;
+    # mktime normalises Feb 30 and a clock-change gap; refuse a time that does not round-trip.
+    my @r = localtime($t);
+    exit 1 unless $r[1] == $m && $r[2] == $h && (!defined $mon || ($r[3] == $d && $r[4] == $mi));
     exit 1 unless defined $t && $t > $now;
     print "$t\n";' "$@"
 }
