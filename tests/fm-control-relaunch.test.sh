@@ -569,7 +569,7 @@ PY
   printf '%s' "$sm" > "$dir/fake/cwd"
   mkdir -p "$dir/user-home/.claude"
   printf '{}\n' > "$dir/user-home/.claude/.credentials.json"
-  printf '%s\n' 'project vcpr 10' > "$dir/home/config/account-rules"
+  printf '%s\n' 'project vcpr 10' 'pool 10' > "$dir/home/config/account-rules"
   before=$(cat "$dir/home/state/$id.meta")
   out=$(run_control "$dir" "$id" relaunch --note "stale stored login"); rc=$?
   expect_code 1 "$rc" "a stale stored login must refuse relaunch"$'\n'"$out"

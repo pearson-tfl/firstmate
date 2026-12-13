@@ -490,7 +490,7 @@ test_modern_failures_do_not_fall_back_or_launch() {
     id="modern-$mode"
     new_case "$id"
     fm_test_cswap_accounts "$CASE" 1 1:90:90 4:0:0
-    write_rules 'project demo 4'
+    write_rules 'project demo 4' 'pool 4'
     modern_cswap
     : > "$CASE/$mode"
     out=$(spawn_ship "$id" 2>&1); rc=$?
@@ -607,7 +607,7 @@ PY
   pass "a cswap launch trusts every --add-dir it grants on that account's own profile"
 }
 
-test_a_project_rule_limits_the_choice_to_its_accounts() {
+test_a_project_rule_puts_its_accounts_first() {
   local out rc
   new_case project bb-signal-prototype
   fm_test_cswap_accounts "$CASE" 1 1:0:1 2:0:2 4:3:30 5:1:20
@@ -622,7 +622,7 @@ test_a_project_rule_limits_the_choice_to_its_accounts() {
   out=$(spawn_ship rules-project-case); rc=$?
   expect_code 0 "$rc" "a project whose directory differs in case should succeed: $out"
   assert_contains "$out" "account=cswap:5" "the project rule should match its directory without regard to case"
-  pass "a project rule limits the choice to that project's accounts"
+  pass "a project rule puts that project's accounts first"
 }
 
 test_the_per_home_claude_setting_is_refused_under_rules() {
@@ -858,7 +858,7 @@ test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
   new_case unread-assigned
   mac_usage
   fm_test_cswap_accounts "$CASE" 1 8:10:40 9:10:20 11:error
-  write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9'
+  write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9 11'
   sm="$CASE/homes/signal"
   make_rules_secondmate_home "$sm" signal
   out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
@@ -868,12 +868,84 @@ test_a_missing_reading_does_not_override_a_project_secondmates_assignment() {
   pass "a missing reading does not override a project secondmates assignment"
 }
 
+# John, 13 Dec 2026: a project line is order, never a cage. Spent preferred
+# logins fall through to the pool. forbid 3 still excludes.
+test_a_spent_project_line_falls_through_to_the_pool() {
+  local out rc sm
+  new_case spent-project
+  fm_test_cswap_accounts "$CASE" 1 3:0:0 8:10:20 11:100:100
+  write_rules 'forbid 3' 'project secondmates 11' 'pool 8 9 10 5 6 7 4 1 2 11'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a spent project login should fall through to the pool: $out"
+  assert_contains "$out" "account=cswap:8" \
+    "login 11 spent must pick the next pool login with room"
+  assert_not_contains "$out" "account=cswap:3" \
+    "forbid 3 must still exclude login 3 even when it is least used"
+  pass "a spent project line falls through to the pool and never to a forbidden login"
+}
+
+# No pool: every login except forbid is allowed, so a spent project login
+# still falls through (John, 13 Dec 2026).
+test_a_spent_project_line_without_a_pool_falls_through() {
+  local out rc sm
+  new_case spent-project-no-pool
+  fm_test_cswap_accounts "$CASE" 1 3:0:0 8:10:20 11:100:100
+  write_rules 'forbid 3' 'project secondmates 11'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a spent project login with no pool should fall through: $out"
+  assert_contains "$out" "account=cswap:8" \
+    "login 11 spent and no pool must pick another allowed login with room"
+  assert_not_contains "$out" "account=cswap:3" \
+    "forbid 3 must still exclude login 3 even when it is least used"
+  pass "a spent project line without a pool falls through and never to a forbidden login"
+}
+
+# A pool is the allowed set. A project line cannot admit a login the pool
+# omitted, so Andrew's pool 2 keeps login 2 even if project secondmates names 11.
+test_a_pool_does_not_admit_a_project_login_outside_it() {
+  local out rc sm
+  new_case pool-excludes-project
+  fm_test_cswap_accounts "$CASE" 1 2:10:10 11:5:5
+  write_rules 'forbid 3' 'project secondmates 11' 'pool 2'
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a pool-only home should launch: $out"
+  assert_contains "$out" "account=cswap:2" \
+    "pool 2 must keep a secondmate on login 2 even when project secondmates names 11"
+  assert_not_contains "$out" "account=cswap:11" \
+    "a project login outside the pool must not be admitted"
+  pass "a pool does not admit a project login outside it"
+}
+
+# A home-folder project line beats project secondmates, so andrew-pm prefers 2.
+test_andrew_pm_prefers_login_2_over_project_secondmates() {
+  local out rc sm
+  new_case andrew-pm-prefers-2
+  fm_test_cswap_accounts "$CASE" 1 2:10:10 8:5:5 11:1:1
+  write_rules 'forbid 3' 'project secondmates 11' 'project andrew-pm 2' \
+    'pool 2 8 9 10 5 6 7 4 1 11'
+  sm="$CASE/homes/andrew-pm"
+  make_rules_secondmate_home "$sm" andrew-pm
+  out=$(spawn_rules_secondmate andrew-pm "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "andrew-pm should launch on its home-folder project line: $out"
+  assert_contains "$out" "account=cswap:2" \
+    "andrew-pm must prefer login 2 over project secondmates 11"
+  assert_not_contains "$out" "account=cswap:11" \
+    "andrew-pm must not take project secondmates when a home-folder line exists"
+  pass "andrew-pm prefers login 2 over project secondmates"
+}
+
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn() {
   local out rc sm
   new_case unread-pin
   mac_usage
   fm_test_cswap_accounts "$CASE" 1 8:10:40 11:10:20
-  write_rules 'forbid 3' 'project signal 11' 'pool 8 9'
+  write_rules 'forbid 3' 'project signal 11' 'pool 8 9 11'
   sm="$CASE/homes/signal"
   make_rules_secondmate_home "$sm" signal
   out=$(spawn_rules_secondmate signal "$sm"); rc=$?
@@ -1185,7 +1257,7 @@ test_orca_launch_readback_stops_a_mismatched_worker
 
 test_rules_pick_the_least_used_allowed_account_and_never_a_forbidden_one
 test_a_cswap_launch_trusts_every_added_dir_on_its_own_profile
-test_a_project_rule_limits_the_choice_to_its_accounts
+test_a_project_rule_puts_its_accounts_first
 test_modern_preparation_uses_selected_root_and_default
 test_modern_failures_do_not_fall_back_or_launch
 test_a_stale_stored_login_is_not_treated_as_signed_in
@@ -1204,6 +1276,10 @@ test_an_org_spend_limit_skips_that_login_even_when_its_windows_are_lower
 test_the_default_login_account_launches_on_the_default_login
 test_a_project_rule_binds_a_secondmate_by_its_home_folder_on_spawn_and_respawn
 test_a_missing_reading_does_not_override_a_project_secondmates_assignment
+test_a_spent_project_line_falls_through_to_the_pool
+test_a_spent_project_line_without_a_pool_falls_through
+test_a_pool_does_not_admit_a_project_login_outside_it
+test_andrew_pm_prefers_login_2_over_project_secondmates
 test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn
 test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero
 test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login
