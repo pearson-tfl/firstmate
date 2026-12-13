@@ -764,13 +764,13 @@ test_profile_choice_by_usage_exhaustion_rules_and_pin() {
   # An expired record no longer counts.
   printf 'cswap:2 %s 0 test\n' "$(( $(date +%s) - 1 ))" > "$world/exhausted"
   [ "$(select_profile "")" = "spare"$'\t'"usage" ] || fail "an expired exhausted record must not count"
-  # Rules: forbid applies by cswap number; a project line excludes unlisted logins.
+  # Rules: forbid applies by cswap number; a project line is order, not a cage.
   printf 'forbid 2\n' > "$config/account-rules"
   [ "$(select_profile "")" = "busy"$'\t'"usage" ] || fail "a forbidden account's profiles must be skipped"
   printf 'project proj 2\n' > "$config/account-rules"
   printf 'cswap:2 %s 0 test\n' "$(( $(date +%s) + 3600 ))" > "$world/exhausted"
   out=$(select_profile "")
-  case "$out" in *"refusing to launch on an exhausted login"*) ;; *) fail "nothing allowed and unexhausted must refuse: $out" ;; esac
+  [ "$out" = "busy"$'\t'"usage" ] || fail "an exhausted project-preferred login must fall through: $out"
   rm -f "$config/account-rules"
   # Unknown-usage logins come after every listed one, so they are a last resort.
   printf 'cswap:1 %s 0 test\ncswap:2 %s 0 test\n' "$(( $(date +%s) + 3600 ))" "$(( $(date +%s) + 3600 ))" > "$world/exhausted"

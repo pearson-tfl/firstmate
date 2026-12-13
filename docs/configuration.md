@@ -1659,9 +1659,15 @@ Pi keeps its own pin; omp profiles follow the [omp profile choice](#omp-profile-
 Each line is blank, a `#` comment, `forbid <num>...`, `project <name> <num>...`, `limit <num> <pct>`, or `pool <num>...`, where the numbers are cswap account numbers and `<name>` is the project directory's own name (for a secondmate, its home directory's name), compared without regard to case.
 A secondmate also matches a `project secondmates` line when no line names that home folder.
 A `# limit` or `# pool` comment is still that directive, so an older file that only commented them still steers launches.
-For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and put accounts 5 and 4 first for that project. Other pool logins follow when those are spent.
+For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and put accounts 5 and 4 first for that project.
+Other allowed logins follow when those are spent.
 `limit 2 20` moves Andrew's login off at 20% instead of 95%.
-`pool 8 9 10 5 6 7 4 1 2` is the allowed set and the default order when a project has no line. A project line is that project's order, then the remaining pool. It does not exclude other pool logins. Only `forbid`, and a `limit` that is reached, exclude a login. Andrew's seats stay on login 2 through that home's pool (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
+`pool 8 9 10 5 6 7 4 1 2` is the allowed set and the default order when a project has no line.
+A project line is that project's order among the allowed set.
+It does not add a login the pool omitted, and it does not exclude other pool logins.
+When there is no pool, every login except `forbid` is allowed, and the project line is only order.
+A reached `limit` also excludes a login.
+Andrew's seats stay on login 2 because that home's pool starts with 2 and a line names that workspace, so they do not take `project secondmates` (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
 A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.

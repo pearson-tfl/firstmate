@@ -518,9 +518,11 @@ fm_account_rules_list() {
 # fm_account_rules_ranked <config-dir> <project-name> <cswap-list-json> [<excluded-numbers>] [<secondmate-id>]
 # Prints "<num> <position>" for every cswap account the rules allow the
 # project, best first (position 1 is the account fm_account_rules_pick
-# chooses). A `project` line is order only: its logins first, then every
-# other pool login. Only `forbid`, and a `limit` that is reached, exclude a
-# login. An account over its limit, or with an unexpired exhausted-login
+# chooses). A `project` line is order only: its logins first among the
+# allowed set, then every other allowed login. A `pool` is the allowed set
+# when present. Without a pool, every login except `forbid` is allowed.
+# Only `forbid`, a `pool` omission, and a `limit` that is reached, exclude
+# a login. An account over its limit, or with an unexpired exhausted-login
 # record, is left out. An absent rules file allows every account.
 # A non-empty fifth argument is a secondmate id: a `project secondmates`
 # line then matches unless a line names this project's own folder.
@@ -570,11 +572,13 @@ fm_account_rules_ranked() {
     allowed=$pool
     [ -z "$pool" ] || source=pool
   else
-    # Project list is preference, not a cage (John, 13 Dec 2026). Remaining
-    # pool logins follow. Andrew's seats stay on login 2 via that home's pool
-    # (John, 9 Dec 2026: andrew-pm stays on 2 always).
+    # Project list is preference, not a cage (John, 13 Dec 2026). The pool,
+    # when present, is the allowed set; project numbers outside it are not
+    # added. Andrew's seats stay on login 2 via that home's pool (John,
+    # 9 Dec 2026: andrew-pm stays on 2 always). Without a pool, ranked jq
+    # treats empty $only as every login except forbid.
     preferred=$allowed
-    [ -z "$pool" ] || allowed="$allowed $pool"
+    allowed=$pool
   fi
   # Without a rules file (an omp profile pick) unknown usage ranks last, as
   # for an assigned account, and the Linux monitor is not consulted.
@@ -673,8 +677,11 @@ fm_account_rules_ranked() {
             u: (if $has5 and $has7 then ([$five, $seven] | max) else null end)
           }
         | .tier = (if .live then 0 elif .u != null then 1 else 2 end)
-        | .ord = (if ($only | length) == 0 then 1000
-                  else (($only | index($a.number)) // 2000) end) ]
+        | .ord = (if ($pref_nums | length) > 0 and ($a.number | IN($pref_nums[]))
+                  then ($pref_nums | index($a.number))
+                  elif ($only | length) > 0
+                  then (1000 + (($only | index($a.number)) // 2000))
+                  else 2000 end) ]
     | sort_by([.ord, .tier, (.u // 1000), .n]) | to_entries[] | "\(.value.n) \(.key + 1)"' 2>/dev/null) || {
     echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
     return 1
