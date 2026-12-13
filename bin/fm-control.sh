@@ -102,12 +102,12 @@
 #              worker account pin (bin/fm-worker-account-lib.sh) here, so a pin
 #              that no longer resolves or is signed out refuses before the old
 #              agent stops.
-#              A replacement omp secondmate likewise passes its per-secondmate
-#              omp profile pin (bin/fm-omp-profile-lib.sh) and the launch owner's
-#              model/catalog and seeded-home checks via
-#              fm-spawn --relaunch --preflight-secondmate before the old agent
-#              stops. A proven-gone secondmate endpoint is recreated through
-#              the ordinary secondmate spawn layout.
+#              A replacement omp agent likewise passes its omp profile choice
+#              (bin/fm-omp-profile-lib.sh) before the old agent stops, and a
+#              replacement secondmate the launch owner's model/catalog and
+#              seeded-home checks via fm-spawn --relaunch
+#              --preflight-secondmate. A proven-gone secondmate endpoint is
+#              recreated through the ordinary secondmate spawn layout.
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
@@ -137,9 +137,11 @@
 #              Relaunch onto the task's RECORDED agent session instead of a
 #              fresh one, so the agent comes back with its whole conversation.
 #              Fresh Claude Code, Pi, and pi-signed spawns mint and record
-#              agent_session_id= (fm_control_agent_session_flag owns the flags).
-#              Claude's native SessionStart refreshes it after /clear through
-#              bin/fm-claude-session-sync.sh. It is the same transaction as relaunch, in
+#              agent_session_id=, and an omp agent records its live session
+#              file in state/<id>.omp-session (fm_control_agent_session_flag
+#              owns the flags). Claude's native SessionStart refreshes it after
+#              /clear through bin/fm-claude-session-sync.sh. It is the same
+#              transaction as relaunch, in
 #              the same endpoint and worktree, with three differences: the
 #              harness, model, and effort stay as recorded (no axis flags);
 #              --note is optional and, with the inbox check, becomes the
@@ -180,8 +182,9 @@
 # endpoint, or discarding work stays with bin/fm-teardown.sh, which owns the
 # landed-work test.
 #
-# `resume` acts only where the spawn fixed an exact session id
-# (bin/fm-control-lib.sh's header owns that reasoning); on every other adapter
+# `resume` acts only where the launch recorded an exact session (a fixed id,
+# or omp's recorded session file; bin/fm-control-lib.sh's header owns that
+# reasoning); on every other adapter
 # `relaunch` covers the same need, because the brief on disk, not a
 # harness-private session, is the durable instruction.
 #
@@ -1448,7 +1451,7 @@ resolve_relaunch_profile() {
   local worker_omp_profile
   worker_omp_profile=$(fm_omp_profile_restore "$TARGET_HARNESS" "$PRIOR_HARNESS" "$KIND" "$META") || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_mate" '' "$worker_omp_profile" >/dev/null || return 1
+    "$account_mate" '' "$worker_omp_profile" "$account_project" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
   # (bin/fm-polytoken-lib.sh owns them). The launch owner retires the prior
   # incarnation's own generated hook layer, so only one it did not generate
@@ -1615,7 +1618,9 @@ resume_preflight() {
       fi
     fi
   fi
-  RESUME_SESSION_ID=$(fm_meta_get "$META" agent_session_id)
+  RESUME_SESSION_ID=
+  [ "$HARNESS" != omp ] || RESUME_SESSION_ID=$(fm_omp_session_file "$STATE" "$ID")
+  [ -n "$RESUME_SESSION_ID" ] || RESUME_SESSION_ID=$(fm_meta_get "$META" agent_session_id)
   [ -n "$RESUME_SESSION_ID" ] \
     || die "task $ID records no agent session id (it was spawned before spawns fixed one), so there is no exact session to resume; relaunch it instead, which restarts it from its instructions"
   [ "$TARGET_HARNESS" = "$HARNESS" ] \

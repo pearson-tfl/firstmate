@@ -478,16 +478,63 @@ fm_account_rules_parse() {
   ' -- "$1"
 }
 
-# fm_account_rules_pick <config-dir> <project-name> [<excluded-numbers>] [<secondmate-id>]
-# Prints the cswap account number the valid rules choose for the project.
-# A non-empty fourth argument is a secondmate id: a `project secondmates`
+# --- Exhausted logins -------------------------------------------------------
+# A login that answered a long rate-limit wait is recorded here by
+# bin/fm-exhaust-switch.sh, so no launch on this machine picks it until the
+# wait it was given has passed, whichever home launches. cswap's own usage
+# figure can be stale for days, so this observed refusal is the stronger fact.
+# One line per record: "<login> <until-epoch> <recorded-epoch> <source>", where
+# login is cswap:<num>, or login:<digest> / omp:<profile> for an omp login cswap
+# does not list (bin/fm-omp-profile-lib.sh). The file is append-only; the
+# latest unexpired line for a login wins.
+
+fm_login_exhausted_file() {
+  printf '%s\n' "${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}"
+}
+
+# fm_login_exhausted_list: prints each login whose recorded wait has not passed.
+fm_login_exhausted_list() {
+  local f
+  f=$(fm_login_exhausted_file)
+  [ -f "$f" ] || return 0
+  awk -v now="$(date +%s)" '$2 ~ /^[0-9]+$/ && $2 > now { print $1 }' "$f" | sort -u
+}
+
+# fm_login_exhausted_record <login> <until-epoch> <source>
+fm_login_exhausted_record() {
+  local f
+  f=$(fm_login_exhausted_file)
+  mkdir -p "$(dirname "$f")" && printf '%s %s %s %s\n' "$1" "$2" "$(date +%s)" "$3" >> "$f"
+}
+
+# fm_account_rules_list: cswap's account list, or one error and return 1.
+fm_account_rules_list() {
+  fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null || {
+    echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
+    return 1
+  }
+}
+
+# fm_account_rules_ranked <config-dir> <project-name> <cswap-list-json> [<excluded-numbers>] [<secondmate-id>]
+# Prints "<num> <position>" for every cswap account the rules allow the
+# project, best first (position 1 is the account fm_account_rules_pick
+# chooses). An account over its limit, or with an unexpired exhausted-login
+# record, is left out. An absent rules file allows every account.
+# A non-empty fifth argument is a secondmate id: a `project secondmates`
 # line then matches unless a line names this project's own folder.
-# On refusal prints one error and returns 1.
-fm_account_rules_pick() {
-  local config=$1 project=$2 rules forbidden=${3:-} mate=${4:-} allowed='' pool='' list picked line name want pct
+# When nothing is left, prints each live-monitor refusal reason as an error.
+# On malformed rules or list prints one error and returns 1.
+fm_account_rules_ranked() {
+  local config=$1 project=$2 list=$3 rules='' forbidden=${4:-} mate=${5:-} allowed='' pool='' ranked line name want pct
   local limits='{}' source=all alias_allowed='' name_lc um='{}' um_dir um_file now
-  local monitor='{}' candidates platform helper
-  rules=$(fm_account_rules_parse "$config/account-rules") || return 1
+  local monitor='{}' candidates platform helper exhausted
+  local have_rules=0
+  if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
+    rules=$(fm_account_rules_parse "$config/account-rules") || return 1
+    have_rules=1
+  fi
+  exhausted=$(fm_login_exhausted_list | sed -n 's/^cswap://p' | tr '\n' ' ')
+  forbidden="$forbidden $exhausted"
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
     case "$line" in
@@ -521,10 +568,9 @@ fm_account_rules_pick() {
     allowed=$pool
     [ -z "$pool" ] || source=pool
   fi
-  list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || {
-    echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
-    return 1
-  }
+  # Without a rules file (an omp profile pick) unknown usage ranks last, as
+  # for an assigned account, and the Linux monitor is not consulted.
+  [ "$have_rules" = 1 ] || source=project
   # Filter once: monitor candidates and final ranking share the same policy.
   list=$(printf '%s\n' "$list" | jq -ce --arg forbidden "$forbidden" --arg allowed "$allowed" '
     if .schemaVersion != 1 then error("schema") else . end
@@ -540,7 +586,7 @@ fm_account_rules_pick() {
   # eligible unread accounts; never let lastGood or a project assignment
   # turn an unknown Linux reading into headroom. Mac selection is unchanged.
   platform=$(uname -s) || return 1
-  if [ "$platform" = Linux ]; then
+  if [ "$platform" = Linux ] && [ "$have_rules" = 1 ]; then
     candidates=$(printf '%s\n' "$list" | jq -c '
       .accounts |= map(select(.usageStatus != "ok" or (.usage.sevenDay.pct | type) != "number"))
     ') || return 1
@@ -568,7 +614,7 @@ fm_account_rules_pick() {
     ' "$um_file" 2>/dev/null) || um='{}'
     [ -n "$um" ] || um='{}'
   fi
-  picked=$(printf '%s\n' "$list" | jq -r \
+  ranked=$(printf '%s\n' "$list" | jq -r \
     --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
     ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
     | ($source == "project") as $assigned
@@ -620,14 +666,29 @@ fm_account_rules_pick() {
         | .tier = (if .live then 0 elif .u != null then 1 else 2 end)
         | .ord = (if ($only | length) == 0 then 1000
                   else (($only | index($a.number)) // 2000) end) ]
-    | sort_by([.ord, .tier, (.u // 1000), .n]) | .[0].n // empty' 2>/dev/null) || {
+    | sort_by([.ord, .tier, (.u // 1000), .n]) | to_entries[] | "\(.value.n) \(.key + 1)"' 2>/dev/null) || {
     echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
     return 1
   }
-  if [ -z "$picked" ]; then
+  if [ -z "$ranked" ]; then
     printf '%s\n' "$monitor" | jq -r 'to_entries[] | select(.value.reason != null)
       | "error: config/account-rules cswap account \(.key): \(.value.reason)"' >&2
-    echo "error: config/account-rules allows no cswap account with headroom for project '$project' (forbidden:${forbidden:- none}; allowed: ${allowed:-every account})" >&2
+    return 0
+  fi
+  printf '%s\n' "$ranked"
+}
+
+# fm_account_rules_pick <config-dir> <project-name> [<excluded-numbers>] [<secondmate-id>]
+# Prints the cswap account number the valid rules choose for the project:
+# the first account fm_account_rules_ranked lists.
+# On refusal prints one error and returns 1.
+fm_account_rules_pick() {
+  local config=$1 project=$2 excluded=${3:-} mate=${4:-} list ranked picked
+  list=$(fm_account_rules_list) || return 1
+  ranked=$(fm_account_rules_ranked "$config" "$project" "$list" "$excluded" "$mate") || return 1
+  picked=$(printf '%s\n' "$ranked" | awk 'NF { print $1; exit }')
+  if [ -z "$picked" ]; then
+    echo "error: config/account-rules allows no cswap account with headroom for project '$project' (rules, usage, and exhausted logins in $(fm_login_exhausted_file) leave none${excluded:+ besides ${excluded# }})" >&2
     return 1
   fi
   printf '%s\n' "$picked"
