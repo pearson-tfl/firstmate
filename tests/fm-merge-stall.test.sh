@@ -14,6 +14,12 @@ TMP_ROOT=$(fm_test_tmproot fm-merge-stall)
 URL=https://github.com/owner/repo/pull/628
 T0=1795641826  # the replayed worker's first paused: line, 2026-11-25T21:23:46Z
 
+# gh 2.106 prints this hint on stderr ahead of any PR read (2026-12-13 wake text).
+GH_HINT='hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:
+    gh event listen --resource https://github.com/owner/repo/pull/628 --event com.github.pull_request.state.changed.v1
+  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.'
+export GH_HINT
+
 reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
 
 make_world() {  # <name>
@@ -25,6 +31,7 @@ make_world() {  # <name>
   cat > "$WORLD/fakebin/pr-state" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "${FM_TEST_FORGE_LOG:?}"
+[ "${FM_TEST_GH_HINT:-0}" = 0 ] || printf '%s\n' "$GH_HINT" >&2
 if [ -n "${FM_TEST_FORGE_SLEEP:-}" ]; then sleep "$FM_TEST_FORGE_SLEEP"; fi
 if [ "${FM_TEST_HANG_READ:-}" = forge ] && [ "$1" = "${FM_TEST_BAD_PR:-}" ]; then exec "${0%/*}/hang-read"; fi
 if [ "${FM_TEST_PR_RC:-0}" != 0 ] && { [ -z "${FM_TEST_BAD_PR:-}" ] || [ "$1" = "$FM_TEST_BAD_PR" ]; }; then exit "$FM_TEST_PR_RC"; fi
@@ -52,6 +59,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 if [ "${FM_TEST_HANG_READ:-}" = discovery ]; then exec "${0%/*}/hang-read"; fi
+[ "${FM_TEST_GH_HINT:-0}" = 0 ] || printf '%s\n' "$GH_HINT" >&2
 if [ "${FM_TEST_DISCOVERY_RC:-0}" != 0 ]; then
   printf '%s\n' "${FM_TEST_DISCOVERY_ERROR:-discovery unavailable}" >&2
   exit "$FM_TEST_DISCOVERY_RC"
@@ -1451,7 +1459,38 @@ test_ended_pr_found_within_reminder_interval() {
   pass "a recorded PR closed within its reminder interval yields its replacement on the next scan"
 }
 
+# gh's stderr hint must not hide the reader's DRAFT:/STATE: verdict or the
+# discovery JSON, and a failed read still reports what gh said.
+test_gh_stderr_hint_is_not_parsed() {
+  local out rc
+  make_world hint-draft
+  write_task "$MAIN" t on "paused [at=$T0]: intentionally held draft"
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_PR_DRAFT_URL="$URL" scan "$MAIN" $((T0 + 3600)) 2>/dev/null) || fail "hinted draft scan failed"
+  [ -z "$out" ] || fail "a draft behind a gh hint received a merge instruction: $out"
+  make_world hint-merged
+  write_task "$MAIN" t on "done [at=$T0]: PR $URL checks green"
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_PR_STATE='STATE: merged' scan "$MAIN" $((T0 + 600)) 2>/dev/null) || fail "hinted merged scan failed"
+  [ -z "$out" ] && [ ! -s "$MAIN/state/.merge-stall" ] || fail "a merged PR behind a gh hint kept its stall: $out"
+  make_world hint-ready
+  write_task "$MAIN" t on "done [at=$T0]: PR $URL checks green"
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_PR_STATE='FAILING: ci (FAILURE)' scan "$MAIN" $((T0 + 600)) 2>/dev/null) || fail "hinted ready scan failed"
+  case "$out" in *'merge it now'*'[forge: FAILING: ci (FAILURE)]'*) ;; *) fail "a ready PR's forge line lost its blockers to a gh hint: $out" ;; esac
+  case "$out" in *'event listen'*) fail "a gh hint leaked into the wake: $out" ;; esac
+  rc=0
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_PR_RC=1 scan "$MAIN" $((T0 + 1200)) 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "unreadable hinted PR state prevented scan completion"
+  case "$out" in *'forge state unreadable for t'*'event listen'*) ;; *) fail "unreadable PR state dropped gh's stderr: $out" ;; esac
+  make_world hint-discovery
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_BRANCH_URL="$URL" scan "$MAIN" $((T0 + 1800)) 2>&1) || fail "hinted discovery scan failed"
+  case "$out" in "t PR $URL unmerged 1800s"*'merge it now'*) ;; *) fail "a gh hint broke PR discovery: $out" ;; esac
+  out=$(FM_TEST_GH_HINT=1 FM_TEST_DISCOVERY_RC=1 FM_TEST_DISCOVERY_ERROR='lookup refused' scan "$MAIN" $((T0 + 3600)) 2>&1) || fail "failed hinted discovery scan failed"
+  case "$out" in *'PR discovery failed for t (rc=1)'*'lookup refused'*) ;; *) fail "failed discovery dropped gh's stderr: $out" ;; esac
+  pass "a gh stderr hint never hides a draft, an ended PR, blockers, or a discovered PR, and failures keep gh's stderr"
+}
+
 test_uncertainty_keeps_only_live_episodes
+test_gh_stderr_hint_is_not_parsed
 test_ended_pr_found_within_reminder_interval
 test_slow_forge_read_succeeds_under_default_timeout
 test_held_task_with_gone_worker_stays_silent

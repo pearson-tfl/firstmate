@@ -124,6 +124,10 @@ case "${1:-}" in
   scan) shift ;;
   *) usage >&2; exit 2 ;;
 esac
+# gh writes advisory hints to stderr ahead of its output, so forge reads keep
+# stderr here for their failure diagnostics and parse stdout alone.
+READ_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-merge-stall.XXXXXX") || die 'read temporary file creation failed'
+trap 'rm -f "$READ_ERR"' EXIT
 NOW=
 case "$#:${1:-}" in
   0:) ;;
@@ -261,10 +265,10 @@ discover_pr() {
   esac
   lookup_rc=0
   lookup=$(cd "$worktree" && fm_exec_timed "$READ_TIMEOUT" 1 gh pr list --state open --head "$branch" --limit 20 \
-    --json url,isDraft,headRefName,headRepository,headRepositoryOwner 2>&1) || lookup_rc=$?
+    --json url,isDraft,headRefName,headRepository,headRepositoryOwner 2>"$READ_ERR") || lookup_rc=$?
   scan_active
   if [ "$lookup_rc" -ne 0 ]; then
-    task_uncertain "PR discovery failed for $id (rc=$lookup_rc): $lookup"
+    task_uncertain "PR discovery failed for $id (rc=$lookup_rc): $(cat "$READ_ERR"; printf "%s" "$lookup")"
     return 2
   fi
   if ! record=$(printf '%s' "$lookup" | jq -sr --arg b "$branch" --arg o "$owner" --arg r "$repo" '
@@ -318,12 +322,12 @@ EOF
     return 0
   fi
   if fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = github ]; then
-    if forge=$(fm_exec_timed "$READ_TIMEOUT" 1 "$PR_STATE_BIN" "$url" 2>&1); then
+    if forge=$(fm_exec_timed "$READ_TIMEOUT" 1 "$PR_STATE_BIN" "$url" 2>"$READ_ERR"); then
       scan_active
       forge=$(printf '%s\n' "$forge" | awk 'NF { printf "%s%s", sep, $0; sep = "; " }')
       [ -n "$forge" ] || forge='no blockers seen'
     else
-      task_uncertain "forge state unreadable for $id: $url: $forge"
+      task_uncertain "forge state unreadable for $id: $url: $(cat "$READ_ERR"; printf "%s" "$forge")"
       return 0
     fi
   fi
