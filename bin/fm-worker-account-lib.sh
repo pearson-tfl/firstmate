@@ -695,24 +695,13 @@ fm_account_rules_pick() {
 }
 
 # fm_account_rules_stored_login_refused <num>
-# Return 0 when this HOME's cswap store marks <num> as a dead stored copy:
-# a .*.cswap-stale-credentials marker next to its one session folder, and
-# `cswap list --json` usageStatus stored_credential_stale. `cswap run` can
-# still reuse a live session and pass a relaunch pre-check; this is the
-# check that must run before the agent is stopped (#7098).
+# Return 0 when cswap reports <num> as a dead stored copy, independent of
+# its store layout. Ask cswap rather than guessing its stale-marker path.
+# `cswap run` can still reuse a live session and pass a relaunch pre-check;
+# this check must run before preparation or stopping the agent (#7098).
 fm_account_rules_stored_login_refused() {
-  local num=$1 sessions folder marker list status d
-  sessions="${HOME:-}/.claude-swap-backup/sessions"
-  [ -n "$num" ] && [ -d "$sessions" ] || return 1
-  folder=
-  for d in "$sessions/$num-"*; do
-    [ -d "$d" ] || return 1
-    [ -z "$folder" ] || return 1
-    folder=$d
-  done
-  [ -n "$folder" ] || return 1
-  marker="$sessions/.$(basename "$folder").cswap-stale-credentials"
-  [ -e "$marker" ] || return 1
+  local num=$1 list status
+  [ -n "$num" ] || return 1
   list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" cswap list --json 2>/dev/null </dev/null) || return 1
   status=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
     select(.schemaVersion == 1)

@@ -128,10 +128,25 @@ monitor_case() {
   chmod +x "$FAKEBIN/uname"
   fm_test_cswap_accounts "$CASE" 1 1:error 8:error 9:error 10:error
   write_rules 'forbid 1' 'pool 9 8 10' 'limit 9 20'
-  mkdir -p "$HOME_DIR/user-home/.claude-swap-backup/sessions"/{8-eight,9-nine,10-ten}
+  local store=${2:-.claude-swap-backup}
+  mkdir -p "$HOME_DIR/user-home/$store/sessions"/{8-eight,9-nine,10-ten}
   mv "$FAKEBIN/cswap" "$FAKEBIN/cswap-base"
   cat > "$FAKEBIN/cswap" <<SH
 #!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ "\${2:-}" = --help ]; then
+  printf 'usage: cswap run account\n  --prepare-only --json\n'
+  exit 0
+fi
+if [ "\${1:-}" = run ] && [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ]; then
+  python3 - "\$2" '$CASE/identities.json' <<'PY'
+import json, pathlib, sys
+n = sys.argv[1]
+roots = [root for root in json.load(open(sys.argv[2]))
+         if pathlib.Path(root).name.startswith(n + '-')]
+print(json.dumps(dict(schemaVersion=1, accountNumber=int(n), configDir=roots[0])))
+PY
+  exit
+fi
 if [ "\${1:-}" = whoami ]; then
   python3 - "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}" '$CASE/identities.json' <<'PY'
 import json, sys
@@ -150,12 +165,12 @@ SH
 cat '$CASE/monitor.json'
 SH
   chmod +x "$FAKEBIN/cswap" "$FAKEBIN/ssh"
-  python3 - "$CASE" "$HOME_DIR/user-home" <<'PY'
+  python3 - "$CASE" "$HOME_DIR/user-home" "$store" <<'PY'
 import json, pathlib, sys, time
-case, home = map(pathlib.Path, sys.argv[1:])
+case, home, store = map(pathlib.Path, sys.argv[1:])
 identities = {}
 for n, name in [(8, 'eight'), (9, 'nine'), (10, 'ten')]:
-    root = str(home / '.claude-swap-backup/sessions' / f'{n}-{name}')
+    root = str(home / store / 'sessions' / f'{n}-{name}')
     identities[root] = dict(schemaVersion=1, configDir=root, credentialPresent=True,
                             credentialSlot=str(n), credentialEmail=f'a{n}@example.test', verdict='agree')
 (case / 'identities.json').write_text(json.dumps(identities))
@@ -184,6 +199,41 @@ test_dell_picks_healthy_verified_identity_for_both_andrew_projects() {
     assert_equals 10 "$out" 'choose the healthy local credential, not the Mac number or capped account'
   done
   pass 'Dell picks by verified identity and local rules for both Andrew projects'
+}
+
+test_linux_picks_from_cswap_xdg_store_without_legacy_backup() {
+  local out rc
+  monitor_case linux-xdg .local/share/claude-swap
+  assert_absent "$HOME_DIR/user-home/.claude-swap-backup" 'the XDG fixture must not have a legacy store'
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 0 "$rc" "cswap-reported XDG profiles should be eligible: $out"
+  assert_equals 10 "$out" 'select the healthy verified identity from the XDG store'
+  pass 'Linux account selection uses cswap profiles without a legacy backup store'
+}
+
+test_xdg_stale_stored_login_refuses_before_preparation() {
+  local out rc
+  new_case xdg-stale
+  modern_cswap
+  fm_test_cswap_accounts "$CASE" 1 4:error
+  python3 - "$CASE/cswap-list.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d['accounts'][0]['usageStatus'] = 'stored_credential_stale'
+json.dump(d, open(p, 'w'))
+PY
+  mkdir -p "$HOME_DIR/user-home/.local/share/claude-swap/sessions/4-a4_example.test"
+  : > "$HOME_DIR/user-home/.local/share/claude-swap/sessions/.4-a4_example.test.cswap-stale-credentials"
+  assert_absent "$HOME_DIR/user-home/.claude-swap-backup" 'stale XDG login must not need a legacy store'
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_account_rules_allowed_profile "$2/config" 4 claude
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "an XDG stale stored login must refuse: $out"
+  assert_contains "$out" 'stored login is refused' 'name the stored-login refusal'
+  assert_absent "$CASE/cswap-runs" 'a stale stored login must refuse before preparation even if a live profile could be reused'
+  pass 'XDG stale stored login refuses before profile preparation'
 }
 
 test_dell_follows_swapped_credential_identity_not_slot_metadata() {
@@ -1040,6 +1090,8 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
 fi
 
 test_dell_picks_healthy_verified_identity_for_both_andrew_projects
+test_linux_picks_from_cswap_xdg_store_without_legacy_backup
+test_xdg_stale_stored_login_refuses_before_preparation
 test_dell_follows_swapped_credential_identity_not_slot_metadata
 test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room
 test_dell_live_cswap_usage_does_not_need_the_monitor

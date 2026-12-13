@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Linux account-rules fallback for cswap's unavailable usage.
+"""Linux account-rules fallback for cswap's unavailable usage.
 
 Usage: fm-account-monitor.py < eligible-cswap-list.json
 Print a number-keyed map of {five, seven} or {reason}; never credentials.
@@ -8,7 +8,8 @@ FM_ACCOUNT_RULES_MONITOR_HOST selects the SSH destination (default: mac).
 The monitor wire fields and 900s table-plus-source bound follow
 Agent-Harness-Reconfig ops/usage-reading/usage_reading.py:classify_monitor.
 Identity follows its placement.py:current_account_email public offline API.
-All subprocesses are bounded; no preparation, refresh, login or launch occurs.
+Profile roots come from fm_account_rules_profile, including cswap preparation.
+All subprocesses are bounded; no global switch, login or Claude launch occurs.
 """
 
 import datetime
@@ -61,25 +62,29 @@ def monitor_document():
         return None, 'unavailable or unknown usage monitor source over SSH'
 
 
-def credential_email(number, active):
+def credential_email(number):
     """Resolve the root cswap will use, then ask its offline identity API.
 
     A proven disagree result identifies the credential, not the cached email.
-    Missing/ambiguous profiles and every unproven verdict fail closed.
+    Failed profile preparation and every unproven verdict fail closed.
     """
-    home = Path.home()
-    if number == active:
-        profile = home / '.claude'
-    else:
-        profiles = [p for p in (home / '.claude-swap-backup/sessions').glob(
-            f'{number}-*') if p.is_dir()]
-        if len(profiles) != 1:
-            return None
-        profile = profiles[0]
     try:
         result = subprocess.run(
+            ['bash', '-c', '. "$1"; fm_account_rules_profile "$2" claude',
+             'fm-account-monitor', str(Path(__file__).resolve().with_name(
+                 'fm-worker-account-lib.sh')), str(number)],
+            capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            return None
+        root = result.stdout
+        profile = root or str(Path.home() / '.claude')
+        env = dict(os.environ)
+        env.pop('CLAUDE_CONFIG_DIR', None)
+        if root:
+            env['CLAUDE_CONFIG_DIR'] = root
+        result = subprocess.run(
             ['cswap', 'whoami', '--json'],
-            env={**os.environ, 'CLAUDE_CONFIG_DIR': str(profile)},
+            env=env,
             capture_output=True, text=True, timeout=2.5)
         data = json.loads(result.stdout)
         if not isinstance(data, dict):
@@ -149,7 +154,7 @@ def main():
         if account.get('usageStatus') == 'stored_credential_stale':
             readings[str(n)] = {'reason': 'stored login refused (stored_credential_stale)'}
             continue
-        email = credential_email(n, data.get('activeAccountNumber')) if not reason else None
+        email = credential_email(n) if not reason else None
         readings[str(n)] = ({'reason': reason} if reason else
                             {'reason': 'unknown local credential identity (cswap whoami)'}
                             if email is None else windows(document, email, time.time()))
