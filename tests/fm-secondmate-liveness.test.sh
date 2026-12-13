@@ -504,6 +504,41 @@ test_sweep_skips_mate_whose_liveness_lock_is_held() {
   pass "sweep: a mate mid-episode under the shared liveness lock is skipped entirely"
 }
 
+# #7212: a real liveness episode (the watcher's tick) holds the control lock
+# before its own liveness lock. A sweep that lands inside that episode must
+# name it as a liveness check, not a lifecycle action, and must not alert main:
+# the in-flight episode owns this mate's outcome and alerts on its own failure.
+test_sweep_defers_silently_to_this_homes_own_liveness_episode() {
+  local w fb tmuxfb log out holder i=0
+  w=$(new_world sweep-own-episode)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  ( STATE="$w/home/state" bash -c \
+      '. "$1" && fm_secondmate_liveness_lock sm1 && sleep 30' \
+      _ "$ROOT/bin/fm-secondmate-liveness-lib.sh" ) &
+  holder=$!
+  while [ ! -d "$w/home/state/.secondmate-liveness-sm1.lock" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -d "$w/home/state/.secondmate-liveness-sm1.lock" ] || fail "the fixture never opened a liveness episode"
+
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BOOTSTRAP_VERBOSE_FACTS=1)
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  assert_contains "$out" "BOOTSTRAP_INFO: secondmate sm1 skipped: another liveness check is already in progress" \
+    "a sweep inside this home's own liveness episode must name that episode"
+  assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped" \
+    "this home's own liveness episode is not an actionable diagnostic"
+  [ ! -s "$w/home/state/.wake-queue" ] \
+    || fail "this home's own liveness episode raised a recovery alert: $(cat "$w/home/state/.wake-queue")"
+  [ ! -s "$log" ] || fail "a mate mid-episode must never be killed or respawned: $(cat "$log")"
+  pass "sweep: this home's own in-flight liveness episode defers the sweep without a false alert"
+}
+
 # An update-restart is fm-control relaunching the mate under its control lock,
 # and between the exit and the launch its endpoint reads dead. Liveness must not
 # judge that mid-transaction endpoint, let alone kill and respawn it.
@@ -528,6 +563,8 @@ test_sweep_skips_mate_whose_control_lock_is_held() {
 
   assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped: a lifecycle action holds its control lock" \
     "a mate under an active control lock should be skipped, not probed"
+  assert_grep 'recovery unavailable: a lifecycle action holds its control lock' "$w/home/state/.wake-queue" \
+    "a genuine lifecycle action's hold must still alert main"
   [ ! -s "$log" ] || fail "a mate mid-lifecycle-action must never be killed or respawned: $(cat "$log")"
   [ ! -e "$w/home/state/.secondmate-liveness-sm1.lock" ] \
     || fail "a skipped mate must not leave its liveness lock behind"
@@ -1513,6 +1550,7 @@ test_sweep_converges_no_retouch_once_alive
 test_sweep_skipped_under_detect_only
 test_sweep_noop_with_no_secondmate_meta
 test_sweep_skips_mate_whose_liveness_lock_is_held
+test_sweep_defers_silently_to_this_homes_own_liveness_episode
 test_sweep_skips_mate_whose_control_lock_is_held
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors

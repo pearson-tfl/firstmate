@@ -3999,6 +3999,41 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
   pass "watch liveness: a locked mate alerts once without probing a moving target"
 }
 
+# #7212: the session-start sweep's real episode holds the control lock first.
+# A tick inside that episode defers to it without alerting main.
+test_secondmate_liveness_tick_defers_silently_to_own_episode() {
+  local dir state pid holder i=0
+  dir=$(make_secondmate_liveness_case liveness-own-episode)
+  state="$dir/state"
+  ( STATE="$state" bash -c '. "$1" && fm_secondmate_liveness_lock sm1 && sleep 30' \
+      _ "$ROOT/bin/fm-secondmate-liveness-lib.sh" ) &
+  holder=$!
+  while [ ! -d "$state/.secondmate-liveness-sm1.lock" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -d "$state/.secondmate-liveness-sm1.lock" ] || fail "the fixture never opened a liveness episode"
+
+  run_liveness_leg "$dir" own-episode FM_FAKE_TMUX_CURRENT_COMMAND=zsh; pid=$LIVENESS_PID
+  i=0
+  until grep -F 'secondmate sm1 liveness: another liveness check is already in progress' \
+      "$state/.watch-triage.log" >/dev/null 2>&1 || [ "$i" -ge 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill_liveness_leg "$pid"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  assert_grep 'secondmate sm1 liveness: another liveness check is already in progress' "$state/.watch-triage.log" \
+    "the tick must name this home's own liveness episode"
+  ! grep -F 'secondmate-recovery-sm1-' "$state/.wake-queue" >/dev/null 2>&1 \
+    || fail "this home's own liveness episode raised a recovery alert: $(cat "$state/.wake-queue")"
+  ! grep -F 'recovery unavailable' "$dir/watch-own-episode.out" >/dev/null \
+    || fail "the tick woke main for its own episode: $(cat "$dir/watch-own-episode.out")"
+  [ ! -s "$dir/tmux.log" ] || fail "a mate mid-episode was probed or relaunched: $(cat "$dir/tmux.log")"
+  pass "watch liveness: this home's own in-flight liveness episode defers the tick without a false alert"
+}
+
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
   local dir state
   dir=$(make_secondmate_liveness_case liveness-remote-down)
@@ -4288,4 +4323,5 @@ test_secondmate_liveness_tick_busy_relaunch_lock_notes_once_and_stays_quiet
 test_secondmate_liveness_tick_error_keeps_scanning_and_wakes
 test_secondmate_liveness_tick_unqueued_outcome_is_an_error_not_a_wake
 test_secondmate_liveness_tick_skips_mate_whose_lock_is_held
+test_secondmate_liveness_tick_defers_silently_to_own_episode
 test_secondmate_liveness_tick_preserves_unreachable_remote

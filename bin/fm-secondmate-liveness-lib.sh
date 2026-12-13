@@ -86,14 +86,24 @@ fm_sm_live_require_locks() {
 # lifecycle action - an update-restart's exit and relaunch - whose endpoint
 # reads dead mid-transaction, so liveness neither judges nor acts on a mate
 # while a control action owns it. On refusal FM_SM_LIVE_LOCK_REASON names
-# which lock was busy.
+# which lock was busy. An episode tags its control hold with the
+# secondmate-liveness role, so a refusal behind this home's own in-flight
+# episode (the sweep racing the tick) sets FM_SM_LIVE_LOCK_EPISODE=1: callers
+# skip without alerting, since that episode owns the outcome and alerts itself.
 fm_secondmate_liveness_lock() {  # <id>
   FM_SM_LIVE_LOCK_REASON='another liveness check is already in progress'
+  FM_SM_LIVE_LOCK_EPISODE=0
   fm_sm_live_require_locks || return 1
   if ! fm_lock_try_acquire "$STATE/.control-$1.lock"; then
-    FM_SM_LIVE_LOCK_REASON='a lifecycle action holds its control lock'
+    if [ "$(fm_lock_role "$STATE/.control-$1.lock" 2>/dev/null)" = secondmate-liveness ]; then
+      FM_SM_LIVE_LOCK_EPISODE=1
+    else
+      FM_SM_LIVE_LOCK_REASON='a lifecycle action holds its control lock'
+    fi
     return 1
   fi
+  # shortcut: an untagged instant right after acquire still reads as a lifecycle action; tag inside the lock create if that window ever alerts.
+  fm_lock_set_role "$STATE/.control-$1.lock" secondmate-liveness || true
   local pending_account
   if pending_account=$(fm_control_pending_account_number "$STATE/$1.control-relaunch"); then
     FM_SM_LIVE_LOCK_REASON="unfinished account move to cswap:$pending_account; retry fm-control $1 account $pending_account"
@@ -131,7 +141,8 @@ fm_secondmate_stopped() {  # <id>
 # under one host episode; a late join never resends it. Successful remote state
 # contact ends the host episode, independently of endpoint health.
 # Bot delivery/retry belongs to fm-bot-alert-lib.sh and cannot be suppressed by
-# main's receipt. A separate alert lock covers lifecycle-lock refusal too.
+# main's receipt. A separate alert lock covers lifecycle-lock refusal too;
+# a refusal behind this home's own liveness episode is never alerted.
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.

@@ -1963,7 +1963,8 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # so the down mate reaches the captain at detection without anyone noticing
 # it; a live probe ends the episode. Its outcome always follows: a relaunch
 # deferred behind a lock or refused for any other reason alerts main once,
-# with no repeat until a positive healthy probe.
+# with no repeat until a positive healthy probe. A tick that lands inside this
+# home's own liveness episode (the session-start sweep) leaves the outcome to it.
 # A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
@@ -1983,6 +1984,10 @@ secondmate_liveness_tick() {
     ! fm_secondmate_stopped "$id" || continue
     FM_SM_LIVE_UNREACHABLE_HOST=''
     if ! fm_secondmate_liveness_lock "$id"; then
+      if [ "$FM_SM_LIVE_LOCK_EPISODE" = 1 ]; then
+        triage_log "secondmate $id liveness: $FM_SM_LIVE_LOCK_REASON"
+        continue
+      fi
       reason="check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON"
       if fm_secondmate_liveness_alert "$id" "$reason"; then
         [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON; }

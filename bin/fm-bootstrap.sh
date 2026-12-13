@@ -839,6 +839,11 @@ secondmate_liveness_one() {  # <meta> <id>
     return 0
   fi
   if ! fm_secondmate_liveness_lock "$id"; then
+    if [ "$FM_SM_LIVE_LOCK_EPISODE" = 1 ]; then
+      [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] \
+        || echo "BOOTSTRAP_INFO: secondmate $id skipped: $FM_SM_LIVE_LOCK_REASON"
+      return 0
+    fi
     echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_LOCK_REASON"
     fm_secondmate_liveness_alert "$id" "check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON" \
       || echo "SECONDMATE_LIVENESS: secondmate $id: recovery alert could not be queued or recorded"
