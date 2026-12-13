@@ -486,6 +486,7 @@ fm_account_rules_parse() {
 fm_account_rules_pick() {
   local config=$1 project=$2 rules forbidden=${3:-} mate=${4:-} allowed='' pool='' list picked line name want pct
   local limits='{}' source=all alias_allowed='' name_lc um='{}' um_dir um_file now
+  local monitor='{}' candidates platform helper
   rules=$(fm_account_rules_parse "$config/account-rules") || return 1
   want=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r line; do
@@ -524,11 +525,38 @@ fm_account_rules_pick() {
     echo "error: config/account-rules needs cswap's account list, but cswap list --json failed; check that cswap is installed and on PATH" >&2
     return 1
   }
-  # best-login.py's logins.json: $UM_DIR or $HOME/.orca/bots/usage-monitor.
+  # Filter once: monitor candidates and final ranking share the same policy.
+  list=$(printf '%s\n' "$list" | jq -ce --arg forbidden "$forbidden" --arg allowed "$allowed" '
+    if .schemaVersion != 1 then error("schema") else . end
+    | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
+    | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
+    | .accounts |= map(select((.number | IN($no[])) | not)
+      | select(($only | length) == 0 or (.number | IN($only[]))))
+  ' 2>/dev/null) || {
+    echo "error: config/account-rules needs cswap's account list in schemaVersion 1, and cswap list --json printed something else" >&2
+    return 1
+  }
+  # Linux has no local monitor writer. Read the live Mac source only for
+  # eligible unread accounts; never let lastGood or a project assignment
+  # turn an unknown Linux reading into headroom. Mac selection is unchanged.
+  platform=$(uname -s) || return 1
+  if [ "$platform" = Linux ]; then
+    candidates=$(printf '%s\n' "$list" | jq -c '
+      .accounts |= map(select(.usageStatus != "ok" or (.usage.sevenDay.pct | type) != "number"))
+    ') || return 1
+    if [ "$(printf '%s\n' "$candidates" | jq '.accounts | length')" -gt 0 ]; then
+      helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-account-monitor.py"
+      monitor=$(printf '%s\n' "$candidates" | fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" python3 "$helper") || {
+        echo 'error: config/account-rules has unknown usage: live usage monitor read failed' >&2
+        return 1
+      }
+    fi
+  fi
+  # Mac's existing best-login.py fallback: $UM_DIR or the local monitor.
   um_dir="${UM_DIR:-${HOME:-}/.orca/bots/usage-monitor}"
   um_file="$um_dir/logins.json"
   now=$(date +%s) || now=
-  if [ -n "$now" ] && [ -f "$um_file" ]; then
+  if [ "$platform" != Linux ] && [ -n "$now" ] && [ -f "$um_file" ]; then
     um=$(jq -c --argjson now "$now" '
       if ((.epoch | type) != "number") or ($now - .epoch > 1500) then
         {}
@@ -541,16 +569,16 @@ fm_account_rules_pick() {
     [ -n "$um" ] || um='{}'
   fi
   picked=$(printf '%s\n' "$list" | jq -r \
-    --arg forbidden "$forbidden" --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" '
-    if .schemaVersion != 1 then error("schema") else . end
-    | ($forbidden | split(" ") | map(select(. != "") | tonumber)) as $no
-    | ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
+    --arg allowed "$allowed" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
+    ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
     | ($source == "project") as $assigned
     | [ .accounts[]
-        | select((.number | IN($no[])) | not)
-        | select(($only | length) == 0 or (.number | IN($only[])))
         | . as $a
-        | (if $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
+        | ($monitor[($a.number|tostring)] // null) as $remote
+        | select($remote == null or $remote.reason == null)
+        | (if $remote != null then {fiveHour: {pct: $remote.five}, sevenDay: {pct: $remote.seven},
+             spend: (if $a.usageStatus == "ok" then $a.usage.spend else null end)}
+           elif $a.usageStatus == "ok" then $a.usage else $a.lastGoodUsage end) as $src
         | (($src // {}) | .fiveHour.pct) as $raw5
         | (($src // {}) | .sevenDay.pct) as $seven
         | (
@@ -597,6 +625,8 @@ fm_account_rules_pick() {
     return 1
   }
   if [ -z "$picked" ]; then
+    printf '%s\n' "$monitor" | jq -r 'to_entries[] | select(.value.reason != null)
+      | "error: config/account-rules cswap account \(.key): \(.value.reason)"' >&2
     echo "error: config/account-rules allows no cswap account with headroom for project '$project' (forbidden:${forbidden:- none}; allowed: ${allowed:-every account})" >&2
     return 1
   fi
