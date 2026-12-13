@@ -130,6 +130,13 @@ case "$cmd" in
     printf '%s' "$worktree" > "$S/term-worktree"
     printf '{"ok":true,"result":{"terminal":{"handle":"term_fake","executionHostId":"local","processId":%s}}}\n' "$(cat "$S/create-process-id")"
     ;;
+  "terminal list")
+    if [ ! -f "$S/closed" ] && [ "$(cat "$S/term-worktree" 2>/dev/null)" = "$worktree" ]; then
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term_fake","worktreeId":"%s"}]}}\n' "$worktree"
+    else
+      printf '{"ok":true,"result":{"terminals":[]}}\n'
+    fi
+    ;;
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"term_fake","worktreeId":"%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$(cat "$S/term-worktree")"
     ;;

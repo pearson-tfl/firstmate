@@ -3089,6 +3089,38 @@ The portable commands above do not submit model prompts or claim to repeat this 
 For the startup-record check, `bash bin/fm-sessionstart-run.sh --source startup` on the resumed scratch bot printed `Away mode: active` and the AFK section retained the existing entry rather than creating or archiving one.
 No live home, account setting, or Oh My Pi delivery path was changed by these proofs.
 
+### Orca first-terminal reuse
+
+Verified on 2026-12-13 with Orca 1.4.305 on Linux (hetzner-ax102) through `bin/fm-spawn.sh` in private test homes and throwaway Git projects, using a token-free `sleep 600 #` worker command.
+Orca's creation response contained `result.worktree.id` and `result.worktree.path`, but no `result.terminal`.
+Its worktree-scoped terminal inventory contained the automatically opened terminal with `handle` and matching `worktreeId` fields but no process id.
+That terminal's sole process root naming its exact `ORCA_TERMINAL_HANDLE` was its `/bin/zsh -l` login shell, whose parent did not name the handle.
+Spawn saved that shell's PID and kernel birth as the create identity, reused the terminal, and launched the worker as that shell's child.
+
+The live commands were run with `FM_HOME` bound to each private home, `project` to its throwaway project, and `orca_worktree_id` read from the resulting task record:
+
+```sh
+bash bin/fm-spawn.sh probe "$project" --mode local-only --yolo off --backend orca --harness 'sleep 600 #'
+orca-ide terminal list --worktree "id:$orca_worktree_id" --json
+```
+
+Observed with `main` at `9e2ae2d6` and with the reuse change:
+
+```text
+main: result.terminals.length=2
+reuse: result.terminals.length=1
+reuse: orca_process_id=<the terminal's zsh -l PID>
+```
+
+The public-spawn regression covers an automatically opened terminal with no handle in the creation response, its saved identity, and an empty inventory requiring explicit creation.
+The adapter regression falls back when no process root names the handle and rejects failed, malformed, truncated, ambiguous, or misplaced inventories instead of creating another terminal.
+The opt-in real-Orca lane also asserts the sole-terminal count when exercising the adapter:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-spawn-orca-worktree.test.sh tests/fm-backend-orca.test.sh
+FM_ORCA_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-backend-orca-live-e2e.test.sh
+```
+
 ### Orca Claude account pin
 
 Verified on 2026-11-27 against fake Orca through the public spawn interface:

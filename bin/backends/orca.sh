@@ -464,6 +464,40 @@ fm_backend_orca_prune_empty() {  # <worktree-id> <path> <keep-handle> [listing]
   [ "$closed" -eq 1 ]
 }
 
+# Resolve the first terminal of a just-created task worktree when create
+# omitted its handle (Orca 1.4.282). Reuse it only with its kernel identity
+# saved to the create record; empty or unbindable falls back to explicit
+# creation, while an unreadable, truncated, ambiguous, or misplaced inventory refuses.
+# Never use this discovery for a secondmate home or an existing task relaunch.
+fm_backend_orca_worktree_terminal() {  # <new-worktree-id> <path> <create-record> -> handle or empty
+  local worktree_id=$1 path=$2 record=$3 out handle
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || {
+    echo "error: cannot list the new Orca worktree's terminals; refusing another terminal" >&2
+    return 1
+  }
+  handle=$(printf '%s' "$out" | node -e '
+function refuse() {
+  console.error("error: cannot identify a sole terminal in the new Orca worktree; refusing another terminal");
+  process.exit(1);
+}
+let d;
+try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) { refuse(); }
+const terminals = d && d.result && d.result.terminals;
+if (!d || d.ok !== true || d.result.truncated === true || !Array.isArray(terminals) || terminals.length > 1) refuse();
+if (terminals.length === 0) process.exit(0);
+const t = terminals[0];
+if (!t || t.worktreeId !== process.argv[1] || typeof t.handle !== "string" ||
+    !t.handle || /[\s\x00-\x1f\x7f]/.test(t.handle)) refuse();
+process.stdout.write(t.handle);
+' "$worktree_id") || return 1
+  [ -n "$handle" ] || return 0
+  python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" handle-root "$record" "$handle" "$path" || {
+    echo "warning: no process identity binds Orca terminal $handle; opening a terminal explicitly" >&2
+    return 0
+  }
+  printf '%s' "$handle"
+}
+
 fm_backend_orca_terminal_create() {  # <worktree-id> <title> [create-record]
   local worktree_id=$1 title=$2 record=${3:-} out terminal
   fm_backend_orca_tool_check || return 1

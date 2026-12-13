@@ -862,6 +862,52 @@ test_worktree_and_terminal_helpers_parse_json() {
   pass "Orca lifecycle helpers: register repo, create worktree, create terminal, parse stable ids"
 }
 
+test_new_worktree_terminal_inventory() {
+  local response out status name first="term-first-$$" ws="$TMP_ROOT/new-worktree-ws" shell_pid
+  mkdir -p "$ws"
+  # A real process carrying the exact handle stands in for the terminal's shell.
+  (cd "$ws" && ORCA_TERMINAL_HANDLE="$first" exec sleep 300) </dev/null >/dev/null 2>&1 &
+  shell_pid=$!
+  for name in sole unbound empty truncated unconfirmed multiple misplaced malformed missing-handle error unreadable; do
+    orca_case "new-worktree-terminal-$name"
+    case "$name" in
+      sole) response='{"ok":true,"result":{"terminals":[{"handle":"'"$first"'","worktreeId":"wt-new"}]}}' ;;
+      unbound) response='{"ok":true,"result":{"terminals":[{"handle":"term-unbound-'"$$"'","worktreeId":"wt-new"}]}}' ;;
+      empty) response='{"ok":true,"result":{"terminals":[]}}' ;;
+      truncated) response='{"ok":true,"result":{"terminals":[],"truncated":true}}' ;;
+      unconfirmed) response='{"result":{"terminals":[]}}' ;;
+      multiple) response='{"ok":true,"result":{"terminals":[{"handle":"'"$first"'","worktreeId":"wt-new"},{"handle":"term-other","worktreeId":"wt-new"}]}}' ;;
+      misplaced) response='{"ok":true,"result":{"terminals":[{"handle":"'"$first"'","worktreeId":"wt-other"}]}}' ;;
+      malformed) response='not json' ;;
+      missing-handle) response='{"ok":true,"result":{"terminals":[{"worktreeId":"wt-new"}]}}' ;;
+      error) response='{"ok":false,"error":{"message":"unavailable"}}' ;;
+      unreadable) response=''; printf '1\n' > "$RESP/1.exit" ;;
+    esac
+    printf '%s\n' "$response" > "$RESP/1.out"
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_worktree_terminal wt-new "$1" "$2"' "$ROOT" "$ws" "$CASE_DIR/record.json" 2>"$CASE_DIR/error")
+    status=$?
+    case "$name" in
+      sole) expect_code 0 "$status" "a sole bound terminal must be reusable"$'\n'"$(cat "$CASE_DIR/error")"
+        assert_equals "$first" "$out" "must return its handle"
+        assert_equals "$shell_pid" "$(python3 "$ROOT/bin/fm-orca-agent-check.py" root-fields "$CASE_DIR/record.json" "$first" | sed -n 's/^orca_process_id=//p')" \
+          "must save the kernel identity of the process carrying the handle" ;;
+      unbound) expect_code 0 "$status" "an unbound sole terminal must fall back to explicit creation"
+        assert_equals '' "$out" "an unbound terminal must not be reused"
+        assert_absent "$CASE_DIR/record.json" "an unbound terminal must save no identity"
+        assert_grep 'no process identity' "$CASE_DIR/error" "must explain the fallback" ;;
+      empty) expect_code 0 "$status" "empty inventory must permit explicit creation"; assert_equals '' "$out" "must not invent a handle" ;;
+      *) [ "$status" -ne 0 ] || fail "$name inventory must refuse rather than create another terminal"
+         assert_equals '' "$out" "a refused inventory must return no handle"
+         assert_absent "$CASE_DIR/record.json" "a refused inventory must save no identity"
+         assert_grep 'refusing another terminal' "$CASE_DIR/error" "must explain the inventory refusal" ;;
+    esac
+    assert_contains "$(cat "$LOG")" $'terminal\x1flist\x1f--worktree\x1fid:wt-new\x1f--json' "inventory must be scoped to the new worktree"
+  done
+  kill "$shell_pid" 2>/dev/null
+  pass "new Orca worktree inventory reuses one kernel-bound terminal, falls back when unbound or empty, and refuses uncertain ownership"
+}
+
 test_worktree_create_retains_identity_when_path_missing() {
   local out status
   orca_case lifecycle-missing-path
@@ -3160,6 +3206,7 @@ test_worktree_path_resolves_id
 test_dispatcher_sources_orca_and_routes_primitives
 test_json_get_ignores_undocumented_terminal_id_shapes
 test_worktree_and_terminal_helpers_parse_json
+test_new_worktree_terminal_inventory
 test_worktree_create_retains_identity_when_path_missing
 test_close_foreign_terminals_closes_only_extras_in_that_worktree
 test_close_foreign_terminals_refuses_unreadable_list_without_closing

@@ -63,12 +63,23 @@ case "$1 $2" in
     printf '%s\n' "$name" > "$DIR/worktree-name"
     mkdir -p "$DIR/orca-worktrees"
     git -C "$DIR/project" worktree add --quiet -b "orca-$name" "$wt" >&2 || exit 1
+    printf 'wt-%s::%s\n' "$name" "$wt" > "$DIR/worktree-id"
+    # Real Orca 1.4.282 opens its first terminal but returns no handle here.
+    # Its login shell carries the terminal handle, which binds its identity.
+    if [ "${FM_TEST_ORCA_FIRST_TERMINAL:-0}" = 1 ]; then
+      printf '1\n' > "$DIR/terminal-count"
+      (cd "$wt" && ORCA_TERMINAL_HANDLE=term-1 exec sleep 120) </dev/null >/dev/null 2>&1 &
+      printf '%s\n' "$!" > "$DIR/first-terminal-pid"
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-%s::%s","path":"%s"}}}\n' "$name" "$wt" "$wt"
     exit 0
     ;;
   "terminal create")
     touch "$DIR/terminal-created"
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","executionHostId":"local","processId":%s}}}\n' "$(cat "$DIR/create-process-id")"
+    count=$(cat "$DIR/terminal-count" 2>/dev/null || printf '0')
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$DIR/terminal-count"
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-%s","executionHostId":"local","processId":%s}}}\n' "$count" "$(cat "$DIR/create-process-id")"
     exit 0
     ;;
   "terminal read")
@@ -96,7 +107,14 @@ case "$1 $2" in
     exit 0
     ;;
   "terminal list")
-    if [ "${FM_TEST_ORCA_LIVE_TERMINALS:-0}" = 1 ]; then
+    if [ -f "$DIR/terminal-count" ]; then
+      printf '{"ok":true,"result":{"terminals":['
+      for ((n=1; n<=$(cat "$DIR/terminal-count"); n++)); do
+        [ "$n" = 1 ] || printf ','
+        printf '{"handle":"term-%s","worktreeId":"%s"}' "$n" "$(cat "$DIR/worktree-id")"
+      done
+      printf ']}}\n'
+    elif [ "${FM_TEST_ORCA_LIVE_TERMINALS:-0}" = 1 ]; then
       printf '{"ok":true,"result":{"terminals":[{"handle":"term-new","connected":true}]}}\n'
     elif [ "${FM_TEST_ORCA_OTHER_SEAT:-0}" = 1 ]; then
       # Another seat's pane, placed in the recorded worktree (#7081).
@@ -195,8 +213,8 @@ SH
 }
 
 test_orca_fresh_spawn_enters_the_worktree_it_created() {
-  local case_dir home id=orca-fresh-a1 fb out status wt_recorded
-  case_dir="$TMP_ROOT/fresh"
+  local case_dir home id=orca-fresh-a1 fb out status wt_recorded terminals first_terminal=${1:-0}
+  case_dir="$TMP_ROOT/fresh-$first_terminal"
   home="$case_dir/home"
   mkdir -p "$home/data" "$home/projects" "$home/state" "$home/config"
   touch "$home/state/.last-watcher-beat"
@@ -221,7 +239,7 @@ EOF
   out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_LOG="$case_dir/terminal.log" PATH="$fb:$PATH" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_LOG="$case_dir/terminal.log" FM_TEST_ORCA_FIRST_TERMINAL="$first_terminal" PATH="$fb:$PATH" \
     "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off --backend orca 2>&1)
   status=$?
 
@@ -233,7 +251,16 @@ EOF
   [ "$(cd "$wt_recorded" && git rev-parse --show-toplevel)" = "$(cd "$wt_recorded" && pwd -P)" ] \
     || fail "the recorded worktree is not the isolated worktree Orca created"
   assert_orca_codex_hook_flags "$case_dir/terminal.log"
-  pass "an Orca-backed fresh spawn enters its isolated worktree with resume-safe Codex hook flags"
+  terminals=$(FM_TEST_ORCA_DIR="$case_dir" "$fb/orca-ide" terminal list --worktree "id:wt-fm-$id" --json)
+  assert_equals 1 "$(printf '%s' "$terminals" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0)).result.terminals.length)')" \
+    "a fresh spawn must leave exactly the worker terminal (initial terminal=$first_terminal)"
+  assert_grep 'terminal=term-1' "$home/state/$id.meta" "spawn must route to the sole worker terminal"
+  if [ "$first_terminal" = 1 ]; then
+    assert_equals "$(cat "$case_dir/first-terminal-pid")" "$(sed -n 's/^orca_process_id=//p' "$home/state/$id.meta")" \
+      "a reused first terminal must record the kernel identity of the process carrying its handle"
+  fi
+  [ ! -f "$case_dir/first-terminal-pid" ] || kill "$(cat "$case_dir/first-terminal-pid")" 2>/dev/null
+  pass "an Orca-backed fresh spawn enters its isolated worktree with exactly one worker terminal (initial terminal=$first_terminal)"
 }
 
 test_orca_failed_enter_surfaces_error_on_stderr() {
@@ -1495,6 +1522,8 @@ test_orca_control_unresolvable_pin_relaunch_refuses_before_stop() {
   pass "control rejects an unresolvable Orca Claude pin before stopping the worker"
 }
 
+test_orca_fresh_spawn_enters_the_worktree_it_created 1
+test_orca_fresh_spawn_enters_the_worktree_it_created
 test_orca_failed_enter_surfaces_error_on_stderr
 test_orca_control_unresolvable_pin_relaunch_refuses_before_stop
 
@@ -1516,7 +1545,6 @@ test_orca_interrupted_spawn_before_send_removes_launch_file
 test_orca_launch_file_delete_failure_keeps_terminal
 test_orca_pane_wins_launch_file_race_at_deadline
 test_orca_snapshot_keeps_raw_bytes_tmux_reports
-test_orca_fresh_spawn_enters_the_worktree_it_created
 test_orca_launch_ends_the_terminal_with_the_worker
 test_orca_relaunch_rebinds_a_terminal_gone_in_an_orca_restart
 test_orca_relaunch_refuses_while_the_worktree_has_a_live_terminal

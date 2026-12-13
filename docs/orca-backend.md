@@ -114,9 +114,12 @@ Local create process identity is retained in the seat record for both returned i
 
 ## Current lifecycle and safety
 
-Spawn registers the repository, creates an independent worktree with `--setup skip`, reuses only the verified `result.terminal.handle` returned by Orca or creates a terminal explicitly, and passes the [shell-ownership check](#shell-ownership).
+Spawn registers the repository, creates an independent worktree with `--setup skip`, reuses its first terminal or creates a terminal explicitly, and passes the [shell-ownership check](#shell-ownership).
 Worktree creation can also allocate an implicit terminal; a returned structured handle follows the same required process-identity capture as an explicit allocation (code).
-Before opening a terminal, spawn considers leftovers under the [read-only cleanup admission limit](#shell-ownership); retained tabs are never silently discarded or reordered (fake Orca).
+When creation omits the terminal handle, spawn reads only the new worktree's terminal inventory and reuses its sole terminal once the sole process root naming that exact `ORCA_TERMINAL_HANDLE` in the worktree is saved as its process identity (fake Orca).
+An empty inventory or an unbindable terminal falls back to explicit creation, while an unreadable, truncated, ambiguous, or misplaced inventory stops the launch (fake Orca).
+A handle-less creation response followed by kernel-bound reuse of the first terminal was [exercised](verification/runtime-backends.md#orca-first-terminal-reuse) on Orca 1.4.305 (real Orca).
+Any terminal left beside the worker afterwards stays under the [read-only cleanup admission limit](#shell-ownership); retained tabs are never silently discarded or reordered (fake Orca).
 It then installs harness hooks, records metadata, and launches the selected harness.
 The [whole-task proof](verification/runtime-backends.md#orca-whole-task-proof) records full spawn with real agents (real Orca).
 Exact command flags and response parsing are owned by `bin/backends/orca.sh` and script help.

@@ -6048,7 +6048,11 @@ EOF
       fi
       validate_spawn_worktree "orca worktree create" "$W"
       if [ -z "$ORCA_TERMINAL" ]; then
-        fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$WT" '' || true
+        # This inventory read replaces the pre-create prune; any unbound
+        # leftover reaches the proof-gated close_foreign_terminals below.
+        ORCA_TERMINAL=$(fm_backend_orca_worktree_terminal "$ORCA_WORKTREE_ID" "$WT" "$STATE/$ID.orca-process.json") || exit 1
+      fi
+      if [ -z "$ORCA_TERMINAL" ]; then
         ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       fi
       T="$ORCA_TERMINAL"
