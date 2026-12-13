@@ -1051,6 +1051,7 @@ SH
   cat > "$WORLD/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${0%/fakebin/gh}/gh.log"
+[ "${FM_TEST_GH_HINT:-0}" = 0 ] || printf '%s\n' "$GH_HINT" >&2
 case "$*" in
   *pull/1' '*) [ -z "${FM_TEST_GH_FAIL1:-}" ] || exit 1; echo OPEN ;;
   'pr view https://github.com/o/r/pull/2 --json state --jq .state') echo MERGED ;;
@@ -1063,7 +1064,8 @@ SH
   [ -z "$out" ] || fail "a home with no captain's board ran the approved check: $out"
   [ ! -e "$WORLD/ntn.log" ] || fail "a home with no captain's board read Notion"
   printf 'notion-cards=abc123\nntn=%s\n' "$WORLD/fakebin/ntn" > "$MAIN/config/captain-board"
-  out=$(scan "$MAIN" "$T0") || fail "approved scan failed"
+  # gh's stderr hint must not hide an OPEN state.
+  out=$(FM_TEST_GH_HINT=1 scan "$MAIN" "$T0") || fail "approved scan failed"
   [ "$out" = "approved but unmerged over 12h: https://github.com/o/r/pull/1 (card https://www.notion.so/aa); post one Captain's Calls card listing them for the captain" ] ||
     fail "approved-unmerged wake wrong: $out"
   grep -q '"property":"Approve","checkbox":{"equals":true}' "$WORLD/ntn.log" || fail "the card query does not ask for approved cards"

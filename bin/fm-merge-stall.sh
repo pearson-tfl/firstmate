@@ -128,6 +128,7 @@ esac
 # stderr here for their failure diagnostics and parse stdout alone.
 READ_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-merge-stall.XXXXXX") || die 'read temporary file creation failed'
 trap 'rm -f "$READ_ERR"' EXIT
+read_failure() { cat "$READ_ERR"; printf '%s' "$1"; }  # <stdout> -> a failed read's diagnostic
 NOW=
 case "$#:${1:-}" in
   0:) ;;
@@ -268,7 +269,7 @@ discover_pr() {
     --json url,isDraft,headRefName,headRepository,headRepositoryOwner 2>"$READ_ERR") || lookup_rc=$?
   scan_active
   if [ "$lookup_rc" -ne 0 ]; then
-    task_uncertain "PR discovery failed for $id (rc=$lookup_rc): $(cat "$READ_ERR"; printf "%s" "$lookup")"
+    task_uncertain "PR discovery failed for $id (rc=$lookup_rc): $(read_failure "$lookup")"
     return 2
   fi
   if ! record=$(printf '%s' "$lookup" | jq -sr --arg b "$branch" --arg o "$owner" --arg r "$repo" '
@@ -327,7 +328,7 @@ EOF
       forge=$(printf '%s\n' "$forge" | awk 'NF { printf "%s%s", sep, $0; sep = "; " }')
       [ -n "$forge" ] || forge='no blockers seen'
     else
-      task_uncertain "forge state unreadable for $id: $url: $(cat "$READ_ERR"; printf "%s" "$forge")"
+      task_uncertain "forge state unreadable for $id: $url: $(read_failure "$forge")"
       return 0
     fi
   fi
@@ -523,7 +524,9 @@ approved_read() {  # <command...>
     approved_out='time budget spent'
     return 2
   fi
-  approved_out=$(fm_exec_timed "$READ_TIMEOUT" 1 "$@" </dev/null 2>&1) || return 1
+  approved_out=$(fm_exec_timed "$READ_TIMEOUT" 1 "$@" </dev/null 2>"$READ_ERR") && return 0
+  approved_out=$(read_failure "$approved_out")
+  return 1
 }
 
 # Reads the board and every card approved over 12h ago not yet read in this
