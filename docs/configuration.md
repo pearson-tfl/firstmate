@@ -1925,7 +1925,7 @@ Mac and Dell placement decisions are appended to `state/mac-placement.log`, in t
 A Dell home with no usable remote helper may launch locally without `mac_reason=`, but its local 1-minute load must read below 12 at admission and again just before launch; an unreadable load refuses, and `--mac-reason` cannot bypass the check.
 A Mac relaunch, including a harness switch, runs the same placement check against its recorded `mac_reason=` and declared `--needs-tool` names, and preserves that field; legacy free text is not grandfathered.
 Automatic placement outcomes recorded before this policy are re-evaluated against current hosts rather than treated as explicit Mac-only declarations.
-A placement refusal leaves the existing work and task record intact rather than moving them to another host.
+A placement refusal leaves the existing work and task record intact rather than moving them to another host; [`bin/fm-control.sh`](../bin/fm-control.sh) runs the same check before stopping the running agent, so a refused replacement keeps it.
 A Dell relaunch is never placed and keeps its recorded `mac_reason=`, but still rechecks local load before delivery; other worker hosts and secondmate launches are never placed.
 Mac-only lane preference is not yet built: once Suzy's MacBook is set up and in the worker pool, use it first when it has plenty of capacity, and John's Mac otherwise.
 No MacBook hostname or capacity-selection logic is configured here yet.

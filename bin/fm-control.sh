@@ -2013,6 +2013,18 @@ do_relaunch() {
       return 0
     fi
   fi
+  # bin/fm-spawn.sh rechecks Mac placement only after this agent stops, so a
+  # refused replacement would leave the task with no worker; refuse here first.
+  if [ "$KIND" != secondmate ] && [ -f "$DATA/$ID/brief.md" ] && [ "$(uname -s)" = Darwin ]; then
+    placement_args=(--project "$(fm_meta_get "$META" project)" --task "$ID" --home "$FM_HOME"
+      --mac-reason "$(fm_meta_get "$META" mac_reason)" --recorded-reason --log "$STATE/mac-placement.log")
+    read -r -a placement_tools <<< "$(fm_meta_get "$META" needs_tools)"
+    for needs_tool in ${placement_tools[@]+"${placement_tools[@]}"}; do
+      placement_args+=(--needs-tool "$needs_tool")
+    done
+    python3 "$SCRIPT_DIR/fm-dell-first.py" "${placement_args[@]}" >/dev/null \
+      || die "worker placement refused the replacement for $ID; its agent was not stopped"
+  fi
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
   journal_write checkpoint "${CHECKPOINT_LINES[@]}" "$note_line"
