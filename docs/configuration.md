@@ -1735,7 +1735,8 @@ The move appears in `data/account-switches.log` like any other account choice, a
 Remote secondmates and raw-command seats are not moved.
 
 Exhausted logins are recorded machine-wide in `${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}`, one line per record: the login (`cswap:<num>`, or `login:<digest>` or `omp:<profile>` for an omp login cswap does not list, `omp:default` for omp's unnamed default profile when it holds no Anthropic login), the Unix time its wait ends, the time it was recorded, and the seat that hit it.
-An omp login's wait ends when the 429 said; a Claude login is held for `FM_EXHAUST_CLAUDE_HOLD_SECONDS` (default 18000).
+An omp login's wait ends when the 429 said; a Claude login's wait ends at the reset its usage stop names ("resets 8:50pm (Europe/London)" or "resets Dec 15, 2pm (Europe/Berlin)", read in that zone), or after `FM_EXHAUST_CLAUDE_HOLD_SECONDS` (default 18000) when the stop names no reset that is still ahead.
+The start and outcome lines name the time the login's wait ends.
 Every launch that chooses an account or omp profile skips a login whose wait has not ended, and an expired line no longer counts.
 The record is shared by every Firstmate home on the machine, secondmate homes included, so a login one home finds exhausted is avoided by all of them, and each home's own switch moves only that home's seats.
 An omp seat spawned before its session file was recorded is found through omp's own session folder for its profile and working directory.
@@ -3547,7 +3548,7 @@ FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1     # minimum interval between launches of o
 FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=3   # how long reconcile waits for the runners it started to prove they are running; 1..600, keep well below FM_POLL
 FM_EXHAUSTED_LOGINS=                    # machine-wide exhausted-login record; default $XDG_STATE_HOME/firstmate/exhausted-logins ("Exhausted-login switch")
 FM_EXHAUST_MIN_WAIT_MS=300000           # an omp 429 retry-after beyond this moves the seat
-FM_EXHAUST_CLAUDE_HOLD_SECONDS=18000    # how long a Claude usage stop holds its login
+FM_EXHAUST_CLAUDE_HOLD_SECONDS=18000    # how long a Claude usage stop naming no future reset holds its login
 FM_WHEN_OUTPUT_TAIL_BYTES=8192          # bound on the command-output tail inside one condition->action outcome document
 FM_CODEX_WATCH_CHECKPOINT=180   # seconds per foreground watcher checkpoint in Codex primary supervision
 FM_CODEX_WATCH_CHECKPOINT_AWAY=3600  # requested away checkpoint bound on a home that runs the supervision host; longer of this and attended bound, capped at 27000

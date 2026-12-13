@@ -137,6 +137,42 @@ HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" wait_record cl "done" || fail "the 
 grep -qx "cl account 2" "$HOME_DIR/control.log" || fail "the Claude seat must move to account 2: $(cat "$HOME_DIR/control.log")"
 pass "exhaust switch: a Claude usage stop moves to the best other cswap account through the account verb"
 
+# claude_case <timestamp> <text> <now> <until>: a fresh stop moves the seat and
+# holds cswap:1 until <until>, which the wake and the outcome both name.
+claude_case() {
+  local ts=$1 text=$2 now=$3 until=$4 iso
+  iso=$(date -u -d "@$until" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$until" +%Y-%m-%dT%H:%MZ)
+  jq -nc --arg t "$text" --arg ts "$ts" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",apiErrorStatus:429,timestamp:$ts,message:{content:[{type:"text",text:$t}]}}' \
+    > "$claude_root/.claude/projects/-wt/sess-1.jsonl"
+  out=$(FM_TEST_EXHAUST_NOW=$now HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
+  case "$out" in *"cl ran out of usage on cswap:1 (wait until $iso)"*) ;; *) fail "'$text' at $ts must wait until $iso: $out" ;; esac
+  awk -v u="$until" '$1 == "cswap:1" && $2 == u { found = 1 } END { exit !found }' "$FM_EXHAUSTED_LOGINS" \
+    || fail "'$text' must record cswap:1 until $until: $(tail -n 1 "$FM_EXHAUSTED_LOGINS")"
+  HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" wait_record cl "done" || fail "the move must finish: $(cat "$STATE/cl.exhaust-switch.log")"
+  out=$(HOME=$claude_root PATH="$TMP_ROOT/bin:$PATH" run_check)
+  case "$out" in *"cl moved from cswap:1 to cswap:2"*"cswap:1 resets $iso"*) ;; *) fail "the outcome must name the reset $iso: $out" ;; esac
+}
+# 13 Dec 2026: the stop at 19:42Z said 8:50pm London, so 20:50Z, not 00:43Z.
+claude_case 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" 1797191000 1797195000
+# A dated weekly reset in its own zone (Berlin is UTC+1 in December).
+claude_case 2026-12-13T19:43:00.000Z "You've hit your weekly limit · resets Dec 15, 2pm (Europe/Berlin)" 1797191000 1797339600
+# A time already past at the stop rolls to the next day in that zone.
+claude_case 2026-12-13T23:30:00.000Z "You've hit your session limit · resets 9am (UTC)" 1797204700 1797238800
+# No reset, an unknown zone, or a reset already past falls back to the fixed hold.
+claude_case 2026-12-13T19:44:00.000Z "You've reached your Fable limit. Run /usage-credits to continue" 1797191000 1797209000
+claude_case 2026-12-13T19:45:00.000Z "You've hit your 5-hour limit · resets 8:50pm (Mars/Olympus)" 1797191000 1797209000
+claude_case 2026-12-13T19:46:00.000Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" 1797196000 1797214000
+# A refused move names the reset too.
+mkdir -p "$TMP_ROOT/solo"
+sed 's/,{"number":2[^]]*}//' "$TMP_ROOT/bin/cswap" > "$TMP_ROOT/solo/cswap" && chmod +x "$TMP_ROOT/solo/cswap"
+jq -nc --arg t "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",timestamp:"2026-12-13T19:47:00.000Z",message:{content:[{type:"text",text:$t}]}}' \
+  > "$claude_root/.claude/projects/-wt/sess-1.jsonl"
+FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/solo:$TMP_ROOT/bin:$PATH" run_check >/dev/null
+HOME=$claude_root wait_record cl failed || fail "a move with no other login must fail: $(cat "$STATE/cl.exhaust-switch.log")"
+out=$(HOME=$claude_root PATH="$TMP_ROOT/solo:$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"cl could not be moved off cswap:1: error:"*"; cswap:1 resets 2026-12-13T20:50Z (log:"*) ;; *) fail "the refusal must name the reset: $out" ;; esac
+pass "exhaust switch: a Claude stop holds its login until the reset it names, else the fixed hold, and every message says when"
+
 # arm registers the check on the watcher cycle; disarm retires it.
 out=$(bash "$ROOT/bin/fm-exhaust-switch.sh" arm) || fail "arm failed: $out"
 [ -x "$STATE/exhaust-switch.check.sh" ] && [ -f "$STATE/exhaust-switch.check-trust" ] || fail "arm must write and register the shim"

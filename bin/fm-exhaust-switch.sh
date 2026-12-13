@@ -53,9 +53,8 @@ MIN_WAIT_MS=${FM_EXHAUST_MIN_WAIT_MS:-300000}
 CONTROL_BIN="$SCRIPT_DIR/fm-control.sh"
 # Test seam: an isolated suite may stand in for the control plane.
 [ "${FM_TEST_SEAM:-}" != 1 ] || CONTROL_BIN=${FM_TEST_EXHAUST_CONTROL:-$CONTROL_BIN}
-# Claude's stop names no machine-readable wait; hold its login this long.
-# shortcut: a fixed five hours, parse the stop's own "resets ..." text if that
-# proves wrong in practice.
+# Claude's stop names its reset only as text ("resets 8:50pm (Europe/London)");
+# when none parses to a future time, hold its login this long instead.
 CLAUDE_HOLD_SECONDS=${FM_EXHAUST_CLAUDE_HOLD_SECONDS:-18000}
 
 # shellcheck source=bin/fm-backend.sh
@@ -64,6 +63,17 @@ CLAUDE_HOLD_SECONDS=${FM_EXHAUST_CLAUDE_HOLD_SECONDS:-18000}
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+
+# Test seam: an isolated suite may pin the clock the waits are measured from.
+now_epoch() {
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_TEST_EXHAUST_NOW:-}" ]; then
+    printf '%s\n' "$FM_TEST_EXHAUST_NOW"
+  else
+    date +%s
+  fi
+}
+
+iso_minute() { date -u -r "$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%MZ; }
 
 usage() { sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "$0"; }
 
@@ -93,15 +103,50 @@ omp_exhaustion() {
 # The accepted wording and the throttle it rejects are the dated record in
 # docs/verification/runtime-backends.md "Exhausted-login signals".
 claude_exhaustion() {
-  local key
-  key=$(tail -n 400 "$1" | jq -rs '
+  local stop key now until
+  stop=$(tail -n 400 "$1" | jq -rs '
     map(select(.type == "assistant")) | last // empty
     | select(.isApiErrorMessage == true and .error == "rate_limit")
-    | select([.message.content[]? | select(.type == "text") | .text] | join("")
-        | test("^You(\u0027ve| have) (hit|reached) your |^You\u0027re out of usage"))
-    | .timestamp' 2>/dev/null)
-  [ -n "$key" ] || return 0
-  printf '%s %s\n' "$key" "$(( $(date +%s) + CLAUDE_HOLD_SECONDS ))"
+    | ([.message.content[]? | select(.type == "text") | .text] | join("")) as $text
+    | select($text | test("^You(\u0027ve| have) (hit|reached) your |^You\u0027re out of usage"))
+    | "\(.timestamp)\t\((.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601?) // "")\t\($text | gsub("\n"; " "))"' 2>/dev/null)
+  [ -n "$stop" ] || return 0
+  key=${stop%%$'\t'*}
+  now=$(now_epoch)
+  until=$(claude_reset "$(printf '%s' "$stop" | cut -f2)" "$now" "$(printf '%s' "$stop" | cut -f3-)") \
+    || until=$(( now + CLAUDE_HOLD_SECONDS ))
+  printf '%s %s\n' "$key" "$until"
+}
+
+# claude_reset <stop-epoch> <now-epoch> <text>: the epoch the stop's
+# "resets [Mon D, |Mon D at ]H[:MM]am|pm (Zone)" names, as the first such
+# time after the stop in that zone; fails when none parses or it has passed.
+claude_reset() {
+  perl -MPOSIX=mktime,tzset -e '
+    my ($stop, $now, $text) = @ARGV;
+    exit 1 unless $stop =~ /^\d+$/ && $now =~ /^\d+$/;
+    $text =~ /resets\s+\**(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,\s*|\s+at\s+|\s+))?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([A-Za-z][A-Za-z0-9_+\/-]*)\)/i or exit 1;
+    my ($mon, $day, $h, $m, $ap, $tz) = ($1, $2, $3, $4 // 0, lc $5, $6);
+    exit 1 if $h < 1 || $h > 12 || $m > 59 || $tz =~ /\.\./;
+    exit 1 unless $tz eq "UTC" || -f "/usr/share/zoneinfo/$tz";
+    $h = $h % 12 + ($ap eq "pm" ? 12 : 0);
+    $ENV{TZ} = $tz;
+    tzset();
+    my @l = localtime($stop);
+    my $t;
+    if (defined $mon) {
+      my %months;
+      @months{qw(jan feb mar apr may jun jul aug sep oct nov dec)} = 0 .. 11;
+      my $mi = $months{lc $mon};
+      exit 1 unless defined $mi;
+      $t = mktime(0, $m, $h, $day, $mi, $l[5], 0, 0, -1);
+      $t = mktime(0, $m, $h, $day, $mi, $l[5] + 1, 0, 0, -1) if defined $t && $t <= $stop;
+    } else {
+      $t = mktime(0, $m, $h, $l[3], $l[4], $l[5], 0, 0, -1);
+      $t = mktime(0, $m, $h, $l[3] + 1, $l[4], $l[5], 0, 0, -1) if defined $t && $t <= $stop;
+    }
+    exit 1 unless defined $t && $t > $now;
+    print "$t\n";' "$@"
 }
 
 claude_session_file() {  # <meta>
@@ -156,26 +201,28 @@ check_seat() {  # <meta>
   fm_login_exhausted_record "$login" "$until" "fm-exhaust-switch:$id" \
     || echo "warning: could not record $login as exhausted in $(fm_login_exhausted_file)" >&2
   : > "$STATE/$id.exhaust-switch"
-  record_set "$id" "key=$key" "login=$login" "status=moving" "at=$(date +%s)" "reported=1"
+  record_set "$id" "key=$key" "login=$login" "until=$until" "status=moving" "at=$(date +%s)" "reported=1"
   # Detached into its own process group so the watcher's check timeout cannot
   # cut a move off halfway; fm-control's own lock serialises it per task.
   perl -e 'setpgrp(0, 0); exec @ARGV' -- \
     "$SCRIPT_DIR/fm-exhaust-switch.sh" move "$id" "$login" \
     > "$STATE/$id.exhaust-switch.log" 2>&1 < /dev/null &
   printf 'exhaust-switch: %s ran out of usage on %s (wait until %s); moving it to another login on the same conversation\n' \
-    "$id" "$login" "$(date -u -r "$until" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$until" +%Y-%m-%dT%H:%MZ)"
+    "$id" "$login" "$(iso_minute "$until")"
 }
 
 report_outcomes() {
-  local f id status
+  local f id status reset
   for f in "$STATE"/*.exhaust-switch; do
     [ -f "$f" ] || continue
     id=$(basename "$f" .exhaust-switch)
     [ "$(record_get "$id" reported)" = 0 ] || continue
     status=$(record_get "$id" status)
+    reset=$(record_get "$id" until)
+    [ -z "$reset" ] || reset="; $(record_get "$id" login) resets $(iso_minute "$reset")"
     case "$status" in
-      done) printf 'exhaust-switch: %s moved from %s to %s on the same conversation\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" to)" ;;
-      failed) printf 'exhaust-switch: %s could not be moved off %s: %s (log: %s)\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" detail)" "$STATE/$id.exhaust-switch.log" ;;
+      done) printf 'exhaust-switch: %s moved from %s to %s on the same conversation%s\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" to)" "$reset" ;;
+      failed) printf 'exhaust-switch: %s could not be moved off %s: %s%s (log: %s)\n' "$id" "$(record_get "$id" login)" "$(record_get "$id" detail)" "$reset" "$STATE/$id.exhaust-switch.log" ;;
       *) continue ;;
     esac
     record_set "$id" "reported=1"
