@@ -66,7 +66,8 @@
 # auto-arm (bin/fm-claude-stop-autoarm.sh), which fires on the same Stop event:
 #   1. a live identity-matched watcher with a fresh beacon - or, in away mode, a
 #      live identity-matched daemon with a fresh beacon - allows immediately;
-#   2. an unhealthy session with a verified live session-lock owner it does not
+#   2. a deliberate session-lock release by this named holder allows shutdown;
+#      an unhealthy session with a verified live session-lock owner it does not
 #      own under the shared named-holder verdict exits with a read-only
 #      diagnostic instead of blocking a session that cannot repair supervision
 #      without stealing ownership;
@@ -331,6 +332,26 @@ if [ "$CLAUDE_MODE" -eq 1 ] && fm_session_lock_foreign_owner_live "$STATE"; then
   printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (%s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
     "$owner_label"
   exit 0
+fi
+
+# Release preserves the holder record; absence alone is not deliberate
+# shutdown. Serialize with acquisition/release so a new claim revokes this
+# exception before a Stop can accept the previous holder's release record.
+session_lock_released_by_self() {
+  local released verdict=1
+  case "${FM_LOCK_HOLDER:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  fm_lock_try_acquire "$STATE/.lock.acquire" || return 1
+  if [ ! -e "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] \
+    && [ -f "$STATE/.lock-released" ] && [ ! -L "$STATE/.lock-released" ] \
+    && released=$(cat "$STATE/.lock-released" 2>/dev/null) \
+    && [ "$released" = "holder:$FM_LOCK_HOLDER" ]; then
+    verdict=0
+  fi
+  fm_lock_release "$STATE/.lock.acquire"
+  return "$verdict"
+}
+if [ "$CLAUDE_MODE" -eq 1 ] && session_lock_released_by_self; then
+  allow_exit
 fi
 
 if [ "$CLAUDE_MODE" -eq 0 ]; then

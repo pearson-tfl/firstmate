@@ -1389,6 +1389,60 @@ run_hook_claude() {
   printf '{"stop_hook_active":%s,"session_id":"sess-claude-mode"}' "$stop_active" | CLAUDECODE=1 FM_HOME="$home" FM_LOCK_HOLDER="$INTEGRATED_HOLDER" bash "$dir/bin/fm-turnend-guard.sh" --claude 2>&1
 }
 
+run_fixture_session_lock() {
+  local dir=$1
+  shift
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_LOCK_HOLDER="$INTEGRATED_HOLDER" FM_LOCK_RECEIPT='' \
+    bash "$ROOT/bin/fm-lock.sh" "$@"
+}
+
+test_hook_claude_mode_allows_after_holder_releases_lock() {
+  local dir out status attempt
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-released")
+  : > "$dir/state/task1.meta"
+  run_fixture_session_lock "$dir" >/dev/null || fail "could not acquire shutdown fixture lock"
+  run_fixture_session_lock "$dir" release >/dev/null || fail "could not release shutdown fixture lock"
+  # No auto-arm claim or exhausted-failure episode exists. Repeated Stops past
+  # the three-block budget must all allow the intentional shutdown immediately.
+  for attempt in 1 2 3 4 5; do
+    out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 run_hook_claude "$dir" true); status=$?
+    expect_code 0 "$status" "a deliberate holder release must allow Stop attempt $attempt"
+    [ -z "$out" ] || fail "released-holder Stop printed output: $out"
+  done
+  pass "fm-turnend-guard --claude: deliberate holder release allows shutdown without watcher recovery"
+}
+
+test_hook_claude_mode_release_is_holder_specific() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-released-other")
+  : > "$dir/state/task1.meta"
+  run_fixture_session_lock "$dir" >/dev/null || fail "could not acquire holder-specific fixture lock"
+  run_fixture_session_lock "$dir" release >/dev/null || fail "could not release holder-specific fixture lock"
+  out=$(INTEGRATED_HOLDER=other FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 run_hook_claude "$dir" true); status=$?
+  expect_code 2 "$status" "another holder's release must not allow a blind Stop"
+  assert_contains "$out" "TURN WOULD END BLIND" "unrelated release must retain the supervision warning"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 2 "$status" "release must not change the non-Claude guard"
+  pass "fm-turnend-guard --claude: release exception is specific to its named holder and Claude mode"
+}
+
+test_hook_claude_mode_reacquisition_revokes_release() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-reacquired")
+  : > "$dir/state/task1.meta"
+  run_fixture_session_lock "$dir" >/dev/null || fail "could not acquire reacquisition fixture lock"
+  run_fixture_session_lock "$dir" release >/dev/null || fail "could not release reacquisition fixture lock"
+  run_fixture_session_lock "$dir" >/dev/null || fail "could not reacquire fixture lock"
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 run_hook_claude "$dir" true); status=$?
+  expect_code 2 "$status" "reacquired ownership must require supervision again"
+  # Losing that new claim is not another deliberate release.
+  rm -f "$dir/state/.lock"
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 run_hook_claude "$dir" true); status=$?
+  expect_code 2 "$status" "lock loss after reacquisition must not reuse an old release"
+  assert_contains "$out" "TURN WOULD END BLIND" "mere lock loss must still warn"
+  pass "fm-turnend-guard --claude: reacquisition revokes the release even if the new lock is later lost"
+}
+
 seed_claude_failure() {
   local dir=$1 outcome=${2:-failed-suppressed}
   : > "$dir/state/.claude-autoarm-failure-notified"
@@ -2633,6 +2687,9 @@ test_pi_extension_injects_once_per_logical_agent_run
 test_pi_extension_retries_after_followup_delivery_failure
 test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_extension_reads_a_windows_tagged_session_lock
+test_hook_claude_mode_allows_after_holder_releases_lock
+test_hook_claude_mode_release_is_holder_specific
+test_hook_claude_mode_reacquisition_revokes_release
 test_hook_claude_mode_reblocks_stop_hook_active_when_unhealthy
 test_hook_claude_mode_reblocks_x_mode_without_tasks
 test_hook_claude_mode_allows_when_autoarm_owner_alive

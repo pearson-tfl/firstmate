@@ -108,8 +108,17 @@ The lock-owning session remains responsible for restoring supervision.
 
 The exception has these limits:
 
-- Malformed, absent, or dead lock records do not satisfy this Claude-specific exception and retain the ordinary guard behavior.
+- Malformed, absent, or dead lock records do not satisfy this foreign-owner exception; deliberate release is handled separately below.
 - The session id recorded in `state/.lock-session` adds nothing to the ownership verdict; only the holder name decides it.
+
+### Deliberate session-lock release
+
+A Claude Stop after this named holder deliberately releases the home lock allows silently, even with work still in flight and no watcher.
+The guard requires an absent lock pathname and a regular, non-symlink release record matching the current valid `FM_LOCK_HOLDER`, checked under the claim mutex.
+The `bin/fm-lock.sh` header owns release-record publication and invalidation on acquisition.
+
+This exception recognizes intentional shutdown, not healthy supervision, and does not spend the auto-arm block budget or require an exhausted-failure episode.
+A missing lock without matching release evidence still blocks as before, and the exception does not apply to other harness modes.
 
 ### Named holder limits
 
@@ -324,7 +333,7 @@ Claude runs the guard with `--claude`, which ignores `stop_hook_active` and coop
 Claude Code sets `stop_hook_active=true` on every stop after any stop-hook continuation, including `asyncRewake` rewakes.
 Under the default one-shot behavior, that re-opened the 2026-07-21 blind window.
 
-Before the Claude cooperative budget can re-block a Stop, the guard checks for a live foreign session-lock owner and takes the same safe diagnostic exit described under "Guard predicates" ([foreign session-lock owner](#foreign-session-lock-owner)).
+Before the Claude cooperative budget can re-block a Stop, the guard applies the [foreign-owner](#foreign-session-lock-owner) and [deliberate-release](#deliberate-session-lock-release) exceptions described under "Guard predicates".
 
 The Claude mode waits up to `FM_CLAUDE_AUTOARM_SYNC_WAIT_MS` (default 800 milliseconds).
 It allows the stop when any of these holds:
@@ -597,6 +606,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Child-worktree exclusion.
 - `FM_HOME` and `FM_STATE_OVERRIDE` precedence.
 - The live-lock and fresh-beacon guard predicate.
+- Deliberate holder release allowing repeated Claude Stops beyond the block budget, with other-holder, non-Claude, reacquisition, and subsequent lock-loss negatives.
 - The cooperative `--claude` open-generation claim wait.
 - Monotonic failed-epoch progression.
 - Bounded attended fail-open.
