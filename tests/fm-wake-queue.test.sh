@@ -4034,36 +4034,54 @@ test_secondmate_liveness_tick_defers_silently_to_own_episode() {
   pass "watch liveness: this home's own in-flight liveness episode defers the tick without a false alert"
 }
 
-test_secondmate_liveness_tick_survives_undeliverable_retired_bot_alert() {
-  local dir state pid episode
-  dir=$(make_secondmate_liveness_case liveness-bot-backlog)
-  state="$dir/state"
-  # A recovered seat retires its unsent bot:firstmate alert to the backlog after
-  # main already got the durable failure notice (slowGP-pm, 13 Dec 2026).
-  episode="$state/.bot-alert-backlog/episode-secondmate-sm1-1797151532-71308-25490"
-  mkdir -p "$episode"
-  printf 'secondmate-sm1' > "$episode/key"
-  printf 'Secondmate recovery unavailable' > "$episode/subject"
-  printf 'check: secondmate sm1 recovery unavailable: test' > "$episode/body"
-  printf 'sm1' > "$episode/seat"
-  printf 'req-1\n' > "$episode/request"
-  printf 'notified\n' > "$episode/failure-noted"
-  cat > "$dir/fakebin/orca-ide" <<'SH'
+test_secondmate_liveness_tick_survives_bot_alert_outage() {
+  local mode dir state pid mail cmd line i
+  # Main already holds the durable failure notice for each unsent alert, so a
+  # bot:firstmate outage must leave the mail queued and the watcher running.
+  for mode in retired active; do
+    dir=$(make_secondmate_liveness_case "liveness-bot-$mode")
+    state="$dir/state"
+    if [ "$mode" = retired ]; then
+      # A seat that probed healthy again retired its unsent alert.
+      mail="$state/.bot-alert-backlog/episode-secondmate-sm1-100-1-1"
+      cmd=claude
+      line='bot:firstmate pending alert retry failed'
+    else
+      # A seat still unhealthy whose alert main already holds.
+      mail="$state/.bot-alert-secondmate-sm1"
+      printf 'escalated\n' > "$state/.secondmate-down-noted-sm1"
+      cmd=node
+      line='secondmate sm1 liveness: bot:firstmate alert send failed'
+    fi
+    mkdir -p "$mail"
+    printf 'secondmate-sm1' > "$mail/key"
+    printf 'Secondmate recovery unavailable' > "$mail/subject"
+    printf 'check: secondmate sm1 recovery unavailable: test' > "$mail/body"
+    printf 'sm1' > "$mail/seat"
+    printf 'notified\n' > "$mail/failure-noted"
+    cat > "$dir/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" != orchestration ] || exit 1
 exit 0
 SH
+    chmod +x "$dir/fakebin/orca-ide"
 
-  run_liveness_leg "$dir" backlog FM_FAKE_TMUX_CURRENT_COMMAND=claude; pid=$LIVENESS_PID
-  sleep 4
-  is_live_non_zombie "$pid" \
-    || fail "an undeliverable retired bot alert stopped the watcher: $(cat "$dir/watch-backlog.out" "$dir/watch-backlog.err")"
-  kill_liveness_leg "$pid"
-  [ -f "$episode/key" ] || fail "the undelivered retired alert was dropped instead of kept for retry"
-  [ ! -s "$state/.wake-queue" ] || fail "an already-notified retry failure queued another wake: $(cat "$state/.wake-queue")"
-  assert_grep 'bot:firstmate pending alert retry failed' "$state/.watch-triage.log" \
-    "the failed retry must leave a triage line"
-  pass "watch liveness: an undeliverable retired bot alert stays pending without stopping the watcher"
+    run_liveness_leg "$dir" "$mode" FM_FAKE_TMUX_CURRENT_COMMAND="$cmd"; pid=$LIVENESS_PID
+    i=0
+    until grep -F "$line" "$state/.watch-triage.log" >/dev/null 2>&1 \
+      || ! is_live_non_zombie "$pid" || [ "$i" -ge 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    is_live_non_zombie "$pid" \
+      || fail "$mode: a bot:firstmate outage stopped the watcher: $(cat "$dir/watch-$mode.out" "$dir/watch-$mode.err")"
+    kill_liveness_leg "$pid"
+    assert_grep "$line" "$state/.watch-triage.log" "$mode: the failed send must leave a triage line"
+    [ -f "$mail/key" ] && [ ! -e "$mail/sent" ] || fail "$mode: the unsent alert was not kept for retry"
+    [ ! -s "$state/.wake-queue" ] || fail "$mode: an already-noted send failure queued another wake: $(cat "$state/.wake-queue")"
+    [ ! -s "$dir/tmux.log" ] || fail "$mode: the seat was killed or relaunched: $(cat "$dir/tmux.log")"
+  done
+  pass "watch liveness: a bot:firstmate outage keeps its mail queued without stopping the watcher"
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
@@ -4356,5 +4374,5 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes
 test_secondmate_liveness_tick_unqueued_outcome_is_an_error_not_a_wake
 test_secondmate_liveness_tick_skips_mate_whose_lock_is_held
 test_secondmate_liveness_tick_defers_silently_to_own_episode
-test_secondmate_liveness_tick_survives_undeliverable_retired_bot_alert
+test_secondmate_liveness_tick_survives_bot_alert_outage
 test_secondmate_liveness_tick_preserves_unreachable_remote

@@ -15,6 +15,8 @@
 # a new alert also retries its key's older episodes. Failed/stopped mail stays.
 # Per-key active locks and per-retired-event locks serialize delivery/retirement.
 # FM_BOT_ALERT_FAILURE_NEW reports a newly queued main failure notice.
+# FM_BOT_ALERT_PENDING=1 after a failed fm_bot_alert means only sends failed:
+# the alert is sent or stored with main's failure notice, and retired mail waits.
 # FM_BOT_ALERT_SUBJECT_PREFIX may mark isolated live proofs as TEST.
 
 FM_BOT_ALERT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -171,7 +173,7 @@ fm_bot_alert_retry_pending() {  # [episode-key filter]
 fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
   local key=$1 subject=$2 body=$3 seat=${4:-} base lock rc=0
   # shellcheck disable=SC2034
-  FM_BOT_ALERT_FAILURE_NEW=0
+  FM_BOT_ALERT_FAILURE_NEW=0 FM_BOT_ALERT_PENDING=0
   fm_bot_alert_key_valid "$key" || return 1
   [ -z "$seat" ] || fm_bot_alert_key_valid "$seat" || return 1
   fm_bot_alert_require || return 1
@@ -203,8 +205,12 @@ fm_bot_alert() {  # <episode-key> <subject> <body> [secondmate-id]
     rc=1
   else
     fm_bot_alert_deliver_locked "$base" || rc=1
+    # Sent or noted: what failed was a send (this one or a retired retry).
+    if [ "$rc" -ne 0 ] && { [ -f "$base/sent" ] || [ -f "$base/failure-noted" ]; }; then
+      FM_BOT_ALERT_PENDING=1
+    fi
   fi
-  fm_lock_release "$lock" || rc=1
+  fm_lock_release "$lock" || { rc=1; FM_BOT_ALERT_PENDING=0; }
   return "$rc"
 }
 

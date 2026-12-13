@@ -157,6 +157,8 @@ fm_secondmate_stopped() {  # <id>
 # a refusal behind this home's own young liveness episode is not alerted
 # (fm_secondmate_liveness_lock owns that bound).
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
+# FM_SM_LIVE_ALERT_BOT_PENDING=1 on failure means main's leg succeeded and only
+# the bot send is pending (FM_BOT_ALERT_PENDING).
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
 # A full SHA-256 keeps long machine routes within the state filename limit.
@@ -179,7 +181,7 @@ fm_sm_live_host_key() {
 
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   local id=$1 reason=$2 marker key lock saved='' rc=0 host='' meta seat seats='' subject='Secondmate recovery unavailable'
-  FM_SM_LIVE_ALERT_NEW=0
+  FM_SM_LIVE_ALERT_NEW=0 FM_SM_LIVE_ALERT_BOT_PENDING=0
   FM_SM_LIVE_ALERT_REASON=$reason
   fm_secondmate_stopped "$id" && return 0
   # Group only a proven transport failure, never unrelated endpoint failures.
@@ -244,8 +246,9 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
   if [ "$rc" -eq 0 ]; then
     fm_bot_alert "secondmate-$id" "$subject" "$reason" "$1" || rc=1
     [ "$FM_BOT_ALERT_FAILURE_NEW" != 1 ] || FM_SM_LIVE_ALERT_NEW=1
+    FM_SM_LIVE_ALERT_BOT_PENDING=$FM_BOT_ALERT_PENDING
   fi
-  fm_lock_release "$lock" || rc=1
+  fm_lock_release "$lock" || { rc=1; FM_SM_LIVE_ALERT_BOT_PENDING=0; }
   return "$rc"
 }
 
