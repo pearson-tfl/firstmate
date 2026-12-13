@@ -182,6 +182,23 @@ monitor_pick() {
   ' _ "$ROOT_DIR" "$HOME_DIR" "$1"
 }
 
+monitor_query() {
+  HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" \
+    python3 "$ROOT_DIR/bin/fm-account-monitor.py"
+}
+
+set_monitor_ages() {
+  python3 - "$CASE/monitor.json" "$1" "$2" <<'PY'
+import json, pathlib, sys, time
+path, table_age, source_age = pathlib.Path(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
+doc = json.loads(path.read_text())
+doc['epoch'] = time.time() - table_age
+for row in doc['logins']:
+    row['note'] = f'{source_age}s old'
+path.write_text(json.dumps(doc))
+PY
+}
+
 test_dell_picks_healthy_verified_identity_for_both_andrew_projects() {
   local project out rc
   monitor_case dell-healthy
@@ -282,7 +299,7 @@ case, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
 p = case / 'monitor.json'
 d = json.loads(p.read_text())
 if fault == 'source-age':
-    for r in d['logins']: r['note'] = '901s old'
+    for r in d['logins']: r['note'] = '1501s old'
 if fault == 'table-age': d['epoch'] = time.time() - 901
 if fault == 'future':
     d['epoch'] = time.time() + 800
@@ -309,7 +326,9 @@ for a in d['accounts']:
 p.write_text(json.dumps(d))
 PY
     case "$fault" in
-      source-age|table-age|future|reset) want=stale ;;
+      source-age) want='stale usage monitor source measurement (1500s bound)' ;;
+      table-age|future) want='stale or future usage monitor table (900s bound)' ;;
+      reset) want=stale ;;
       missing) want=missing ;;
       *) want=unknown ;;
     esac
@@ -324,6 +343,52 @@ PY
   out=$(monitor_pick andrew-new-website 2>&1); rc=$?
   expect_code 1 "$rc" "unknown assigned login must also refuse: $out"
   pass 'Dell refuses unknown identity, source/table age, missing source and invalid readings without cache rescue'
+}
+
+# pearson-tfl/Agent-Harness-Reconfig#7277: the Mac table writes every 600s with
+# rows already up to ~600s old, so healthy rows reach ~1200s total age before
+# the next write. Keep the 900s table-age bound for a stalled writer and raise
+# the table-plus-source total bound to 1500s.
+test_dell_monitor_enforces_table_and_total_age_bounds() {
+  local out rc five seven reason
+  monitor_case dell-cadence-accept
+  set_monitor_ages 600 600 || fail 'could not write cadence monitor ages'
+  out=$(printf '{"accounts":[{"number":10,"usageStatus":"unavailable"}]}\n' | monitor_query 2>&1); rc=$?
+  expect_code 0 "$rc" "monitor CLI should accept a 600s table with 600s source age: $out"
+  five=$(printf '%s\n' "$out" | jq -r '."10".five // empty')
+  seven=$(printf '%s\n' "$out" | jq -r '."10".seven // empty')
+  assert_equals 3 "$five" "monitor CLI should return five-hour usage at ~1200s total age: $out"
+  assert_equals 40 "$seven" "monitor CLI should return seven-day usage at ~1200s total age: $out"
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 0 "$rc" "account selection should accept a 600s table with 600s source age: $out"
+  assert_equals 10 "$out" 'pick should choose healthy account 10 at ~1200s total age'
+
+  # A table older than 900s is refused as a stale table even when total age is under 1500s.
+  monitor_case dell-table-over-900
+  set_monitor_ages 905 0 || fail 'could not write stale-table monitor ages'
+  out=$(printf '{"accounts":[{"number":10,"usageStatus":"unavailable"}]}\n' | monitor_query 2>&1); rc=$?
+  expect_code 0 "$rc" "monitor CLI should return a refusal reason for a >900s table: $out"
+  reason=$(printf '%s\n' "$out" | jq -r '."10".reason // empty')
+  assert_equals 'stale or future usage monitor table (900s bound)' "$reason" \
+    "table age over 900s must be refused with the 900s table bound: $out"
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 1 "$rc" "account selection must refuse a table over 900s old: $out"
+  assert_contains "$out" 'stale or future usage monitor table (900s bound)' \
+    'pick refusal must report the 900s stale-table bound'
+
+  # A fresh table whose source age pushes total age over 1500s is refused as a stale source measurement.
+  monitor_case dell-total-over-1500
+  set_monitor_ages 600 905 || fail 'could not write stale-source monitor ages'
+  out=$(printf '{"accounts":[{"number":10,"usageStatus":"unavailable"}]}\n' | monitor_query 2>&1); rc=$?
+  expect_code 0 "$rc" "monitor CLI should return a refusal reason for >1500s total age: $out"
+  reason=$(printf '%s\n' "$out" | jq -r '."10".reason // empty')
+  assert_equals 'stale usage monitor source measurement (1500s bound)' "$reason" \
+    "total age over 1500s must be refused with the 1500s source-measurement bound: $out"
+  out=$(monitor_pick andrew-new-website 2>&1); rc=$?
+  expect_code 1 "$rc" "account selection must refuse total age over 1500s: $out"
+  assert_contains "$out" 'stale usage monitor source measurement (1500s bound)' \
+    'pick refusal must report the 1500s stale source-measurement bound'
+  pass 'Dell monitor accepts ~1200s normal cadence age and enforces separate 900s table and 1500s total bounds'
 }
 
 test_dell_monitor_preserves_a_known_live_spend_block() {
@@ -1107,6 +1172,7 @@ test_monitor_default_login_ignores_ambient_profile
 test_xdg_stale_stored_login_refuses_before_preparation
 test_dell_follows_swapped_credential_identity_not_slot_metadata
 test_dell_refuses_unknown_or_stale_monitor_even_with_cached_room
+test_dell_monitor_enforces_table_and_total_age_bounds
 test_dell_live_cswap_usage_does_not_need_the_monitor
 test_dell_monitor_preserves_a_known_live_spend_block
 test_explicit_forbidden_account_refuses_before_profile_preparation

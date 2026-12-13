@@ -5,8 +5,9 @@ Usage: fm-account-monitor.py < eligible-cswap-list.json
 Print a number-keyed map of {five, seven} or {reason}; never credentials.
 Linux reads the Mac's live monitor over SSH, not UM_DIR or a local copy.
 FM_ACCOUNT_RULES_MONITOR_HOST selects the SSH destination (default: mac).
-The monitor wire fields and 900s table-plus-source bound follow
-Agent-Harness-Reconfig ops/usage-reading/usage_reading.py:classify_monitor.
+The monitor wire fields follow Agent-Harness-Reconfig
+ops/usage-reading/usage_reading.py:classify_monitor; freshness bounds are
+900s table age and 1500s table-plus-source total age.
 Identity follows its placement.py:current_account_email public offline API.
 Profile roots come from fm_account_rules_profile, including cswap preparation.
 All subprocesses are bounded; no global switch, login or Claude launch occurs.
@@ -23,7 +24,8 @@ import subprocess
 import sys
 import time
 
-MAX_AGE = 900
+MAX_TABLE_AGE = 900
+MAX_TOTAL_AGE = 1500
 # Filter on the writer host, just as placement does. No credential material
 # crosses SSH, and neither the remote filename nor code comes from input.
 REMOTE_READ = """
@@ -118,8 +120,8 @@ def windows(document, email, now):
     epoch, logins = document.get('epoch'), document.get('logins')
     if not number_value(epoch) or not isinstance(logins, list):
         return {'reason': 'unknown usage monitor table time or accounts'}
-    if not 0 <= now - epoch <= MAX_AGE:
-        return {'reason': 'stale or future usage monitor table (900s bound)'}
+    if not 0 <= now - epoch <= MAX_TABLE_AGE:
+        return {'reason': f'stale or future usage monitor table ({MAX_TABLE_AGE}s bound)'}
     matches = [r for r in logins if isinstance(r, dict)
                and r.get('email') == email]
     if len(matches) != 1:
@@ -129,8 +131,8 @@ def windows(document, email, now):
     age = re.fullmatch(r'([0-9]+)s old', note) if isinstance(note, str) else None
     if age is None:
         return {'reason': 'unknown usage monitor source age'}
-    if now - epoch + int(age[1]) > MAX_AGE:
-        return {'reason': 'stale usage monitor source measurement (900s bound)'}
+    if now - epoch + int(age[1]) > MAX_TOTAL_AGE:
+        return {'reason': f'stale usage monitor source measurement ({MAX_TOTAL_AGE}s bound)'}
     for field in ('five', 'seven'):
         if not number_value(row.get(field)):
             return {'reason': 'unknown usage monitor percentage'}
