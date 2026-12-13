@@ -27,7 +27,7 @@
 # Pins are the explicit override: a pin wins over the pick unless its login is
 # recorded exhausted, in which case the launch picks by usage and says so.
 # A ship/scout pin is an explicit --omp-profile name, reused from
-# omp_profile_pin= (or a legacy record's omp_profile=) on relaunch while the
+# omp_profile= (or omp_profile_pin= while overridden) on relaunch while the
 # harness remains omp. It never reads secondmate files.
 # config/crew-dispatch.json carries that name as omp_profile; the validator
 # below shares the same name parser with spawn and control.
@@ -253,14 +253,14 @@ fm_omp_profile_select() {
 
 # fm_omp_profile_restore <target-harness> <prior-harness> <kind> <meta-file>
 # Restores an optional recorded worker pin only while remaining on omp:
-# omp_profile_pin=, or a legacy record's omp_profile= when the record carries
-# no omp_profile_choice= (a usage pick is chosen again, never restored).
+# omp_profile_pin= (a pin the usage pick overrode), else omp_profile= unless
+# omp_profile_choice=usage (a usage pick is chosen again, never restored).
 # An empty field is malformed, not absent. Callers source fm-meta-lib.sh.
 fm_omp_profile_restore() {
   local target=$1 prior=$2 kind=$3 meta=$4 name key=omp_profile_pin
   [ "$kind" != secondmate ] && [ "$target" = omp ] && [ "$prior" = omp ] || return 0
   if ! grep -q '^omp_profile_pin=' "$meta"; then
-    ! grep -q '^omp_profile_choice=' "$meta" || return 0
+    ! grep -qx 'omp_profile_choice=usage' "$meta" || return 0
     key=omp_profile
     grep -q '^omp_profile=' "$meta" || return 0
   fi

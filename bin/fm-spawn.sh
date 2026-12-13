@@ -609,7 +609,8 @@
 # omp worker profile (--omp-profile <name>, also --omp-profile=<name>):
 #   Optional for a canonical omp ship/scout launch, never a raw command or
 #   secondmate. Uses the name validation in bin/fm-omp-profile-lib.sh. The pin
-#   selects both the catalog and launch and is recorded as omp_profile_pin=.
+#   selects both the catalog and launch and is recorded as omp_profile=
+#   (omp_profile_pin= while an exhausted pin gives way to the usage pick).
 #   --relaunch refuses this flag and reuses the recorded pin only while staying
 #   on omp; switching harness clears it.
 #   docs/configuration.md "omp worker profile pin" owns the dispatch schema.
@@ -8047,13 +8048,13 @@ preserve_relaunch_meta() {
     [ -z "$CLAUDE_DRAFT_DIR" ] || echo "claude_draft_dir=$CLAUDE_DRAFT_DIR"
   fi
   # The chosen omp profile (pin or usage) and how it was chosen, plus a
-  # worker's own pin, only when one applies, so every other task record stays
-  # byte-identical.
+  # worker's own pin while the usage pick overrides it, only when one applies,
+  # so every other task record stays byte-identical.
   [ -z "$OMP_PROFILE_CHOSEN" ] || {
     echo "omp_profile=$OMP_PROFILE_CHOSEN"
     echo "omp_profile_choice=${OMP_PROFILE_CHOICE#*$'\t'}"
   }
-  [ -z "$OMP_PROFILE" ] || echo "omp_profile_pin=$OMP_PROFILE"
+  [ -z "$OMP_PROFILE" ] || [ "$OMP_PROFILE_CHOSEN" = "$OMP_PROFILE" ] || echo "omp_profile_pin=$OMP_PROFILE"
   # The exact agent session id, only on an adapter that can be pinned to one,
   # so every other task record stays byte-identical.
   [ -z "$AGENT_SESSION_ID" ] || echo "agent_session_id=$AGENT_SESSION_ID"

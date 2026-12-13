@@ -2039,7 +2039,7 @@ For example, a rule's `use` entry can be:
 Pass the chosen field to spawn as `--omp-profile reviewer`; typed resolution includes that flag in its concrete profile output.
 Bootstrap and typed resolution reject malformed names or a pin on another harness rather than ignoring it.
 Profiles differing only in `omp_profile` are distinct dispatch candidates.
-The pin applies to both the model catalog probe and the worker launch and is recorded as `omp_profile_pin=` in the task record.
+The pin applies to both the model catalog probe and the worker launch and is recorded as `omp_profile=` in the task record, or as `omp_profile_pin=` while an exhausted pin gives way to the usage choice.
 A worker relaunch reuses that recorded pin while remaining on omp; switching away clears it, and switching back does not restore it.
 A malformed recorded pin refuses before the current worker is stopped.
 The pin cannot be overridden on relaunch, used with a raw launch command, or supplied to a secondmate; secondmates retain their separate file-based contract.
