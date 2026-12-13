@@ -10,7 +10,8 @@ account (Mac-only credential), mac-config (live Mac configuration), macos-tools
 those prior results as explicit declarations; other recorded text must meet
 the current --mac-reason syntax.
 docs/configuration.md "Dell-first placement" owns the decision; fm-spawn.sh
-owns when this runs. Prints the validated one-line mac_reason and exits 0
+owns when this runs, and fm-control.sh runs the same relaunch check before
+stopping the agent it replaces. Prints the validated one-line mac_reason and exits 0
 to start on the Mac (empty stdout on Dell); exits 1 with the refusal on stderr.
 Appends "<UTC time> <task> mac: <reason>", "dell: local launch" or "refused: <why>"
 line to --log.
