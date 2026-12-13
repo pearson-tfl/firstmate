@@ -562,7 +562,7 @@ fm_lock_clean_known_files() {
 fm_lock_set_role() {
   local lockdir=$1 role=$2 current pid back
   case "$role" in
-    autoarm|terminal-check|task-spawn|forced-teardown|secondmate-liveness) : ;;
+    autoarm|terminal-check|task-spawn|forced-teardown) : ;;
     *) return 1 ;;
   esac
   fm_current_pid current || return 1
@@ -611,6 +611,9 @@ fm_lock_prepare_owner() {
   fi
   [ -z "$_FM_LOCK_SELF_START" ] \
     || printf '%s\n' "$_FM_LOCK_SELF_START" > "$ownerdir/pid-start" 2>/dev/null || true
+  # FM_LOCK_CLAIM_ROLE tags the hold before the lock is published, so no
+  # contender ever sees it untagged (fm_lock_role reads it).
+  [ -z "${FM_LOCK_CLAIM_ROLE:-}" ] || printf '%s\n' "$FM_LOCK_CLAIM_ROLE" > "$ownerdir/role" 2>/dev/null
 }
 
 # fm_lock_holder_alive <lockdir> <pid>

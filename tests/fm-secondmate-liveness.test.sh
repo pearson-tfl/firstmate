@@ -519,11 +519,13 @@ test_sweep_defers_silently_to_this_homes_own_liveness_episode() {
       '. "$1" && fm_secondmate_liveness_lock sm1 && sleep 30' \
       _ "$ROOT/bin/fm-secondmate-liveness-lib.sh" ) &
   holder=$!
-  while [ ! -d "$w/home/state/.secondmate-liveness-sm1.lock" ] && [ "$i" -lt 100 ]; do
+  # Start as soon as the control lock exists: the episode must read as one
+  # from that instant, before its own liveness lock is taken.
+  while [ ! -d "$w/home/state/.control-sm1.lock" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
   done
-  [ -d "$w/home/state/.secondmate-liveness-sm1.lock" ] || fail "the fixture never opened a liveness episode"
+  [ -d "$w/home/state/.control-sm1.lock" ] || fail "the fixture never opened a liveness episode"
 
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BOOTSTRAP_VERBOSE_FACTS=1)
   kill "$holder" 2>/dev/null || true
@@ -537,6 +539,39 @@ test_sweep_defers_silently_to_this_homes_own_liveness_episode() {
     || fail "this home's own liveness episode raised a recovery alert: $(cat "$w/home/state/.wake-queue")"
   [ ! -s "$log" ] || fail "a mate mid-episode must never be killed or respawned: $(cat "$log")"
   pass "sweep: this home's own in-flight liveness episode defers the sweep without a false alert"
+}
+
+# A liveness episode that outlives the 600-second bound is no longer deferred
+# to: a stuck episode must not silence recovery for good.
+test_sweep_alerts_when_own_liveness_episode_is_stuck() {
+  local w fb tmuxfb log out holder i=0
+  w=$(new_world sweep-stuck-episode)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  ( STATE="$w/home/state" bash -c \
+      '. "$1" && fm_secondmate_liveness_lock sm1 && sleep 30' \
+      _ "$ROOT/bin/fm-secondmate-liveness-lib.sh" ) &
+  holder=$!
+  while [ ! -d "$w/home/state/.secondmate-liveness-sm1.lock" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -d "$w/home/state/.secondmate-liveness-sm1.lock" ] || fail "the fixture never opened a liveness episode"
+  touch -t "$(date -r $(( $(date +%s) - 900 )) +%Y%m%d%H%M.%S 2>/dev/null || date -d @$(( $(date +%s) - 900 )) +%Y%m%d%H%M.%S)" \
+    "$w/home/state/.control-sm1.lock/role" || fail "could not age the episode"
+
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped: a liveness check has held its control lock for" \
+    "a stuck episode must surface as a diagnostic"
+  assert_grep 'recovery unavailable: a liveness check has held its control lock for' "$w/home/state/.wake-queue" \
+    "a stuck episode must alert main"
+  [ ! -s "$log" ] || fail "a mate mid-episode must never be killed or respawned: $(cat "$log")"
+  pass "sweep: a liveness episode past its bound alerts instead of deferring forever"
 }
 
 # An update-restart is fm-control relaunching the mate under its control lock,
@@ -1551,6 +1586,7 @@ test_sweep_skipped_under_detect_only
 test_sweep_noop_with_no_secondmate_meta
 test_sweep_skips_mate_whose_liveness_lock_is_held
 test_sweep_defers_silently_to_this_homes_own_liveness_episode
+test_sweep_alerts_when_own_liveness_episode_is_stuck
 test_sweep_skips_mate_whose_control_lock_is_held
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
