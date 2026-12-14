@@ -133,6 +133,17 @@ test_unreadable_main_identity() {
   pass 'unreadable main identity fails closed'
 }
 
+test_incomplete_source_line() {
+  make_world
+  printf 'working [to=main] [event=0123456789abcdef]: incomplete' > "$PARENT/state/mate.status"
+  deliver || fail 'incomplete-source pass failed'
+  receipts | python3 -c 'import json,sys; assert not json.load(sys.stdin)["pending"]' || fail 'partial source line was delivered'
+  printf ' now complete\n' >> "$PARENT/state/mate.status"
+  deliver || fail 'completed-source pass failed'
+  receipts | grep -q 'incomplete now complete' || fail 'completed report did not replace partial source'
+  pass 'source scanning waits for a complete line before claiming event identity'
+}
+
 test_watcher_drives_delivery() {
   make_world
   local fakebin="$WORLD/model-tripwire" tool rc=0
@@ -156,4 +167,4 @@ SH
   pass 'existing watcher delivers addressed report with model executables forbidden'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_watcher_drives_delivery
+fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_incomplete_source_line test_watcher_drives_delivery

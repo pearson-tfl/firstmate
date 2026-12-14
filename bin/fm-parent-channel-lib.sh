@@ -305,7 +305,14 @@ fm_report_delivery_tick() {  # <home> <state-dir>
     fi
     while IFS= read -r line || [ -n "$line" ]; do
       fm_report_delivery_collect "$state" "$line" || rc=1
-    done < <(LC_ALL=C grep -E '^[^:]*\[to=' "$log" || true)
+    done < <(python3 - "$log" <<'PY'
+import sys
+with open(sys.argv[1], encoding='utf-8', errors='replace') as source:
+    for line in source:
+        if line.endswith('\n') and '[to=' in line.partition(':')[0]:
+            sys.stdout.write(line)
+PY
+    )
   done
   for record in "$dir"/*.inbox/*.msg; do
     [ -f "$record" ] && [ ! -L "$record" ] || continue
