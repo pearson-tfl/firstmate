@@ -38,6 +38,56 @@ test_report_reaches_sleeping_main() {
   pass 'addressed report reaches main with no main process or model turn'
 }
 
+test_routine_resumed_conversation_does_not_own_delivery() {
+  make_world
+  local peer="$WORLD/peer" key seq result home
+  mkdir -p "$peer/state" "$peer/config" "$peer/data"
+  printf 'peer\n' > "$peer/.fm-secondmate-home"
+  printf -- '- peer - scratch (home: %s; scope: test; projects: ; added 2026-12-14)\n' "$peer" > "$PARENT/data/secondmates.md"
+  # Retained conversation state predates routing instructions. No engine runs:
+  # transport must work even when its resumed conversation never relays.
+  printf 'holder:claude\n' > "$PARENT/state/.lock"
+  printf 'pre-relay-session\n' > "$PARENT/state/.lock-session"
+  printf 'claude sonnet\n' > "$PARENT/config/supervision-host"
+  printf 'Classify fleet events; this cached prompt contains no relay instruction.\n' > "$PARENT/state/.supervision-host-prompt"
+  # shellcheck disable=SC2016 # Expansion belongs to the child bash.
+  key=$(env FM_HOME="$PARENT" FM_STATE_OVERRIDE= bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-supervision-engine-lib.sh"
+    fm_supervision_host_main_key "$FM_HOME/state"
+  ' _ "$ROOT") || fail 'retained conversation has no valid main-session key'
+  printf 'engine=claude\nmodel=sonnet\nsession=00000000-0000-4000-8000-000000000001\nkey=%s\nturns=19\nconversation_cost=0\nended=1\n' "$key" > "$PARENT/state/.supervision-host-engine"
+  # Explicit fields, not the prose address, are authoritative for transport.
+  printf 'resolved [key=route-preview] [to=peer,main] [event=abcdef0123456789]: for peer and main: https://github.com/acme/example/pull/76 merged\n' > "$PARENT/state/mate.status"
+  seq=$(env FM_HOME="$PARENT" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    bash "$ROOT/bin/fm-branch-outcome.sh" append --task mate --verdict routine \
+    --summary 'routine; no relay performed' --wake 'signal: mate.status') || fail 'routine outcome was not recorded'
+  env FM_HOME="$PARENT" FM_STATE_OVERRIDE= bash "$ROOT/bin/fm-branch-outcome.sh" mark-read --through "$seq" \
+    || fail 'routine outcome could not be consumed'
+  for home in "$PARENT" "$peer"; do
+    env FM_HOME="$home" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+      bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending --all-handled \
+      | python3 -c 'import json,sys; assert not json.load(sys.stdin)["pending"]' \
+      || fail 'fixture already relayed the report'
+  done
+  deliver || fail 'routine outcome suppressed mechanical delivery'
+  deliver || fail 'routine-outcome retry failed'
+  for home in "$PARENT" "$peer"; do
+    result=$(env FM_HOME="$home" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+      bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending --all-handled) || fail 'routine-context receipt failed'
+    printf '%s' "$result" | python3 -c '
+import json,sys
+pending=json.load(sys.stdin)["pending"]
+assert len(pending)==1 and "for peer and main" in pending[0]["body"], pending
+assert "abcdef0123456789" in pending[0]["request_id"], pending
+' || fail 'routine resumed context lost or duplicated addressed delivery'
+  done
+  env FM_HOME="$PARENT" FM_STATE_OVERRIDE= bash "$ROOT/bin/fm-branch-outcome.sh" lookup --seqs "$seq" \
+    | python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]=="routine"' \
+    || fail 'delivery depended on reclassifying the routine outcome'
+  pass 'old resumed-conversation prompt and consumed routine outcome cannot suppress addressed delivery to peer and main'
+}
+
 test_duplicate_and_acknowledgement() {
   make_world
   report --to main --event-id 0123456789abcdef working corr=1111111111111111 'first payload' || fail 'report rejected'
@@ -356,4 +406,4 @@ SH
   pass 'existing watcher delivers addressed report with model executables forbidden'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_underscore_recipient test_recipient_identity_after_stdin test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_recipient_identity_after_wake_lock test_watcher_drives_delivery
+fm_test_run test_report_reaches_sleeping_main test_routine_resumed_conversation_does_not_own_delivery test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_underscore_recipient test_recipient_identity_after_stdin test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_recipient_identity_after_wake_lock test_watcher_drives_delivery
