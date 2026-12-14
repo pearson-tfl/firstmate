@@ -196,7 +196,15 @@ fm_parent_channel_report() {  # <home> <state> <line>
 # FM_REPORT_RETRY_SECS (default 90), with one bounded attempt per pending report.
 # There is no timer, busy loop, retry limit, or silent expiry here.
 fm_report_delivery_recipients_valid() {
-  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]
+  local rest=${1:-} seat
+  while :; do
+    seat=${rest%%,*}
+    _fm_parent_channel_id_valid "$seat" || return 1
+    case "$rest" in
+      *,*) rest=${rest#*,} ;;
+      *) return 0 ;;
+    esac
+  done
 }
 
 fm_report_delivery_fields() {  # <status-line>; output globals
@@ -214,9 +222,22 @@ fm_report_delivery_fields() {  # <status-line>; output globals
   [[ ! "$prefix" =~ $event_re ]]
 }
 
+# Re-read at the receiving publication boundary as well as before transport:
+# stdin consumption or other publication work may wait while a home is replaced.
+fm_report_delivery_recipient_matches() {  # <home> <seat>
+  local destination=$1 seat=$2 identity
+  [ -d "$destination/state" ] && [ ! -L "$destination" ] || return 1
+  if [ "$seat" = main ]; then
+    [ ! -e "$destination/.fm-secondmate-home" ] && [ ! -L "$destination/.fm-secondmate-home" ]
+  else
+    identity=$(fm_parent_channel_home_id "$destination") || return 1
+    [ "$identity" = "$seat" ]
+  fi
+}
+
 # stdin is forwarded verbatim; stdout is queued or acknowledged.
 fm_report_delivery_send() {  # <--report|--report-receive> <seat> <event>
-  local mode=$1 seat=$2 event=$3 destination=${FM_HOME:?} result identity
+  local mode=$1 seat=$2 event=$3 destination=${FM_HOME:?} result
   fm_report_delivery_recipients_valid "$seat" && [[ "$seat" != *,* ]] \
     && [[ "$event" =~ ^[a-f0-9]{16}$ ]] || return 2
   if [ "$mode" = --report ] && [ "$seat" != main ]; then
@@ -235,15 +256,9 @@ fm_report_delivery_send() {  # <--report|--report-receive> <seat> <event>
     destination=$SECONDMATE_REGISTRY_HOME
   fi
   # Do not recreate an absent/offline local home or enqueue to a different seat.
-  [ -d "$destination/state" ] && [ ! -L "$destination" ] || return 1
-  if [ "$seat" = main ]; then
-    [ ! -e "$destination/.fm-secondmate-home" ] && [ ! -L "$destination/.fm-secondmate-home" ] || return 1
-  else
-    identity=$(fm_parent_channel_home_id "$destination") || return 1
-    [ "$identity" = "$seat" ] || return 1
-  fi
+  fm_report_delivery_recipient_matches "$destination" "$seat" || return 1
   result=$(fm_run_timed 5 bash -c 'exec "$@" <&3' _ \
-    env FM_HOME="$destination" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    env FM_HOME="$destination" FM_INBOX_EXPECTED_SEAT="$seat" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
     "$_FM_PARENT_CHANNEL_LIB_DIR/fm-inbox.sh" note --request-id "report-$event-$seat" --json - 3<&0) || return 1
   printf '%s' "$result" | python3 -c '
 import json, sys

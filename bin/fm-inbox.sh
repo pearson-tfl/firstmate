@@ -107,6 +107,9 @@
 # Environment:
 #   FM_HOME              explicit operational home whose state/ and data/ are used.
 #                       Required except for help and list --task-inbox <directory>.
+#   FM_INBOX_EXPECTED_SEAT Internal note-delivery guard: recheck the expected seat
+#                       after consuming stdin and immediately before publication,
+#                       using bin/fm-parent-channel-lib.sh's identity owner.
 #
 # PRIVACY: `say` sends your audio and `ask` sends your question to Bedrock.
 # `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list` and `drain`
@@ -405,6 +408,10 @@ announce_note() {  # <id> <summary>
   fi
   load_wake_lib || return 1
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if ! check_expected_recipient; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 1
+  fi
   if note_announced "$id"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0
@@ -470,6 +477,17 @@ claim_request_id() {  # <request-id> <note-id>  -> 0 claimed, 1 already exists
   return 1
 }
 
+check_expected_recipient() {
+  [ -n "${FM_INBOX_EXPECTED_SEAT:-}" ] || return 0
+  if ! declare -F fm_report_delivery_recipient_matches >/dev/null; then
+    # shellcheck source=bin/fm-parent-channel-lib.sh
+    . "$SELF_DIR/fm-parent-channel-lib.sh"
+  fi
+  fm_report_delivery_recipient_matches "$FM_HOME" "$FM_INBOX_EXPECTED_SEAT" && return 0
+  printf 'fm-inbox: recipient seat changed or unreadable; expected %s\n' "$FM_INBOX_EXPECTED_SEAT" >&2
+  return 1
+}
+
 publish_from_reservation() {  # <request-id> <source> <body> <extra>
   local request_id=$1 source=$2 body=$3 extra=$4
   local reserved="$REQUESTS/$request_id" id tmp
@@ -480,6 +498,7 @@ publish_from_reservation() {  # <request-id> <source> <body> <extra>
   if [ ! -f "$INBOX/$id.note" ] && [ ! -f "$INBOX/handled/$id.note" ]; then
     tmp=$(mktemp "$INBOX/.staging-XXXXXX")
     write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    check_expected_recipient || { rm -f "$tmp"; return 1; }
     mv "$tmp" "$INBOX/$id.note"
   fi
   printf '%s\n' "$id"
@@ -494,6 +513,7 @@ queue_note() {
   # Match once instead of stripping whitespace: substitution is super-linear
   # on stock macOS Bash 3.2 for the large batches external callers submit.
   [[ $body == *[![:space:]]* ]] || die "refusing to queue an empty note"
+  check_expected_recipient || return 1
   mkdir -p "$INBOX"
 
   local tmp id summary staging_name reserved
@@ -511,6 +531,7 @@ queue_note() {
     staging_name=$(basename "$tmp")
     id="$(date +%s)-${staging_name#.staging-}"
     write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    check_expected_recipient || { rm -f "$tmp"; return 1; }
     if ! claim_request_id "$request_id" "$id"; then
       rm -f "$tmp"
       id=$(publish_from_reservation "$request_id" "$source" "$body" "$extra") \
@@ -519,6 +540,7 @@ queue_note() {
       finish_note_result replay "$id" "$request_id" "$json" "$strict" "$summary"
       return $?
     fi
+    check_expected_recipient || { rm -f "$tmp"; return 1; }
     mv "$tmp" "$INBOX/$id.note"
     summary=$(note_summary_from_body "$body")
     finish_note_result created "$id" "$request_id" "$json" "$strict" "$summary"
@@ -529,6 +551,7 @@ queue_note() {
   staging_name=$(basename "$tmp")
   id="$(date +%s)-${staging_name#.staging-}"
   write_note_file "$tmp" "$id" "$source" "$body" "$extra" ""
+  check_expected_recipient || { rm -f "$tmp"; return 1; }
   mv "$tmp" "$INBOX/$id.note"
   summary=$(note_summary_from_body "$body")
   finish_note_result created "$id" "" "$json" "$strict" "$summary"

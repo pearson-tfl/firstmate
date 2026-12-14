@@ -135,6 +135,82 @@ test_unreadable_main_identity() {
   pass 'unreadable main identity fails closed'
 }
 
+test_underscore_recipient() {
+  make_world
+  local peer="$WORLD/underscore-peer" result
+  mkdir -p "$peer/state" "$peer/config" "$peer/data"
+  printf '_peer\n' > "$peer/.fm-secondmate-home"
+  printf -- '- _peer - scratch (home: %s; scope: test; projects: ; added 2026-12-14)\n' "$peer" > "$PARENT/data/secondmates.md"
+  printf 'working [to=_peer] [event=1111111111111111]: handwritten underscore report\n' > "$PARENT/state/manual.status"
+  deliver || fail 'handwritten underscore delivery failed'
+  result=$(env FM_HOME="$peer" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending --all-handled) || fail 'underscore receipts failed'
+  printf '%s' "$result" | grep -q 'handwritten underscore report' || fail 'valid underscore recipient was silently skipped'
+  report --to _peer --event-id 2222222222222222 working 'producer underscore report' || fail 'valid underscore producer destination rejected'
+  deliver || fail 'producer underscore delivery failed'
+  result=$(env FM_HOME="$peer" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending --all-handled) || fail 'producer underscore receipts failed'
+  printf '%s' "$result" | python3 -c '
+import json,sys
+pending=json.load(sys.stdin)["pending"]
+assert len(pending)==2, pending
+assert "report-1111111111111111-_peer" in str(pending), pending
+assert "report-2222222222222222-_peer" in str(pending) and "producer underscore report" in str(pending), pending
+' || fail 'underscore destination lost event identity or payload'
+  pass 'valid underscore seat receives both handwritten and producer addressed reports'
+}
+
+test_recipient_identity_after_stdin() {
+  make_world
+  python3 - "$ROOT" "$WORLD" <<'PY'
+import json, os, pathlib, shutil, subprocess, sys, time
+root, world = map(pathlib.Path, sys.argv[1:])
+# Adapt the retained paused-stdin probe using a portable I/O barrier. The shim
+# only signals entry into stdin consumption, then execs the real cat unchanged.
+shim = world/'stdin-barrier'
+shim.mkdir()
+(shim/'cat').write_text('#!/usr/bin/env bash\nif [ "$#" -eq 0 ]; then : > "$FM_REPORT_STDIN_READY"; fi\nexec "$FM_REPORT_REAL_CAT" "$@"\n')
+(shim/'cat').chmod(0o755)
+for seat in ('recipient', 'main'):
+    for swap in (False, True):
+        home = world/(seat+str(swap))
+        for directory in ('state', 'data', 'config'):
+            (home/directory).mkdir(parents=True)
+        marker = home/'.fm-secondmate-home'
+        if seat != 'main':
+            marker.write_text(seat+'\n')
+        ready = home/'reading-stdin'
+        env = os.environ.copy()
+        env.update(FM_HOME=str(home), FM_STATE_OVERRIDE='', FM_DATA_OVERRIDE='', FM_CONFIG_OVERRIDE='',
+                   FM_ROOT_OVERRIDE=str(root), FM_REPORT_REAL_CAT=shutil.which('cat'),
+                   FM_REPORT_STDIN_READY=str(ready), PATH=str(shim)+os.pathsep+env['PATH'])
+        proc = subprocess.Popen(['bash', str(root/'bin/fm-send.sh'), '--report-receive', seat, '1234567890abcdef'],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True)
+        try:
+            deadline = time.monotonic()+3
+            while not ready.exists() and proc.poll() is None and time.monotonic()<deadline:
+                time.sleep(.01)
+            assert ready.exists(), 'did not reach real stdin consumption'
+            if swap:
+                marker.write_text('replacement\n')
+            out, err = proc.communicate('report for original recipient', timeout=7)
+            view = subprocess.run(['bash', str(root/'bin/fm-inbox.sh'), 'receipts', '--all-pending', '--all-handled'],
+                                  env=env, text=True, capture_output=True, check=True)
+            pending = json.loads(view.stdout)['pending']
+            if swap:
+                assert proc.returncode != 0 and not pending, (seat, proc.returncode, out, err, pending)
+            else:
+                assert proc.returncode == 0 and out.strip() == 'queued' and len(pending) == 1, (seat, out, err)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.communicate(timeout=7)
+PY
+  local rc=$?
+  [ "$rc" -eq 0 ] || fail 'changed recipient accepted after stdin wait'
+  pass 'recipient identity is revalidated after stdin wait; unchanged main and mate still receive'
+}
+
 test_incomplete_source_line() {
   make_world
   printf 'working [to=main] [event=0123456789abcdef]: incomplete' > "$PARENT/state/mate.status"
@@ -218,4 +294,4 @@ SH
   pass 'existing watcher delivers addressed report with model executables forbidden'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_watcher_drives_delivery
+fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_underscore_recipient test_recipient_identity_after_stdin test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_watcher_drives_delivery
