@@ -91,6 +91,9 @@ cat > "$SB/bin/fm-orca-live-shell" <<SH
 unset ENV
 PS1='$PROMPT '
 export PS1
+if [ -x /bin/bash ]; then
+  exec /bin/bash --noprofile --norc -il
+fi
 exec /bin/sh -i
 SH
 chmod +x "$SB/bin/orca" "$SB/bin/fm-orca-live-shell"
@@ -131,7 +134,7 @@ git -C "$REPO" -c user.name=fm-test -c user.email=fm-test@example.invalid commit
 repo_id=$(fm_backend_orca_repo_ensure "$REPO") || fail "Orca $VERSION: repo registration failed"
 assert_equals "$repo_id" "$(fm_backend_orca_repo_ensure "$REPO")" "Orca $VERSION: a second registration must find the same repo"
 
-created=$(fm_backend_orca_worktree_create "$REPO" fm-orca-live) || fail "Orca $VERSION: worktree create failed"
+created=$(fm_backend_orca_worktree_create "$REPO" fm-orca-live "$SB/first-terminal.json") || fail "Orca $VERSION: worktree create failed"
 WT_ID=$(printf '%s' "$created" | cut -f1)
 wt_path=$(printf '%s' "$created" | cut -f2)
 TERM_ID=$(printf '%s' "$created" | cut -f3)
@@ -267,7 +270,7 @@ chmod +x "$FMH/root/bin/fm-guard.sh"
 touch "$FMH/state/.last-watcher-beat"
 teardown_case() {  # <name> <landed|unlanded>
   local name=$1 kind=$2 c id path term branch force='' out
-  c=$(fm_backend_orca_worktree_create "$REPO" "$name") || fail "Orca $VERSION: worktree create failed for $name"
+  c=$(fm_backend_orca_worktree_create "$REPO" "$name" "$SB/$name-terminal.json") || fail "Orca $VERSION: worktree create failed for $name"
   id=$(printf '%s' "$c" | cut -f1); path=$(printf '%s' "$c" | cut -f2); term=$(printf '%s' "$c" | cut -f3)
   WT_ID=$id
   [ -n "$term" ] || term=$(fm_backend_orca_worktree_terminal "$id" "$path" "$SB/$name-terminal.json") || fail "Orca $VERSION: first terminal lookup failed for $name"

@@ -40,6 +40,12 @@ make_orca_fakebin() {
 #!/usr/bin/env bash
 set -u
 DIR="${FM_TEST_ORCA_DIR:?}"
+term=
+prev=
+for a in "$@"; do
+  [ "$prev" = --terminal ] && term=$a
+  prev=$a
+done
 case "$1 $2" in
   "status --json")
     printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n'
@@ -70,6 +76,23 @@ case "$1 $2" in
       printf '1\n' > "$DIR/terminal-count"
       (cd "$wt" && ORCA_TERMINAL_HANDLE=term-1 exec sleep 120) </dev/null >/dev/null 2>&1 &
       printf '%s\n' "$!" > "$DIR/first-terminal-pid"
+    elif [ "${FM_TEST_ORCA_FIRST_TERMINAL:-0}" = env-hidden ] || [ "${FM_TEST_ORCA_FIRST_TERMINAL:-0}" = non-login ] || [ "${FM_TEST_ORCA_FIRST_TERMINAL:-0}" = non-login-nonempty-env ]; then
+      printf '1\n' > "$DIR/terminal-count"
+      first_cwd=${FM_TEST_ORCA_FIRST_CWD:-$wt}
+      python3 "$DIR/orca-pty-shell.py" "$first_cwd" "$DIR/first-terminal-pid" "$FM_TEST_ORCA_FIRST_TERMINAL" "${FM_TEST_ORCA_FIRST_DELAY_MS:-0}" </dev/null >/dev/null 2>&1 &
+      printf '%s\n' "$!" > "$DIR/first-host-pid"
+      if [ "${FM_TEST_ORCA_FIRST_DELAY_MS:-0}" = 0 ]; then
+        for _ in $(seq 1 50); do [ -s "$DIR/first-terminal-pid" ] && break; sleep 0.02; done
+      fi
+      if [ "${FM_TEST_ORCA_CONCURRENT_FOREIGN_IN_WT:-0}" = 1 ]; then
+        python3 "$DIR/orca-pty-shell.py" "$wt" "$DIR/foreign-terminal-pid" env-hidden 0 </dev/null >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$DIR/foreign-host-pid"
+        for _ in $(seq 1 50); do [ -s "$DIR/foreign-terminal-pid" ] && break; sleep 0.02; done
+      fi
+      if [ "${FM_TEST_ORCA_UNREADABLE_IN_WT:-0}" = 1 ]; then
+        python3 -c 'import ctypes, os, pathlib, sys, time; os.chdir(sys.argv[1]); assert ctypes.CDLL(None).prctl(4, 0) == 0; pathlib.Path(sys.argv[2]).write_text(f"{os.getpid()}\n"); time.sleep(120)' "$wt" "$DIR/opaque-pid" </dev/null >/dev/null 2>&1 &
+        for _ in $(seq 1 50); do [ -s "$DIR/opaque-pid" ] && break; sleep 0.02; done
+      fi
     fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-%s::%s","path":"%s"}}}\n' "$name" "$wt" "$wt"
     exit 0
@@ -89,13 +112,13 @@ case "$1 $2" in
       exit 1
     fi
     # A bare prompt in the new worktree, which spawn requires before its first key.
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","status":"running","source":"screen","tail":["➜  %s git:(task)"]}}}\n' "$(cat "$DIR/worktree-name")"
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","status":"running","source":"screen","tail":["➜  %s git:(task)"]}}}\n' "${term:-term-1}" "$(cat "$DIR/worktree-name")"
     exit 0
     ;;
   "terminal show")
     name=$(cat "$DIR/worktree-name")
     case "$name" in *::*) identity="wt-$name" ;; *) identity="wt-$name::$DIR/orca-worktrees/$name" ;; esac
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-1","worktreeId":"%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "$identity"
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"%s","tabId":"tab-1","leafId":"leaf-1"}}}\n' "${term:-term-1}" "$identity"
     exit 0
     ;;
   "agent list")
@@ -107,12 +130,18 @@ case "$1 $2" in
     exit 0
     ;;
   "terminal list")
+    list_calls=$(cat "$DIR/list-calls" 2>/dev/null || printf '0')
+    list_calls=$((list_calls + 1))
+    printf '%s\n' "$list_calls" > "$DIR/list-calls"
     if [ -f "$DIR/terminal-count" ]; then
       printf '{"ok":true,"result":{"terminals":['
       for ((n=1; n<=$(cat "$DIR/terminal-count"); n++)); do
         [ "$n" = 1 ] || printf ','
         printf '{"handle":"term-%s","worktreeId":"%s"}' "$n" "$(cat "$DIR/worktree-id")"
       done
+      if [ "${FM_TEST_ORCA_COMPANION_AFTER_FIRST:-0}" = 1 ] && [ "$list_calls" -ge 2 ]; then
+        printf ',{"handle":"term-companion","worktreeId":"%s"}' "$(cat "$DIR/worktree-id")"
+      fi
       printf ']}}\n'
     elif [ "${FM_TEST_ORCA_LIVE_TERMINALS:-0}" = 1 ]; then
       printf '{"ok":true,"result":{"terminals":[{"handle":"term-new","connected":true}]}}\n'
@@ -261,6 +290,272 @@ EOF
   fi
   [ ! -f "$case_dir/first-terminal-pid" ] || kill "$(cat "$case_dir/first-terminal-pid")" 2>/dev/null
   pass "an Orca-backed fresh spawn enters its isolated worktree with exactly one worker terminal (initial terminal=$first_terminal)"
+}
+
+make_orca_pty_fixture() {
+  local dir=$1
+  cat > "$dir/orca-pty-shell.py" <<'PY'
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import pty
+import shutil
+import signal
+import sys
+import time
+
+wt, pidfile, mode, delay_ms = sys.argv[1:5]
+for fd in range(3, 64):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+if int(delay_ms) > 0:
+    time.sleep(int(delay_ms) / 1000.0)
+pid, master_fd = pty.fork()
+if pid == 0:
+    os.chdir(wt)
+    if mode == 'non-login':
+        os.execve('/bin/sh', ['sh', '-c', 'sleep 120'], {})
+    if mode == 'non-login-nonempty-env':
+        os.execve('/bin/sh', ['sh', '-c', 'sleep 120'], {'PATH': '/usr/bin:/bin'})
+    shell = shutil.which('bash') or shutil.which('zsh') or '/bin/sh'
+    name = Path(shell).name
+    if name == 'bash':
+        argv = ['-bash', '--noprofile', '--norc', '-il']
+    elif name == 'zsh':
+        argv = ['-zsh', '-dfil']
+    else:
+        argv = ['-sh']
+    os.execve(shell, argv, {})
+with open(pidfile, 'w') as stream:
+    stream.write(f'{pid}\n')
+
+
+def cleanup(_sig, _frame):
+    try:
+        os.killpg(pid, signal.SIGHUP)
+    except OSError:
+        pass
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        pass
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    raise SystemExit(0)
+
+
+signal.signal(signal.SIGTERM, cleanup)
+signal.signal(signal.SIGHUP, cleanup)
+try:
+    time.sleep(120)
+finally:
+    cleanup(None, None)
+PY
+  chmod +x "$dir/orca-pty-shell.py"
+}
+
+stop_fixture_pid() {
+  local pid=${1:-} sig=${2:-TERM} i state
+  [ -n "$pid" ] || return 0
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "-$sig" "$pid" 2>/dev/null || true
+    for i in $(seq 1 40); do
+      state=$(ps -p "$pid" -o state= 2>/dev/null | tr -d '[:space:]')
+      case "$state" in ''|Z*) wait "$pid" 2>/dev/null || true; break ;; esac
+      sleep 0.05
+    done
+    state=$(ps -p "$pid" -o state= 2>/dev/null | tr -d '[:space:]')
+    case "$state" in
+      ''|Z*) wait "$pid" 2>/dev/null || true ;;
+      *)
+        kill -KILL "$pid" 2>/dev/null || true
+        for i in $(seq 1 20); do
+          state=$(ps -p "$pid" -o state= 2>/dev/null | tr -d '[:space:]')
+          case "$state" in ''|Z*) wait "$pid" 2>/dev/null || true; break ;; esac
+          sleep 0.05
+        done
+        ;;
+    esac
+  else
+    wait "$pid" 2>/dev/null || true
+  fi
+  ! kill -0 "$pid" 2>/dev/null || fail "fixture process $pid did not exit"
+}
+
+# Regression: macOS 27 hides Apple login shells' environments (empty env), and a
+# fresh worktree's login shell can also still be starting up right after
+# `orca worktree create` returns. Without binding that sole newly born
+# env-hidden PTY login-shell session via a pre-create kernel snapshot, spawn
+# falls back to creating a second terminal and close_foreign_terminals raises a
+# false unproven-shell alert in main's inbox for the implicit first tab while
+# the worker succeeds. Genuinely unproven companion tabs, non-login command
+# tabs, unreadable concurrent workspace processes, and foreign same-cwd shells
+# (pre-existing or concurrent when the new terminal's shell changes directory
+# or runs a non-login command with a non-empty environment) must never be
+# falsely bound and must still retain and alert.
+test_orca_fresh_spawn_reuses_env_hidden_first_terminal_without_false_alert() {
+  local mode case_dir parent_home home id fb out status notes count
+  local -a modes=(env-hidden delayed-env-hidden companion non-login foreign-same-cwd-preexisting foreign-same-cwd-concurrent foreign-same-cwd-nonempty-env)
+  [ "$(uname -s)" != Linux ] || modes+=(unreadable-cwd)
+  for mode in "${modes[@]}"; do
+    case_dir="$TMP_ROOT/seat-alert-$mode"
+    parent_home="$case_dir/main-home"
+    home="$case_dir/sub-home"
+    id="orca-alert-$mode"
+    mkdir -p "$parent_home/state" "$parent_home/data" "$parent_home/config" "$parent_home/projects"
+    mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
+    cat > "$home/.fm-secondmate-parent" <<EOF
+schema=fm-secondmate-parent.v1
+route=local
+parent_home=$parent_home
+EOF
+    touch "$home/state/.last-watcher-beat"
+    printf 'codex\n' > "$home/config/crew-harness"
+    printf 'manual\n' > "$home/config/backlog-backend"
+    fm_git_init_commit "$case_dir/project"
+    cat > "$home/data/$id/brief.md" <<EOF
+/implement
+
+# Task
+## Captain's intent
+Verify Orca fresh-launch seat alert behavior for $mode.
+
+## Firstmate spec
+Reuse a newly born env-hidden PTY login shell without false alerts; retain and alert genuinely unproven tabs.
+EOF
+    fb=$(make_orca_fakebin "$case_dir")
+    make_orca_pty_fixture "$case_dir"
+
+    local first_mode=env-hidden delay_ms=0 companion_flag=0 wait_s=3
+    local first_cwd="" concurrent_foreign=0 unreadable_wt=0 pre_foreign_host="" pre_foreign_pid=""
+    case "$mode" in
+      env-hidden) first_mode=env-hidden; delay_ms=0 ;;
+      delayed-env-hidden) first_mode=env-hidden; delay_ms=600 ;;
+      companion) first_mode=env-hidden; delay_ms=0; companion_flag=1 ;;
+      non-login) first_mode=non-login; delay_ms=0; wait_s=0.3 ;;
+      foreign-same-cwd-preexisting)
+        first_mode=env-hidden; delay_ms=0; wait_s=0.3
+        mkdir -p "$case_dir/elsewhere" "$case_dir/orca-worktrees/fm-$id"
+        first_cwd="$case_dir/elsewhere"
+        python3 "$case_dir/orca-pty-shell.py" "$case_dir/orca-worktrees/fm-$id" "$case_dir/foreign-terminal-pid" env-hidden 0 </dev/null >/dev/null 2>&1 &
+        pre_foreign_host=$!
+        for _ in $(seq 1 50); do [ -s "$case_dir/foreign-terminal-pid" ] && break; sleep 0.02; done
+        [ -s "$case_dir/foreign-terminal-pid" ] || fail "pre-existing foreign PTY shell did not start"
+        pre_foreign_pid=$(cat "$case_dir/foreign-terminal-pid")
+        ;;
+      foreign-same-cwd-concurrent)
+        first_mode=env-hidden; delay_ms=0; wait_s=0.3
+        mkdir -p "$case_dir/elsewhere"
+        first_cwd="$case_dir/elsewhere"
+        concurrent_foreign=1
+        ;;
+      foreign-same-cwd-nonempty-env)
+        first_mode=non-login-nonempty-env; delay_ms=0; wait_s=0.3
+        mkdir -p "$case_dir/elsewhere"
+        first_cwd="$case_dir/elsewhere"
+        concurrent_foreign=1
+        ;;
+      unreadable-cwd)
+        first_mode=env-hidden; delay_ms=0; wait_s=0.3
+        unreadable_wt=1
+        ;;
+    esac
+
+    out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+      FM_TEST_ORCA_FIRST_TERMINAL="$first_mode" \
+      FM_TEST_ORCA_FIRST_DELAY_MS="$delay_ms" \
+      FM_TEST_ORCA_FIRST_CWD="$first_cwd" \
+      FM_TEST_ORCA_CONCURRENT_FOREIGN_IN_WT="$concurrent_foreign" \
+      FM_TEST_ORCA_UNREADABLE_IN_WT="$unreadable_wt" \
+      FM_TEST_ORCA_COMPANION_AFTER_FIRST="$companion_flag" \
+      FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S="$wait_s" \
+      PATH="$fb:$PATH" \
+      bash "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off --backend orca 2>&1)
+    status=$?
+
+    local child_pid="" host_pid="" foreign_pid="" foreign_host="" opaque_pid="" wt_recorded=""
+    [ ! -f "$case_dir/first-terminal-pid" ] || child_pid=$(cat "$case_dir/first-terminal-pid")
+    [ ! -f "$case_dir/first-host-pid" ] || host_pid=$(cat "$case_dir/first-host-pid")
+    [ ! -f "$case_dir/foreign-terminal-pid" ] || foreign_pid=$(cat "$case_dir/foreign-terminal-pid")
+    [ ! -f "$case_dir/foreign-host-pid" ] || foreign_host=$(cat "$case_dir/foreign-host-pid")
+    [ ! -f "$case_dir/opaque-pid" ] || opaque_pid=$(cat "$case_dir/opaque-pid")
+    [ -z "$pre_foreign_host" ] || foreign_host=$pre_foreign_host
+    [ -z "$pre_foreign_pid" ] || foreign_pid=$pre_foreign_pid
+
+    # Assert signal divergence while the fixture processes are still alive.
+    if [ "$mode" = env-hidden ]; then
+      wt_recorded=$(sed -n 's/^worktree=//p' "$home/state/$id.meta")
+      local blind_rc=0
+      FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S=0 \
+        python3 "$ROOT/bin/fm-orca-agent-check.py" handle-root "$case_dir/no-precreate.json" term-1 "$wt_recorded" 2>/dev/null || blind_rc=$?
+      expect_code 2 "$blind_rc" "env-hidden PTY shell must expose no ORCA_TERMINAL_HANDLE to handle-only lookup"
+    elif [ "$mode" = unreadable-cwd ]; then
+      [ -n "$opaque_pid" ] || fail "unreadable-cwd fixture did not record a PID"
+      python3 - "$opaque_pid" <<'PY' || fail "nondumpable fixture cwd remained readable"
+import os, sys
+try:
+    os.readlink(f'/proc/{sys.argv[1]}/cwd')
+except PermissionError:
+    pass
+else:
+    raise SystemExit('fixture cwd was unexpectedly readable')
+PY
+    fi
+
+    stop_fixture_pid "$host_pid" TERM
+    stop_fixture_pid "$child_pid" HUP
+    stop_fixture_pid "$foreign_host" TERM
+    stop_fixture_pid "$foreign_pid" HUP
+    stop_fixture_pid "$opaque_pid" TERM
+
+    expect_code 0 "$status" "fresh Orca spawn ($mode) should succeed"$'\n'"$out"
+    assert_contains "$out" "spawned $id" "fresh Orca spawn ($mode) did not report success"$'\n'"$out"
+    assert_absent "$home/state/$id.orca-process.json.precreate" "pre-create snapshot must be cleaned up after spawn ($mode)"
+    notes=$(find "$parent_home/state/inbox" "$home/state/inbox" -name '*.note' 2>/dev/null | sort)
+    count=0
+    if [ -n "$notes" ]; then
+      count=$(printf '%s\n' "$notes" | xargs grep -l 'primary-prompt and empty input state are unproven' 2>/dev/null | wc -l | tr -d ' ')
+    fi
+    case "$mode" in
+      env-hidden|delayed-env-hidden)
+        assert_equals 0 "$count" "fresh Orca launch ($mode) must not file a false unproven-shell alert"$'\n'"$out"
+        assert_absent "$case_dir/terminal-created" "fresh Orca launch ($mode) must reuse the implicit first terminal instead of opening a second one"
+        assert_grep 'terminal=term-1' "$home/state/$id.meta" "spawn ($mode) must bind the reused implicit terminal"
+        assert_equals "$child_pid" "$(sed -n 's/^orca_process_id=//p' "$home/state/$id.meta")" \
+          "spawn ($mode) must record the env-hidden login shell's PID"
+        ;;
+      companion)
+        assert_equals 1 "$count" "a genuinely unproven companion tab must still raise one durable alert in main's inbox"
+        assert_absent "$case_dir/terminal-closed" "a genuinely unproven companion tab must be retained, never closed"
+        assert_contains "$(cat "$parent_home"/state/inbox/*.note)" 'retained terminal term-companion: primary-prompt and empty input state are unproven' \
+          "the parent-inbox alert must name the genuinely unproven companion tab"
+        ;;
+      non-login|unreadable-cwd)
+        assert_equals 1 "$count" "an unproven tab ($mode) must not be falsely reused and must still alert"
+        assert_present "$case_dir/terminal-created" "an unproven tab ($mode) must fall back to creating a dedicated worker terminal"
+        assert_absent "$case_dir/terminal-closed" "an unproven tab ($mode) must be retained, never closed"
+        assert_grep 'terminal=term-2' "$home/state/$id.meta" "spawn ($mode) must route to the dedicated second terminal"
+        ;;
+      foreign-same-cwd-preexisting|foreign-same-cwd-concurrent|foreign-same-cwd-nonempty-env)
+        assert_equals 1 "$count" "a foreign same-cwd shell ($mode) must never bind term-1 and must still retain and alert term-1"
+        assert_present "$case_dir/terminal-created" "an unproven term-1 ($mode) must open a dedicated worker terminal"
+        assert_absent "$case_dir/terminal-closed" "an unproven term-1 ($mode) must be retained, never closed"
+        assert_grep 'terminal=term-2' "$home/state/$id.meta" "spawn ($mode) must route to the dedicated second terminal"
+        [ "$(sed -n 's/^orca_process_id=//p' "$home/state/$id.meta")" != "$foreign_pid" ] \
+          || fail "spawn ($mode) falsely recorded the foreign shell PID $foreign_pid"
+        assert_contains "$(cat "$parent_home"/state/inbox/*.note)" 'retained terminal term-1: primary-prompt and empty input state are unproven' \
+          "the parent-inbox alert ($mode) must name the genuinely unproven retained term-1"
+        ;;
+    esac
+  done
+  pass "fresh Orca spawn reuses a newly born env-hidden PTY login shell without false alerts while retaining and alerting genuinely unproven tabs"
 }
 
 test_orca_failed_enter_surfaces_error_on_stderr() {
@@ -1524,6 +1819,7 @@ test_orca_control_unresolvable_pin_relaunch_refuses_before_stop() {
 
 test_orca_fresh_spawn_enters_the_worktree_it_created 1
 test_orca_fresh_spawn_enters_the_worktree_it_created
+test_orca_fresh_spawn_reuses_env_hidden_first_terminal_without_false_alert
 test_orca_failed_enter_surfaces_error_on_stderr
 test_orca_control_unresolvable_pin_relaunch_refuses_before_stop
 

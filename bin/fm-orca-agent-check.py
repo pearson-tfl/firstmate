@@ -6,9 +6,14 @@ resume identity. Shell: <handle> shell <pid> <tty> <workspace>; PID/tty must
 already be attributed to the exact terminal, never inferred from its screen.
 Create root: record-root <file> <handle> <processId> <workspace> atomically saves
 Orca's local create PID and kernel birth. root-fields <file> <handle> prints
-orca_process_id/orca_process_birth metadata. handle-root <file> <handle>
-<workspace> saves the same record from the sole kernel root whose environment
-names that exact handle, for a terminal Orca opened without a create PID.
+orca_process_id/orca_process_birth metadata. host-snapshot <file> atomically
+snapshots this user's live PIDs and session leaders before worktree creation.
+handle-root <file> <handle> <workspace> [precreate-snapshot] saves the same
+record from the sole kernel root whose environment names that exact handle (or,
+when a precreate snapshot is supplied and no process exposes the handle because
+the OS hides login-shell environments, the sole newly born env-hidden PTY
+login-shell session working in <workspace> with no other user process there),
+waiting up to FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S seconds (default 3) for startup.
 root-shell <handle> <workspace> <file> identifies the same root's childless login shell without typing a probe;
 it does not prove that the shell parser has no unfinished input.
 Screen: empty-prompt <workspace> classifies a candidate bare rendered prompt;
@@ -50,9 +55,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
-from fm_helm_process import inventory, kernel, process, same  # noqa: E402
+from fm_helm_process import ancestor, boot, inventory, kernel, mac_args, process, root_created, same, user_manager  # noqa: E402
 from fm_path_identity import same_folder  # noqa: E402
 
 
@@ -449,26 +455,394 @@ def handle_pids(handle):
     else:
         for pid, _parent in inventory():
             try:
-                item = process(pid)
+                _argv, env = mac_args(pid)
             except OSError:
                 continue
-            if item and item['env'].get('ORCA_TERMINAL_HANDLE') == handle:
+            if env.get('ORCA_TERMINAL_HANDLE') == handle:
                 pids.append(pid)
     return pids
 
 
-def handle_root(record, handle, workspace):
-    """Bind a new worktree's first terminal to the sole root naming its handle.
+def is_login_shell_argv(argv):
+    if not argv or Path(argv[0].lstrip('-')).name not in ('zsh', 'bash', 'sh', 'dash', 'ksh', 'fish'):
+        return False
+    login = argv[0].startswith('-')
+    for arg in argv[1:]:
+        if arg in ('--login', '--interactive', '--noprofile', '--norc', '--no-config'):
+            login = login or arg == '--login'
+        elif arg.startswith('-') and len(arg) > 1 and set(arg[1:]) <= set('dfil'):
+            login = login or 'l' in arg
+        else:
+            return False
+    return login
 
-    Orca omits the create PID when worktree creation opens the terminal, but
-    the terminal's shell carries ORCA_TERMINAL_HANDLE. Zero or several roots,
-    or a root outside the workspace, leave the identity unproven.
+
+def read_argv_and_env(pid):
+    """Single-shot kernel (argv, env_or_None) without retrying unreadable envs.
+
+    env is None when the kernel hides or empties the process environment (macOS
+    27 returns {} for Apple login shells; Linux PR_SET_DUMPABLE=0 raises
+    PermissionError on /proc/<pid>/environ and empty environ carries no handle).
+    Never falls back to parsing ps text.
     """
+    if sys.platform == 'linux':
+        root = Path('/proc') / str(int(pid))
+        argv = [os.fsdecode(arg) for arg in (root / 'cmdline').read_bytes().split(b'\0')[:-1]]
+        if not argv:
+            raise OSError('empty kernel argv')
+        try:
+            raw = (root / 'environ').read_bytes()
+        except PermissionError:
+            return argv, None
+        items = [part for part in raw.split(b'\0') if part]
+        if not items:
+            return argv, None
+        env = {}
+        for part in items:
+            key, sep, value = os.fsdecode(part).partition('=')
+            if not sep:
+                return argv, None
+            env[key] = value
+        return argv, env
+    if sys.platform == 'darwin':
+        argv, env = mac_args(int(pid))
+        return argv, (env if env else None)
+    raise OSError('unsupported platform')
+
+
+def euid_tty_table():
+    """Return (euid_rows, comm_map) from one ps census.
+
+    euid_rows maps pid -> (ppid, tty) for this effective user.
+    comm_map maps pid -> comm for all processes (used only to verify a
+    root-owned /usr/bin/login session leader on macOS).
+    """
+    rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,uid=,tty=,comm='], text=True, timeout=5)
+    uid_str = str(os.geteuid())
+    euid_rows = {}
+    comm_map = {}
+    for line in rows.splitlines():
+        fields = line.strip().split(None, 4)
+        if len(fields) != 5 or not all(v.isdigit() for v in fields[:2]) \
+                or not fields[2].removeprefix('-').isdigit():
+            raise OSError('unreadable process census')
+        pid, ppid, uid, tty, comm = int(fields[0]), int(fields[1]), fields[2], fields[3], fields[4]
+        comm_map[pid] = comm
+        if uid == uid_str:
+            euid_rows[pid] = (ppid, tty)
+    if not euid_rows:
+        raise OSError('empty process inventory')
+    return euid_rows, comm_map
+
+
+def pids_cwds(items):
+    """Return (cwds, unreadable) for extant effective-user processes."""
+    cwds = {}
+    unreadable = set()
+    if not items:
+        return cwds, unreadable
+    if Path('/proc/self/cwd').exists():
+        for pid, item in items.items():
+            try:
+                cwds[pid] = os.readlink(f'/proc/{pid}/cwd')
+            except OSError:
+                try:
+                    if same(item, kernel(pid)):
+                        unreadable.add(pid)
+                except OSError:
+                    unreadable.add(pid)
+        return cwds, unreadable
+    proc = subprocess.run(
+        ['lsof', '-a', '-u', str(os.geteuid()), '-d', 'cwd', '-F0pn'],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+    cur = None
+    for part in proc.stdout.split(b'\0'):
+        part = part.removeprefix(b'\n')
+        if part.startswith(b'p') and part[1:].isdigit():
+            cur = int(part[1:])
+        elif part.startswith(b'n') and cur is not None:
+            if cur in items:
+                cwds[cur] = os.fsdecode(part[1:])
+    for pid, item in items.items():
+        if pid in cwds:
+            continue
+        try:
+            if same(item, kernel(pid)):
+                unreadable.add(pid)
+        except OSError:
+            unreadable.add(pid)
+    return cwds, unreadable
+
+
+def host_snapshot(record):
+    """Atomically snapshot live euid PIDs and session leaders before create."""
+    import tempfile
+    pids = {}
+    sids = {}
+    unreadable_cwds = {}
+    has_proc_cwd = Path('/proc/self/cwd').exists()
+    for pid, _parent in inventory():
+        try:
+            item = kernel(pid)
+        except OSError:
+            continue
+        if not item:
+            continue
+        pids[str(pid)] = item['birth']
+        if has_proc_cwd:
+            try:
+                os.readlink(f'/proc/{pid}/cwd')
+            except PermissionError:
+                try:
+                    if same(item, kernel(pid)):
+                        unreadable_cwds[str(pid)] = item['birth']
+                except OSError:
+                    pass
+            except OSError:
+                pass
+        sid = item.get('sid')
+        if isinstance(sid, int) and sid > 1 and str(sid) not in sids:
+            if sid == pid:
+                sids[str(sid)] = item['birth']
+            else:
+                try:
+                    leader = kernel(sid)
+                except OSError:
+                    leader = None
+                sids[str(sid)] = leader['birth'] if leader else None
+    data = dict(boot=boot(), pids=pids, sids=sids, unreadable_cwds=unreadable_cwds)
+    path = Path(record)
+    fd, temp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream)
+            stream.write('\n')
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def load_precreate(path):
+    if not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(data, dict) or data.get('boot') != boot()
+            or not isinstance(data.get('pids'), dict)
+            or not isinstance(data.get('sids'), dict)
+            or not isinstance(data.get('unreadable_cwds', {}), dict)):
+        return None
+    return data
+
+
+def is_hidden_login_shell_in_workspace(pid, handle, workspace):
+    try:
+        item = kernel(pid)
+    except OSError:
+        return False
+    if not item or item['uid'] != os.geteuid() or item['stopped']:
+        return False
+    try:
+        proc_cwd = cwd(pid)
+        argv, env = read_argv_and_env(pid)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if not same_folder(proc_cwd, workspace) or not is_login_shell_argv(argv):
+        return False
+    return env is None or env.get('ORCA_TERMINAL_HANDLE') == handle
+
+
+def resolve_handle_root_once(handle, workspace, precreate=None):
+    """Find the sole process root for a new worktree's first terminal, or None."""
     pids = handle_pids(handle)
-    roots = [pid for pid in pids if (item := kernel(pid)) and item['ppid'] not in pids]
-    if len(roots) != 1 or not same_folder(cwd(roots[0]), workspace):
-        raise ValueError('no unique process root names the terminal handle')
-    record_root(record, handle, roots[0], workspace)
+    if pids:
+        pid_set = set(pids)
+        raw_roots = []
+        for pid in pids:
+            item = kernel(pid)
+            if item and item['ppid'] not in pid_set:
+                raw_roots.append((pid, item))
+        if not raw_roots:
+            return None
+        normalized = []
+        for root_pid, item in raw_roots:
+            cur = root_pid
+            cur_item = item
+            seen = {cur}
+            # Climb from a handle-bearing child (e.g. a non-Apple tool run by
+            # .zshrc on macOS 27) to its env-hidden login shell in workspace.
+            while cur_item and cur_item['ppid'] > 1 and cur_item['ppid'] not in seen:
+                parent = cur_item['ppid']
+                if is_hidden_login_shell_in_workspace(parent, handle, workspace):
+                    seen.add(parent)
+                    cur = parent
+                    cur_item = kernel(cur)
+                else:
+                    break
+            if cur not in normalized:
+                normalized.append(cur)
+        if len(normalized) != 1:
+            return None
+        chosen = normalized[0]
+        before = kernel(chosen)
+        if not before:
+            return None
+        try:
+            root_cwd = cwd(chosen)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not same_folder(root_cwd, workspace) or not same(before, kernel(chosen)):
+            return None
+        return chosen
+
+    if precreate is None:
+        return None
+    euid_rows, comm_map = euid_tty_table()
+    items = {}
+    for pid in euid_rows:
+        try:
+            item = kernel(pid)
+        except OSError:
+            return None
+        if item:
+            items[pid] = item
+    pre_pids = precreate['pids']
+    pre_sids = precreate['sids']
+    self_pid = os.getpid()
+    self_ancestors = set()
+    cur = self_pid
+    while cur > 1 and cur not in self_ancestors and cur in euid_rows:
+        self_ancestors.add(cur)
+        cur = euid_rows[cur][0]
+    old_sids = set()
+    if self_pid in items and isinstance(items[self_pid].get('sid'), int):
+        old_sids.add(items[self_pid]['sid'])
+    for pid, item in items.items():
+        if pre_pids.get(str(pid)) == item['birth'] and isinstance(item.get('sid'), int):
+            old_sids.add(item['sid'])
+    for item in items.values():
+        sid = item.get('sid')
+        if not isinstance(sid, int) or sid <= 1 or sid in old_sids:
+            continue
+        if str(sid) in pre_sids:
+            saved_birth = pre_sids[str(sid)]
+            if saved_birth is None:
+                old_sids.add(sid)
+            else:
+                try:
+                    leader = items.get(sid) or kernel(sid)
+                except OSError:
+                    return None
+                if not leader or leader['birth'] == saved_birth:
+                    old_sids.add(sid)
+
+    new_tty_sessions = {}
+    for pid, item in items.items():
+        tty = euid_rows[pid][1]
+        if tty in ('', '?', '??', '-'):
+            continue
+        if pre_pids.get(str(pid)) == item['birth']:
+            continue
+        sid = item.get('sid')
+        if not isinstance(sid, int) or sid <= 1 or sid in old_sids:
+            continue
+        new_tty_sessions.setdefault(sid, []).append(item)
+
+    if len(new_tty_sessions) != 1:
+        return None
+    sid, members = next(iter(new_tty_sessions.items()))
+    if len(members) != 1:
+        return None
+    candidate = members[0]
+    cand_pid = candidate['pid']
+    if any(it['ppid'] == cand_pid or (it['sid'] == sid and it['pid'] != cand_pid) for it in items.values()):
+        return None
+    if candidate['stopped'] or candidate['pgid'] != cand_pid:
+        return None
+    if sid != cand_pid:
+        if candidate['ppid'] != sid:
+            return None
+        try:
+            parent = kernel(sid)
+        except OSError:
+            return None
+        if (not parent or parent['stopped'] or parent['sid'] not in (None, sid)
+                or Path(comm_map.get(sid, '')).name != 'login'):
+            return None
+    try:
+        argv, env = read_argv_and_env(cand_pid)
+        cand_cwd = cwd(cand_pid)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not is_login_shell_argv(argv) or env is not None or not same_folder(cand_cwd, workspace):
+        return None
+    cwds, unreadable = pids_cwds(items)
+    if self_pid not in cwds:
+        return None
+    for other_pid, proc_cwd in cwds.items():
+        if other_pid == cand_pid or other_pid in self_ancestors:
+            continue
+        if same_folder(proc_cwd, workspace):
+            return None
+    pre_unreadable = precreate.get('unreadable_cwds', {})
+    manager = False
+    for other_pid in unreadable:
+        if other_pid == cand_pid or other_pid in self_ancestors:
+            continue
+        other_item = items[other_pid]
+        other_tty = euid_rows[other_pid][1]
+        # Pre-existing non-TTY daemons whose cwd was already unreadable before
+        # worktree creation (e.g. ssh-agent or secret daemons) cannot already
+        # inhabit the newly created worktree; every TTY process, newly born
+        # process, or newly unreadable process must prove its cwd unless root-
+        # created on Linux.
+        if other_tty in ('', '?', '??', '-') and pre_unreadable.get(str(other_pid)) == other_item['birth']:
+            continue
+        if manager is False:
+            manager = user_manager(os.geteuid()) if sys.platform == 'linux' else None
+        if root_created(other_pid, manager):
+            continue
+        return None
+    later = handle_pids(handle)
+    if later and cand_pid not in later and not all(ancestor(cand_pid, child) for child in later):
+        return None
+    try:
+        if not same(candidate, kernel(cand_pid)) or not same_folder(cwd(cand_pid), workspace):
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return cand_pid
+
+
+def handle_root(record, handle, workspace, precreate_path=None):
+    """Bind a new worktree's first terminal to its sole process root.
+
+    Orca omits the create PID when worktree creation opens the terminal. Prefer
+    the sole root whose environment names ORCA_TERMINAL_HANDLE; when a
+    precreate snapshot is supplied and no process exposes the handle (macOS 27
+    Apple shells), fall back only to the sole newly born env-hidden PTY
+    login-shell session working in <workspace> with no other user process in
+    <workspace>. Poll briefly so a still-starting login shell does not trigger
+    a duplicate tab.
+    """
+    precreate = load_precreate(precreate_path)
+    raw_wait = os.environ.get('FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S', '3')
+    try:
+        wait_s = max(0.0, float(raw_wait))
+    except ValueError:
+        wait_s = 3.0
+    deadline = time.monotonic() + wait_s
+    while True:
+        root_pid = resolve_handle_root_once(handle, workspace, precreate)
+        if root_pid is not None:
+            record_root(record, handle, root_pid, workspace)
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError('no unique process root names the terminal handle')
+        time.sleep(0.1)
 
 
 def handle_tree(handle, workspace):
@@ -790,7 +1164,13 @@ if __name__ == '__main__':
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             raise SystemExit(2)
         raise SystemExit(0)
-    if sys.argv[1:2] == ['handle-root'] and len(sys.argv) == 5:
+    if sys.argv[1:2] == ['host-snapshot'] and len(sys.argv) == 3:
+        try:
+            host_snapshot(sys.argv[2])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['handle-root'] and len(sys.argv) in (5, 6):
         try:
             handle_root(*sys.argv[2:])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

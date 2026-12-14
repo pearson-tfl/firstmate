@@ -2037,6 +2037,7 @@ spawn_abort_cleanup() {
   fi
   if [ "$ORCA_TERMINAL_ABORT_CLEANUP" = 1 ] || [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_TERMINAL_ABORT_CLEANUP=0
+    rm -f -- "$STATE/$ID.orca-process.json.precreate" 2>/dev/null || true
     if [ -n "${ORCA_TERMINAL:-}" ]; then
       if fm_backend_orca_close_empty "$ORCA_TERMINAL" "$ORCA_WORKTREE_ID" "${WT:-$PROJ_ABS}" "$STATE/$ID.orca-process.json"; then
         SPAWN_ENDPOINT_CLOSED=1

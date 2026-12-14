@@ -3112,7 +3112,8 @@ reuse: result.terminals.length=1
 reuse: orca_process_id=<the terminal's zsh -l PID>
 ```
 
-The public-spawn regression covers an automatically opened terminal with no handle in the creation response, its saved identity, and an empty inventory requiring explicit creation.
+The public-spawn regression covers an automatically opened terminal with no handle in the creation response, its saved identity, an empty inventory requiring explicit creation, an env-hidden or briefly delayed PTY login-shell fallback bound via a pre-create kernel snapshot without false retained-terminal alerts, and refusal (retaining and alerting) for companion tabs, non-login commands, unreadable concurrent workspace processes, and foreign same-cwd shells when the new terminal's shell changes directory.
+The dated 2026-12-13 live observation above covers Linux Orca 1.4.305 with readable `/proc` environments; refresh macOS live verification with the live guard below.
 The adapter regression falls back when no process root names the handle and rejects failed, malformed, truncated, ambiguous, or misplaced inventories instead of creating another terminal.
 The opt-in real-Orca lane also asserts the sole-terminal count when exercising the adapter:
 

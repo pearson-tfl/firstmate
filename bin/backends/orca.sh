@@ -264,15 +264,24 @@ process.stdout.write(String(t.processId));
 }
 
 fm_backend_orca_worktree_create() {  # <project-path> <name> [create-record]
-  local project=$1 name=$2 record=${3:-} repo_id out wt_id wt_path terminal
+  local project=$1 name=$2 record=${3:-} precreate='' repo_id out wt_id wt_path terminal
   repo_id=$(fm_backend_orca_repo_ensure "$project") || return 1
-  out=$(fm_backend_orca_cli worktree create --repo "id:$repo_id" --name "$name" --no-parent --setup skip --json) || return 1
+  if [ -n "$record" ]; then
+    precreate="$record.precreate"
+    python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" host-snapshot "$precreate" 2>/dev/null || rm -f -- "$precreate"
+  fi
+  out=$(fm_backend_orca_cli worktree create --repo "id:$repo_id" --name "$name" --no-parent --setup skip --json) || {
+    [ -z "$precreate" ] || rm -f -- "$precreate"
+    return 1
+  }
   wt_id=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-id) || {
+    [ -z "$precreate" ] || rm -f -- "$precreate"
     echo "error: orca worktree create did not return a worktree id for $name" >&2
     return 1
   }
   terminal=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-terminal-handle 2>/dev/null || true)
   wt_path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path) || {
+    [ -z "$precreate" ] || rm -f -- "$precreate"
     echo "error: orca worktree create did not return a path for $name" >&2
     # Missing placement cannot authorize closing the returned terminal. Pass
     # identity back so the caller can preserve recovery or prove safe cleanup.
@@ -283,6 +292,9 @@ fm_backend_orca_worktree_create() {  # <project-path> <name> [create-record]
     fi
     return 2
   }
+  if [ -n "$terminal" ]; then
+    [ -z "$precreate" ] || rm -f -- "$precreate"
+  fi
   if [ -n "$record" ] && [ -n "$terminal" ] &&
      ! printf '%s' "$out" | fm_backend_orca_record_create_root "$record" "$terminal" "$wt_path"; then
     # Keep the complete recovery identity on a failed save, just as for an
@@ -466,12 +478,19 @@ fm_backend_orca_prune_empty() {  # <worktree-id> <path> <keep-handle> [listing]
 
 # Resolve the first terminal of a just-created task worktree when create
 # omitted its handle (Orca 1.4.282). Reuse it only with its kernel identity
-# saved to the create record; empty or unbindable falls back to explicit
-# creation, while an unreadable, truncated, ambiguous, or misplaced inventory refuses.
+# saved to the create record (preferring exact ORCA_TERMINAL_HANDLE attribution,
+# falling back when a pre-create kernel snapshot is present to the sole newly
+# born env-hidden PTY login-shell session working in the new worktree with no
+# other user process there, and waiting briefly for shell startup); empty or
+# unbindable falls back to explicit creation, while an unreadable, truncated,
+# ambiguous, or misplaced inventory refuses.
 # Never use this discovery for a secondmate home or an existing task relaunch.
+FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S=${FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S:-3}
 fm_backend_orca_worktree_terminal() {  # <new-worktree-id> <path> <create-record> -> handle or empty
-  local worktree_id=$1 path=$2 record=$3 out handle
+  local worktree_id=$1 path=$2 record=$3 precreate="$3.precreate" out handle
+  local -a extra=()
   out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --json) || {
+    rm -f -- "$precreate"
     echo "error: cannot list the new Orca worktree's terminals; refusing another terminal" >&2
     return 1
   }
@@ -489,12 +508,22 @@ const t = terminals[0];
 if (!t || t.worktreeId !== process.argv[1] || typeof t.handle !== "string" ||
     !t.handle || /[\s\x00-\x1f\x7f]/.test(t.handle)) refuse();
 process.stdout.write(t.handle);
-' "$worktree_id") || return 1
-  [ -n "$handle" ] || return 0
-  python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" handle-root "$record" "$handle" "$path" || {
+' "$worktree_id") || {
+    rm -f -- "$precreate"
+    return 1
+  }
+  if [ -z "$handle" ]; then
+    rm -f -- "$precreate"
+    return 0
+  fi
+  [ ! -f "$precreate" ] || extra=("$precreate")
+  if ! FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S="$FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S" \
+    python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" handle-root "$record" "$handle" "$path" ${extra[@]+"${extra[@]}"}; then
+    rm -f -- "$precreate"
     echo "warning: no process identity binds Orca terminal $handle; opening a terminal explicitly" >&2
     return 0
-  }
+  fi
+  rm -f -- "$precreate"
   printf '%s' "$handle"
 }
 
