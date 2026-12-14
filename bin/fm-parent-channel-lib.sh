@@ -226,8 +226,10 @@ fm_report_delivery_send() {  # <--report|--report-receive> <seat> <event>
     if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
       # shellcheck source=bin/fm-timeout-lib.sh
       . "$_FM_PARENT_CHANNEL_LIB_DIR/fm-timeout-lib.sh"
-      fm_run_timed 5 env FM_HOME="$FM_HOME" \
-        "$_FM_PARENT_CHANNEL_LIB_DIR/fm-on.sh" --stdin "$seat" fm-send.sh --report-receive "$seat" "$event"
+      # The timeout owner's asynchronous mechanisms close stdin. Preserve the
+      # report on fd 3 and reopen it inside the bounded command, on every host.
+      fm_run_timed 5 bash -c 'exec "$@" <&3' _ env FM_HOME="$FM_HOME" \
+        "$_FM_PARENT_CHANNEL_LIB_DIR/fm-on.sh" --stdin --id "$seat" fm-send.sh --report-receive "$seat" "$event" 3<&0
       return $?
     fi
     destination=$SECONDMATE_REGISTRY_HOME
@@ -240,8 +242,9 @@ fm_report_delivery_send() {  # <--report|--report-receive> <seat> <event>
     identity=$(fm_parent_channel_home_id "$destination") || return 1
     [ "$identity" = "$seat" ] || return 1
   fi
-  result=$(env FM_HOME="$destination" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
-    "$_FM_PARENT_CHANNEL_LIB_DIR/fm-inbox.sh" note --request-id "report-$event-$seat" --json -) || return 1
+  result=$(fm_run_timed 5 bash -c 'exec "$@" <&3' _ \
+    env FM_HOME="$destination" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    "$_FM_PARENT_CHANNEL_LIB_DIR/fm-inbox.sh" note --request-id "report-$event-$seat" --json - 3<&0) || return 1
   printf '%s' "$result" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
@@ -275,7 +278,7 @@ fm_report_delivery_collect() {  # <state-dir> <line>
 }
 
 fm_report_delivery_tick() {  # <home> <state-dir>
-  local home=$1 state=$2 dir lock log line record seat event result rc=0 now previous=0 interval
+  local home=$1 state=$2 dir lock log line record seat event result scanned rc=0 now previous=0 interval
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
   STATE=$state
   # The same durable inbox owner supplies queue framing, locking and event dedup.
@@ -303,16 +306,20 @@ fm_report_delivery_tick() {  # <home> <state-dir>
     if [ "$log" = "$state/parent-replies.status" ] && fm_parent_channel_outbound_status "$home" "$state" >/dev/null; then
       continue
     fi
-    while IFS= read -r line || [ -n "$line" ]; do
-      fm_report_delivery_collect "$state" "$line" || rc=1
-    done < <(python3 - "$log" <<'PY'
+    if ! scanned=$(python3 - "$log" <<'PY'
 import sys
 with open(sys.argv[1], encoding='utf-8', errors='replace') as source:
     for line in source:
         if line.endswith('\n') and '[to=' in line.partition(':')[0]:
             sys.stdout.write(line)
 PY
-    )
+    ); then
+      rc=1
+      continue
+    fi
+    while IFS= read -r line; do
+      fm_report_delivery_collect "$state" "$line" || rc=1
+    done <<< "$scanned"
   done
   for record in "$dir"/*.inbox/*.msg; do
     [ -f "$record" ] && [ ! -L "$record" ] || continue

@@ -73,7 +73,7 @@ test_offline_remote_recipient() {
   local remote="$WORLD/remote" result
   mkdir -p "$remote/state" "$remote/config" "$remote/data"
   printf 'other\n' > "$remote/.fm-secondmate-home"
-  printf -- '- other - scratch (host: scratch-host; root: %s; home: %s; scope: test; projects: ; added 2026-12-14)\n' "$ROOT" "$remote" > "$PARENT/data/secondmates.md"
+  printf -- '- other - scratch (host: other; root: %s; home: %s; scope: test; projects: ; added 2026-12-14)\n' "$ROOT" "$remote" > "$PARENT/data/secondmates.md"
   # SSH is the only substituted boundary. The receiver runs the real command
   # and inbox in a second scratch home; no fleet endpoint can be selected.
   cat > "$WORLD/ssh" <<'PY'
@@ -95,10 +95,12 @@ PY
   result=$(receipts) || fail 'local receipts failed'
   printf '%s' "$result" | grep -q 'remote outcome' || fail 'offline recipient prevented delivery to main'
   rm "$FM_TEST_OFFLINE"
-  deliver || fail 'host return did not deliver'
+  printf -- '- extra - scratch (host: other; root: %s; home: %s; scope: test; projects: ; added 2026-12-14)\n' "$ROOT" "$WORLD/extra" >> "$PARENT/data/secondmates.md"
+  deliver || fail 'host return with colliding SSH alias did not deliver exact recipient' 
   result=$(env FM_HOME="$remote" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
     bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending --all-handled) || fail 'remote receipts failed'
   printf '%s' "$result" | grep -q 'report-fedcba9876543210-other' || fail 'remote delivery lost event or recipient identity'
+  printf '%s' "$result" | grep -q 'remote outcome' || fail 'bounded transport lost the report body'
   printf '%s' "$result" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert len(r["pending"]) == 1' || fail 'remote report duplicated'
   unset FM_SSH_BIN FM_TEST_OFFLINE
   pass 'offline host retains pending report and delivers on an existing retry after return'
@@ -144,6 +146,55 @@ test_incomplete_source_line() {
   pass 'source scanning waits for a complete line before claiming event identity'
 }
 
+test_scanner_failure_is_not_success() {
+  make_world
+  local fakebin="$WORLD/scanner-shim" real_python
+  real_python=$(command -v python3)
+  mkdir -p "$fakebin"
+  printf 'working [to=main] [event=0123456789abcdef]: source race\n' > "$PARENT/state/mate.status"
+  cat > "$fakebin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = - ]; then
+  case "${2:-}" in *.status) mv "$2" "$2.retired" ;; esac
+fi
+exec "$FM_REPORT_REAL_PYTHON" "$@"
+SH
+  chmod +x "$fakebin/python3"
+  if PATH="$fakebin:$PATH" FM_REPORT_REAL_PYTHON="$real_python" deliver; then
+    fail 'scanner failure was silently treated as success'
+  fi
+  mv "$PARENT/state/mate.status.retired" "$PARENT/state/mate.status"
+  deliver || fail 'recovered scanner did not deliver'
+  pass 'scanner failure propagates and next existing retry can recover'
+}
+
+test_local_attempt_is_bounded() {
+  make_world
+  report --to main --event-id 0123456789abcdef working 'locked recipient' || fail 'report rejected'
+  env FM_HOME="$PARENT" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    python3 - "$ROOT" <<'PY'
+import os, subprocess, sys, time
+root = sys.argv[1]
+env = os.environ.copy()
+env['FM_REPORT_RETRY_SECS'] = '0'
+script = '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_create "$FM_WAKE_QUEUE_LOCK" || exit 1; printf "ready\\n"; IFS= read -r line; fm_lock_release "$FM_WAKE_QUEUE_LOCK"'
+holder = subprocess.Popen(['bash', '-c', script, '_', root], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    assert holder.stdout.readline().strip() == 'ready', 'scratch lock not acquired'
+    start = time.monotonic()
+    result = subprocess.run(['bash', root+'/bin/fm-secondmate-report.sh', '--deliver'], env=env, timeout=7)
+    assert result.returncode != 0 and time.monotonic()-start < 7, 'local attempt not bounded'
+finally:
+    holder.communicate('release\n', timeout=10)
+    assert holder.returncode == 0
+PY
+  local rc=$?
+  [ "$rc" -eq 0 ] || fail 'local attempt exceeded its bounded transport window'
+  deliver || fail 'released recipient did not receive retained report'
+  receipts | grep -q 'locked recipient' || fail 'bounded local timeout lost report'
+  pass 'local lock contention is bounded and retry remains durable'
+}
+
 test_watcher_drives_delivery() {
   make_world
   local fakebin="$WORLD/model-tripwire" tool rc=0
@@ -167,4 +218,4 @@ SH
   pass 'existing watcher delivers addressed report with model executables forbidden'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_incomplete_source_line test_watcher_drives_delivery
+fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_watcher_drives_delivery
