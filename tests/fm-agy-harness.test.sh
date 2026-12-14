@@ -449,6 +449,7 @@ test_agy_trust_refuses_out_of_scope_paths() {
 make_agy_fakebin() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
+  ln -s "$NODE_BIN" "$fakebin/node"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -602,13 +603,12 @@ $1
 EOF
 }
 
-# The spawn drives the real bin/fm-agy-trust.sh and the fake tmux's trust
-# lookup under this base PATH, and both read agy's settings store with node,
-# which runners do not keep in the system bin dirs. Carry the directory the
-# invoking environment resolves node from, the fm-kimi-harness shape.
-NODE_BIN=$(command -v node) || fail "test needs node"
-NODE_BIN_DIR=$(dirname "$NODE_BIN")
-BASE_PATH=${FM_TEST_BASE_PATH:-$NODE_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin}
+# The spawn's trust helper and fake tmux need node, but importing its whole
+# directory can also expose a real agy after the missing-binary case removes
+# its fake. Link only node into each fakebin, resolving the executable before
+# HOME changes so a version-manager shim need not rediscover it there.
+NODE_BIN=$(node -p 'process.execPath') || fail "test needs node"
+BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 
 run_agy_spawn() {
   local case_dir=$1 home=$2 proj=$3 wt=$4 fakebin=$5 id=$6
@@ -872,16 +872,21 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn() {
 }
 
 test_agy_missing_binary_refuses_before_pane_creation() {
-  local id rec out rc
+  local id rec out rc resolved
   id="agy-missing-z5-$$"
   rec=$(make_agy_spawn_case missing "$id")
   read_agy_spawn_record "$rec"
   rm "$FAKEBIN_DIR/agy"
+  if resolved=$(PATH="$FAKEBIN_DIR:$BASE_PATH" type -P agy); then
+    fail "missing-binary fixture still exposes an agy executable: $resolved"
+  fi
   rc=0
   out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
   [ "$rc" -ne 0 ] || fail "a missing agy executable should refuse the spawn"
   assert_contains "$out" "agy executable not found on PATH" "missing agy diagnostic lacked its concrete reason"
   [ -s "$CASE_DIR/launch.log" ] && fail "a missing agy executable created a launch command" || true
+  assert_not_contains "$(cat "$CASE_DIR/tmux-calls.log")" "new-window" \
+    "a missing agy executable created a pane"
   pass "fm-spawn: a missing agy executable refuses before pane creation"
 }
 
