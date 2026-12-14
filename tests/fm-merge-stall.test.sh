@@ -967,7 +967,7 @@ test_retired_pr_is_not_restored_by_uncertainty() {
           esac
           case "$failure" in
             activity-failure) export FM_TEST_BAD_TASK=child FM_TEST_ACTIVITY_RC=2 ;;
-            activity-unknown) export FM_TEST_BAD_TASK=child FM_TEST_ACTIVITY='state: unknown' ;;
+            activity-unknown) export FM_TEST_BAD_TASK=child FM_TEST_ACTIVITY='state: unknown' FM_TEST_BRANCH_URL="$next" ;;
             missing-worktree) printf 'worktree=%s/missing\n' "$WORLD" >> "$MATE/state/child.meta" ;;
             remote-identity) git -C "$MATE/copy" remote set-url origin https://gitlab.example/owner/repo.git || fail "could not change the push remote" ;;
             timeout) export FM_TEST_DISCOVERY_RC=124 ;;
@@ -1491,6 +1491,66 @@ test_gh_stderr_hint_is_not_parsed() {
   pass "a gh stderr hint never hides a draft, an ended PR, blockers, or a discovered PR, and failures keep gh's stderr"
 }
 
+# A waiting ship with no recorded PR whose activity cannot be read runs PR
+# discovery before reporting unreadable activity: no open ready PR stays quiet,
+# an open ready PR or uncertain discovery still reports unavailable evidence,
+# and working tasks never pay a discovery call.
+test_unreadable_activity_without_pr_checks_discovery() {
+  local out before unknown='state: unknown · source: pane · harness state unavailable (unknown agy-regex)'
+  make_world unreadable-no-pr
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" scan "$MAIN" $((T0 + 600))) || fail "no-PR unreadable-activity scan failed"
+  [ -z "$out" ] || fail "unreadable activity with no open PR woke the home: $out"
+  [ ! -s "$MAIN/state/.merge-stall" ] || fail "unreadable activity with no open PR logged a stall"
+  [ "$(wc -l < "$WORLD/lookup.log" | tr -d ' ')" = 1 ] || fail "unreadable activity with no pr= did not run PR discovery once"
+
+  make_world unreadable-draft-pr
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" FM_TEST_BRANCH_URL="$URL" FM_TEST_BRANCH_DRAFT=true scan "$MAIN" $((T0 + 600))) || fail "draft-PR unreadable-activity scan failed"
+  [ -z "$out" ] || fail "unreadable activity with only a draft PR woke the home: $out"
+  [ ! -s "$MAIN/state/.merge-stall" ] || fail "unreadable activity with only a draft PR logged a stall"
+
+  make_world unreadable-open-pr
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" FM_TEST_BRANCH_URL="$URL" scan "$MAIN" $((T0 + 600))) || fail "open-PR unreadable-activity scan failed"
+  [ "$out" = "evidence unavailable: current activity unreadable for t: $unknown" ] || fail "open PR with unreadable activity gave wrong diagnostic: $out"
+  case "$out" in *'merge it now'*|*'bin/fm-pr-merge.sh'*) fail "open PR with unreadable activity authorized a merge: $out" ;; esac
+  FM_TEST_BRANCH_URL="$URL" scan "$MAIN" $((T0 + 600)) >/dev/null || fail "prior open-PR stall fixture failed"
+  before=$(cat "$MAIN/state/.merge-stall")
+  [ -n "$before" ] || fail "prior open-PR stall fixture logged no row"
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" FM_TEST_BRANCH_URL="$URL" scan "$MAIN" $((T0 + 900))) || fail "open-PR preservation scan failed"
+  [ "$out" = "evidence unavailable: current activity unreadable for t: $unknown" ] || fail "existing open PR with unreadable activity lost diagnostic: $out"
+  [ "$(cat "$MAIN/state/.merge-stall")" = "$before" ] || fail "existing open PR with unreadable activity dropped its stall row"
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" scan "$MAIN" $((T0 + 1000))) || fail "confirmed-absent PR cleanup scan failed"
+  [ -z "$out" ] || fail "confirmed-absent PR with unreadable activity still woke the home: $out"
+  [ ! -s "$MAIN/state/.merge-stall" ] || fail "confirmed-absent PR with unreadable activity kept a stale stall row"
+
+  make_world unreadable-discovery-fail
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" FM_TEST_DISCOVERY_RC=124 FM_TEST_DISCOVERY_ERROR='lookup timed out' scan "$MAIN" $((T0 + 600))) || fail "uncertain-discovery unreadable-activity scan failed"
+  [ "$out" = 'evidence unavailable: PR discovery failed for t (rc=124): lookup timed out' ] || fail "uncertain discovery with unreadable activity gave wrong diagnostic: $out"
+
+  make_world working-no-discovery
+  write_unregistered_task "$MAIN" t paused
+  out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY='state: working · source: pane · harness busy (agy-regex)' scan "$MAIN" $((T0 + 600))) || fail "working task scan failed"
+  [ -z "$out" ] || fail "working task woke the home: $out"
+  [ ! -s "$WORLD/lookup.log" ] || fail "working task invoked PR discovery"
+
+  make_world retired-no-replacement-unreadable
+  bind_mate local
+  write_unregistered_task "$MATE" child paused
+  printf 'pr=%s\n' "$URL" >> "$MATE/state/child.meta"
+  scan "$MATE" $((T0 + 1800)) >/dev/null || fail "retired-no-replacement fixture failed"
+  observe_merge "$MATE" child || fail "could not mark recorded PR merged"
+  out=$(FM_TEST_BAD_TASK=child FM_TEST_ACTIVITY="$unknown" scan "$MATE" $((T0 + 3600))) || fail "retired-no-replacement unreadable scan failed"
+  [ -z "$out" ] || fail "retired PR with no replacement PR and unreadable activity woke the home: $out"
+  [ ! -s "$MATE/state/.merge-stall" ] || fail "retired PR with no replacement PR retained its stall"
+  [ -z "$(parent_open "$MAIN/state/mate.status")" ] || fail "retired PR with no replacement PR left its parent blocker open"
+
+  pass "unreadable activity without a PR stays quiet when no open ready PR exists and keeps uncertain evidence otherwise"
+}
+
+test_unreadable_activity_without_pr_checks_discovery
 test_uncertainty_keeps_only_live_episodes
 test_gh_stderr_hint_is_not_parsed
 test_ended_pr_found_within_reminder_interval

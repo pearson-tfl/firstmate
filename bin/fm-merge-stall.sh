@@ -26,7 +26,11 @@
 #     the newest status event is `done:`, with current activity reconciled
 #     by bin/fm-crew-state.sh before either declaration is accepted; a worker
 #     reported gone (crew_state_is_worker_gone in bin/fm-classify-lib.sh) is
-#     skipped quietly rather than reported as unreadable activity;
+#     skipped quietly rather than reported as unreadable activity, and when
+#     activity is unreadable for a task with no active recorded pr= URL,
+#     branch PR discovery runs first so a task with no open ready PR stays
+#     quiet while a discovered PR or uncertain discovery still reports
+#     uncertain evidence;
 #   - bin/fm-captain-hold.sh open confirms no captain call is open on it before
 #     worker activity is read; a held answer skips worker activity and suppresses
 #     merge reminders; an unreadable answer wakes the home to repair the
@@ -400,6 +404,9 @@ judge_task() {
     'state: working '*|'state: parked '*|'state: blocked '*|'state: failed '*) return 0 ;;
     *)
       crew_state_is_worker_gone "$activity" && return 0
+      if [ -z "$url" ]; then
+        discover_pr || return 0
+      fi
       task_uncertain "current activity unreadable for $id: $activity"
       return 0
       ;;
