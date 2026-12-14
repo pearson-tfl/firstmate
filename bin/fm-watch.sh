@@ -4624,6 +4624,21 @@ lane_capacity_publish_detached() {
   LANE_CAPACITY_PID=$!
 }
 
+REPORT_DELIVERY_PID=
+REPORT_DELIVERY_NEXT=0
+report_delivery_detached() {
+  [ "$SECONDS" -ge "$REPORT_DELIVERY_NEXT" ] || return 0
+  if [ -n "$REPORT_DELIVERY_PID" ]; then
+    kill -0 "$REPORT_DELIVERY_PID" 2>/dev/null && return 0
+    wait "$REPORT_DELIVERY_PID" 2>/dev/null || triage_log 'addressed report delivery deferred; retry remains durable'
+    REPORT_DELIVERY_PID=
+  fi
+  REPORT_DELIVERY_NEXT=$((SECONDS + 90))
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-secondmate-report.sh" --deliver </dev/null >/dev/null 2>&1 &
+  REPORT_DELIVERY_PID=$!
+}
+
 RECONCILE_REQUEST_PID=
 reconcile_requests_pending() {
   local request
@@ -4856,6 +4871,10 @@ while :; do
   if reconcile_requests_pending; then
     reconcile_requests_detached
   fi
+
+  # Mechanical report delivery is detached so an offline recipient cannot
+  # delay the beacon, classification, or any other supervision work.
+  report_delivery_detached
 
   # Parent-owned secondmate pending-reply reconciliation: resolve correlated
   # parent reports, observe backend busy/idle turn completion, send one recovery

@@ -1855,8 +1855,9 @@ fm_pending_reply_mate_answered() {  # <channel> <corr_id> [inbox-dir]
 # is used; none or several open is refused, the error naming the fix. An
 # explicit <corr_id> already answered on <channel> while another request is
 # open is a stale reply and is refused. Prints the chosen corr; errors go to
-# stderr with return 1.
-fm_pending_reply_mate_reply_corr() {  # <home> <state> <channel> [corr_id] [requests-file]
+# stderr with return 1. With allow-unsolicited as the sixth argument, no open
+# request yields an empty corr (an addressed event, not an answer to a request).
+fm_pending_reply_mate_reply_corr() {  # <home> <state> <channel> [corr_id] [requests-file] [allow-unsolicited]
   local home=$1 state=$2 channel=$3 corr=${4-} requests=${5-} inbox c open='' own='' lines cnt list i line
   local answered received='' corr_answered='' n=0
   if [ -z "$requests" ]; then
@@ -1937,6 +1938,7 @@ fm_pending_reply_mate_reply_corr() {  # <home> <state> <channel> [corr_id] [requ
   case "$n" in
     1) printf '%s\n' "${open# }" ;;
     0)
+      [ "${6:-}" != allow-unsolicited ] || return 0
       printf 'error: no open marked request to answer, so this reply has no corr= and is refused; pass the corr=<id> from the request you are answering\n' >&2
       return 1
       ;;

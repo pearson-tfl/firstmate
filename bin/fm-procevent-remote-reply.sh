@@ -95,6 +95,8 @@ DOCUMENT_LOCAL_FAILURE=2
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-parent-channel-lib.sh
+. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -682,6 +684,12 @@ EOF
     || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
   cat "$status_additions" >> "$status_file" \
     || { fm_lock_release "$lock"; die "cannot append remote reply"; }
+  # Spool addressed reports before committing source identities/cursor. A
+  # partial retry re-collects by event and recipient, never by rewritten prose.
+  while IFS= read -r line || [ -n "$line" ]; do
+    fm_report_delivery_collect "$STATE" "$line" \
+      || { fm_lock_release "$lock"; die "cannot queue addressed remote report"; }
+  done < "$mirrored"
   appended=$(LC_ALL=C awk 'END { print NR + 0 }' "$status_additions") \
     || { fm_lock_release "$lock"; die "cannot count appended remote replies"; }
   cat "$source_additions" >> "$source_record" \

@@ -42,6 +42,9 @@
 #   schema=fm-task-inbox.v1
 #   at=<utc timestamp>
 #   body-terminator=1          present on records written with a synthetic final newline
+#   event-id=<16hex>          optional identity for mechanical report retries;
+#                            deduplicated by event ID and inbox recipient,
+#                            even when a producer repeats it with changed text
 #   delivery=fire-and-forget   present only when the re-ring ladder must ignore it
 #                              (it still gets one retry ring; see below)
 #   --
@@ -218,8 +221,8 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
 
 # Write one record into the next sequence slot: temp-write, then atomic
 # rename. Prints the record path. Caller must hold .seq.lock.
-_fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
-  local dir=$1 text=$2 delivery_mode=${3:-} seq tmp rec status=0
+_fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode] [event-id]
+  local dir=$1 text=$2 delivery_mode=${3:-} event_id=${4:-} seq tmp rec status=0
   seq=$(fm_task_inbox_next_seq "$dir")
   rec="$dir/$seq.msg"
   # Index a start-proof record before it exists (see the header's proof gate),
@@ -231,6 +234,7 @@ _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
   {
     printf 'schema=%s\n' "$FM_TASK_INBOX_SCHEMA"
     printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [ -z "$event_id" ] || printf 'event-id=%s\n' "$event_id"
     case "$text" in
       *$'\n') : ;;
       *) printf 'body-terminator=1\n' ;;
@@ -271,13 +275,39 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
 # secondmate request embeds a per-request correlation token in its body. The
 # local plane keeps plain fm_task_inbox_write: its outcome is synchronous, so
 # a repeated identical local steer is a deliberate new instruction.
-fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
-  local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
+fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode] [event-id]
+  local state=$1 task=$2 text=$3 delivery_mode=${4:-} event_id=${5:-} dir lock want have f rec='' status=0
   local first_line=${3%%$'\n'*} scan_dir
+  local -a event_records=()
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
+  [ -z "$event_id" ] || [[ "$event_id" =~ ^[a-f0-9]{16}$ ]] || return 1
   fm_task_inbox_lock_acquire "$lock" || return 1
+  if [ -n "$event_id" ]; then
+    # Header-only identity lookup, not a match against quoted body content.
+    for f in "$dir"/*.msg "$dir/handled"/*.msg; do
+      [ ! -L "$f" ] || { fm_lock_release "$lock"; return 1; }
+      [ ! -f "$f" ] || event_records+=("$f")
+    done
+    if [ "${#event_records[@]}" -gt 0 ]; then
+      if ! rec=$(LC_ALL=C awk -v id="$event_id" '
+        FNR == 1 { header=1 }
+        header && $0 == "--" { header=0 }
+        header && $0 == "event-id=" id { print FILENAME; exit }
+      ' "${event_records[@]}"); then
+        fm_lock_release "$lock"
+        return 1
+      fi
+    fi
+    if [ -z "$rec" ]; then
+      rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode" "$event_id") || status=1
+    fi
+    fm_lock_release "$lock"
+    [ "$status" -eq 0 ] || return 1
+    printf '%s' "$rec"
+    return 0
+  fi
   if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
     if printf '%s' "$text" > "$want"; then
       # One grep per directory replaces per-record parsing of unrelated history.

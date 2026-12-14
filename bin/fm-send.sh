@@ -2,6 +2,11 @@
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a constant doorbell through its backend endpoint, best-effort.
 # Usage: fm-send.sh <target> [--skill <name>] [--required-skill <name>]... [--resolve-key <key>]... [--fire-and-forget <delivery-id>] <text...>
+# Report-only data plane (no endpoint or model invocation):
+#   fm-send.sh --report <seat> <16hex-event-id>  # report body on stdin
+#   fm-send.sh --report-receive <seat> <16hex-event-id>  # host-local leg
+# Reports use the existing seat inbox's request-id/acknowledgement protocol;
+# bin/fm-parent-channel-lib.sh owns routing and retries.
 #   <target> may be an exact task id, a legacy fm-<id> task label resolved
 #   through this home's state/<id>.meta, or an explicit well-formed backend
 #   target (tmux session:window, herdr session:pane, or a bare Orca term_
@@ -266,6 +271,16 @@ if [ ! -d "$STATE" ]; then
   echo "error: state dir '$STATE' is missing; fm-send cannot resolve targets for FM_HOME '$FM_HOME'" >&2
   exit 1
 fi
+
+case "${1:-}" in
+  --report|--report-receive)
+    [ "$#" -eq 3 ] || { echo 'error: report mode requires seat and event id' >&2; exit 2; }
+    # shellcheck source=bin/fm-parent-channel-lib.sh
+    . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+    fm_report_delivery_send "$1" "$2" "$3"
+    exit $?
+    ;;
+esac
 
 # Pending replies load the backend, marker, classifier, and timeout helpers.
 # Reuse those imports before loading the control and inbox helpers.

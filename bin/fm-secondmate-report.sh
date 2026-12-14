@@ -16,6 +16,8 @@
 # proof gate owned by bin/fm-required-skill-lib.sh; the refusal names the exact
 # helper call. Proof lines go through this
 # helper as `working` notes and never answer the request.
+# An addressed report with --to may also publish without an open request; it
+# then carries an event ID, not an invented request correlation.
 #
 # The write destination is mechanical: this helper never takes a status path.
 # It resolves the parent channel through fm_parent_channel_destination
@@ -27,6 +29,11 @@
 # Usage:
 #   fm-secondmate-report.sh <verb> [corr_id] <note...>
 #   fm-secondmate-report.sh --doc <verb> [corr_id] <doc-path> <note...>
+#   fm-secondmate-report.sh --to <seat[,seat...]> [--event-id <16hex>] <verb> [corr_id] <note...>
+#   fm-secondmate-report.sh --deliver
+# --to writes fixed [to=...] and [event=...] fields on the parent report.
+# --event-id preserves the identity on a producer retry; otherwise one is minted.
+# --deliver runs the bounded mechanical retry pass, without invoking an agent.
 #
 # Examples:
 #   fm-secondmate-report.sh done "audit clean"
@@ -48,14 +55,40 @@ usage() {
 Usage:
   fm-secondmate-report.sh <verb> [corr_id] <note...>
   fm-secondmate-report.sh --doc <verb> [corr_id] <doc-path> <note...>
+  fm-secondmate-report.sh --to <seat[,seat...]> [--event-id <16hex>] <verb> [corr_id] <note...>
+  fm-secondmate-report.sh --deliver
 EOF
   exit 2
 }
 
+if [ "${1:-}" = --deliver ]; then
+  [ "$#" -eq 1 ] && [ -n "$CALLER_FM_HOME" ] || usage
+  fm_report_delivery_tick "$CALLER_FM_HOME" "${FM_STATE_OVERRIDE:-$CALLER_FM_HOME/state}"
+  exit $?
+fi
+
+case "${1:-}" in
+  --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+esac
+
 DOC_MODE=0
-if [ "${1:-}" = "--doc" ]; then
-  DOC_MODE=1
-  shift
+TO=
+EVENT=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --doc) DOC_MODE=1; shift ;;
+    --to)
+      [ "$#" -ge 2 ] || usage
+      fm_report_delivery_recipients_valid "$2" || { echo 'error: invalid --to seats' >&2; exit 1; }
+      TO=$2; shift 2 ;;
+    --event-id) [ "$#" -ge 2 ] || usage; EVENT=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+if [ -n "$TO$EVENT" ]; then
+  fm_report_delivery_recipients_valid "$TO" || { echo 'error: invalid --to seats' >&2; exit 1; }
+  [ -n "$EVENT" ] || EVENT=$(fm_pending_reply_new_id)
+  [[ "$EVENT" =~ ^[a-f0-9]{16}$ ]] || { echo 'error: --event-id must be 16 lowercase hex characters' >&2; exit 1; }
 fi
 
 [ $# -ge 2 ] || usage
@@ -112,7 +145,7 @@ INBOX=$(fm_pending_reply_mate_inbox_dir "$HOME_DIR" "$STATE_DIR") || INBOX=
 REQUESTS=$(mktemp "${TMPDIR:-/tmp}/fm-mate-requests.XXXXXX") || exit 1
 trap 'rm -f "$REQUESTS"' EXIT
 [ -z "$INBOX" ] || fm_pending_reply_mate_requests "$INBOX" > "$REQUESTS"
-CORR=$(fm_pending_reply_mate_reply_corr "$HOME_DIR" "$STATE_DIR" "$DESTINATION" "$CORR" "$REQUESTS") || exit 1
+CORR=$(fm_pending_reply_mate_reply_corr "$HOME_DIR" "$STATE_DIR" "$DESTINATION" "$CORR" "$REQUESTS" "${TO:+allow-unsolicited}") || exit 1
 # A request that named required skills takes no done until the channel says
 # how each shaped the work (bin/fm-required-skill-lib.sh owns the gate).
 if [ "$VERB" = "done" ]; then
@@ -136,4 +169,11 @@ else
   NOTE=$*
   printf -v line '%s [%s]: %s (via-helper)' "$VERB" "$token" "$NOTE"
 fi
-printf '%s\n' "$(status_stamp_line "$line")" >> "$DESTINATION"
+if [ -n "$TO" ]; then
+  if [ -z "$CORR" ]; then
+    line="$VERB [to=$TO] [event=$EVENT]:${line#*:}"
+  else
+    line="${line%%:*} [to=$TO] [event=$EVENT]:${line#*:}"
+  fi
+fi
+fm_parent_channel_append_once "$DESTINATION" "$(status_stamp_line "$line")"
