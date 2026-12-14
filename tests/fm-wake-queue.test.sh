@@ -4211,6 +4211,113 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed each pass, preserved, and never failed over"
 }
 
+test_secondmate_liveness_tick_defers_single_remote_unreadable_and_alerts_on_second() {
+  local dir state pid waited
+
+  setup_remote_unreadable_case() {  # <case-name> <replies-with-newlines>
+    local d s
+    d=$(make_secondmate_liveness_case "$1")
+    s="$d/state"
+    rm -f "$s/sm1.meta"
+    cat > "$s/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=herdr
+remote_herdr_session=fm-remote
+remote_target=fm-remote:w1:p1
+home=/remote/rsm1-home
+EOF
+    cat > "$d/data/secondmates.md" <<EOF
+- rsm1 - Remote mate (host: lab-host; root: /remote/root; home: /remote/rsm1-home; scope: remote work; projects: alpha; added 2026-01-01)
+EOF
+    cat > "$d/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_TEST_BOT_LOG:?}"
+SH
+    chmod +x "$d/fakebin/orca-ide"
+    cat > "$d/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+idx=0
+[ ! -f "${FM_FAKE_SSH_IDX:?}" ] || idx=$(cat "$FM_FAKE_SSH_IDX")
+idx=$((idx + 1))
+printf '%s\n' "$idx" > "$FM_FAKE_SSH_IDX"
+reply=$(sed -n "${idx}p" "${FM_FAKE_SSH_SCRIPT:?}")
+[ -n "$reply" ] || reply=$(tail -n 1 "$FM_FAKE_SSH_SCRIPT")
+printf '%s\n' "$reply"
+exit 0
+SH
+    chmod +x "$d/fakebin/ssh"
+    printf '%b' "$2" > "$d/script"
+    : > "$d/ssh.log"
+    printf '%s\n' "$d"
+  }
+
+  # Leg 1 (transient): tick 1 returns unreadable (deferred), tick 2 returns alive
+  # (clears strike). Watcher must stay quiet with zero wakes and zero bot alerts.
+  dir=$(setup_remote_unreadable_case liveness-remote-unreadable-transient 'unreadable\nalive\n')
+  state="$dir/state"
+  run_liveness_leg "$dir" transient FM_SSH_BIN="$dir/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_SSH_IDX="$dir/idx" \
+    FM_FAKE_SSH_SCRIPT="$dir/script" FM_TEST_BOT_LOG="$dir/bot.log"
+  pid=$LIVENESS_PID
+  waited=0
+  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 2 ] && [ "$waited" -lt 120 ] && is_live_non_zombie "$pid"; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  sleep 0.5
+  is_live_non_zombie "$pid" \
+    || fail "a single transient unreadable remote read woke the watcher: $(cat "$dir/watch-transient.out" "$dir/watch-transient.err")"
+  kill_liveness_leg "$pid"
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -ge 2 ] \
+    || fail "transient leg did not reach its second liveness tick: $(cat "$dir/ssh.log")"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "a single transient unreadable read queued a wake: $(cat "$state/.wake-queue")"
+  [ ! -e "$dir/bot.log" ] || fail "a single transient unreadable read sent bot mail"
+  [ ! -e "$state/.secondmate-unreadable-rsm1" ] \
+    || fail "a subsequent alive tick did not clear the unreadable strike marker"
+  assert_grep 'remote endpoint state is unreadable on lab-host (first unreadable read' \
+    "$state/.watch-triage.log" "triage log must record the deferred first unreadable read"
+
+  # Leg 2 (persistent): two consecutive unreadable ticks alert main and bot once.
+  dir=$(setup_remote_unreadable_case liveness-remote-unreadable-persistent 'unreadable\nunreadable\n')
+  state="$dir/state"
+  run_liveness_leg "$dir" persistent FM_SSH_BIN="$dir/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_SSH_IDX="$dir/idx" \
+    FM_FAKE_SSH_SCRIPT="$dir/script" FM_TEST_BOT_LOG="$dir/bot.log"
+  pid=$LIVENESS_PID
+  wait_for_exit "$pid" 120 \
+    || { kill_liveness_leg "$pid"; fail "two consecutive unreadable ticks never woke main: $(cat "$dir/watch-persistent.out" "$dir/watch-persistent.err")"; }
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -eq 2 ] \
+    || fail "persistent unreadable should wake on the second tick, got $(wc -l < "$dir/ssh.log" | tr -d ' ') probes"
+  assert_grep 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' \
+    "$dir/watch-persistent.out" "second consecutive unreadable tick must surface the recovery alert"
+  [ "$(wc -l < "$dir/bot.log" 2>/dev/null | tr -d ' ')" = 1 ] \
+    || fail "second consecutive unreadable tick must deliver one bot alert"
+
+  # Leg 3 (cross-caller continuity): a first unreadable strike recorded by an
+  # earlier bootstrap sweep causes the watcher's very first unreadable tick to alert.
+  dir=$(setup_remote_unreadable_case liveness-remote-unreadable-handoff 'unreadable\n')
+  state="$dir/state"
+  printf '%s\n' "$(date +%s)" > "$state/.secondmate-unreadable-rsm1"
+  run_liveness_leg "$dir" handoff FM_SSH_BIN="$dir/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_SSH_IDX="$dir/idx" \
+    FM_FAKE_SSH_SCRIPT="$dir/script" FM_TEST_BOT_LOG="$dir/bot.log"
+  pid=$LIVENESS_PID
+  wait_for_exit "$pid" 120 \
+    || { kill_liveness_leg "$pid"; fail "second consecutive unreadable across bootstrap->watcher never woke main"; }
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -eq 1 ] \
+    || fail "cross-caller second strike should wake on the watcher's first tick"
+  assert_grep 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' \
+    "$dir/watch-handoff.out" "cross-caller second strike must surface the recovery alert"
+
+  pass "watch liveness: a single remote unreadable read defers, alive clears it, and a second consecutive failure alerts"
+}
+
 test_secondmate_mid_turn_defers_missing_watcher_alarm() {
   local dir home pid
   dir=$(make_secondmate_liveness_case liveness-busy-no-beat)
@@ -4452,3 +4559,4 @@ test_secondmate_liveness_tick_bounds_lifecycle_hold stale
 test_secondmate_liveness_tick_bounds_lifecycle_hold unreadable
 test_secondmate_liveness_tick_survives_bot_alert_outage
 test_secondmate_liveness_tick_preserves_unreachable_remote
+test_secondmate_liveness_tick_defers_single_remote_unreadable_and_alerts_on_second

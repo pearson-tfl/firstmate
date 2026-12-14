@@ -46,9 +46,10 @@
 #          copies; no-op/current and successful updates stay quiet.
 #          SECONDMATE_LIVENESS lines report only actionable failures from the
 #          recovery-grade state owned by bin/fm-backend.sh's
-#          fm_backend_agent_state: skipped distinguishes an existing ambiguous
-#          process, an unreadable target, and an unverified backend; respawn
-#          failed names whether the endpoint was missing or agent-less.
+#          fm_backend_agent_state (with deferral rules owned by
+#          bin/fm-secondmate-liveness-lib.sh): skipped distinguishes an existing
+#          ambiguous process, an unreadable target, and an unverified backend;
+#          respawn failed names whether the endpoint was missing or agent-less.
 #          Already-live and successfully relaunched secondmates are silent
 #          unless FM_BOOTSTRAP_VERBOSE_FACTS=1 requests BOOTSTRAP_INFO facts.
 #          A TANGLE line means the firstmate primary checkout (FM_ROOT) is stranded
@@ -853,6 +854,12 @@ secondmate_liveness_one() {  # <meta> <id>
   if ! fm_secondmate_liveness_observe_host; then
     fm_secondmate_liveness_unlock "$id"
     echo "SECONDMATE_LIVENESS: secondmate $id: machine recovery episode could not be rearmed"
+    return 0
+  fi
+  if fm_secondmate_liveness_unreadable_check "$id"; then
+    [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] \
+      || echo "BOOTSTRAP_INFO: secondmate $id skipped: $FM_SM_LIVE_REASON (first unreadable read; deferring alert)"
+    fm_secondmate_liveness_unlock "$id"
     return 0
   fi
   case "$FM_SM_LIVE_STATUS" in

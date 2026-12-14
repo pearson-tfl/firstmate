@@ -1587,6 +1587,242 @@ SH
   pass "poll probe: missing Claude and agy Orca seats are relaunched only when Orca proves their terminal gone"
 }
 
+# --- remote unreadable consecutive-failure gate ------------------------------
+# A single transient remote unreadable read (e.g. Herdr's startup placeholder
+# agent_status=unknown during a host-local rotation) must not immediately wake
+# main or alert bot:firstmate. Two consecutive unreadable reads alert once per
+# episode until a healthy probe rearms both; proven unreachable hosts (ssh 255)
+# and dead/missing seats still act or alert on the first check.
+make_remote_sweep_world() {  # <name>
+  local name=$1 w fb tmuxfb
+  w=$(make_remote_probe_world "$name")
+  touch "$w/home/state/.last-watcher-beat"
+  printf 'codex\n' > "$w/home/config/crew-harness"
+  fb=$(make_toolchain "$w/tools")
+  tmuxfb=$(make_liveness_tmux "$w/tmux")
+  cat > "$fb/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_TEST_BOT_LOG:?}"
+SH
+  chmod +x "$fb/orca-ide"
+  # Decode fm-on.sh's base64 NUL-delimited argv portably (Linux --decode / macOS -D)
+  # so doctor, route, and state calls each get their exact scripted response.
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+argv_b64="${@: -1}"
+decoded=$(printf '%s' "$argv_b64" | { base64 --decode 2>/dev/null || base64 -D 2>/dev/null; } | tr '\0' ' ')
+case "$decoded" in
+  *"fm-remote-doctor.sh"*)
+    [ "${FM_FAKE_DOCTOR_RC:-0}" -eq 0 ] || exit "$FM_FAKE_DOCTOR_RC"
+    printf 'ok: remote second-mate readiness confirmed on this host\n'
+    exit 0 ;;
+  *"fm-remote-secondmate-control.sh route "*)
+    printf 'schema=fm-remote-secondmate-control.v1\nbackend=%s\ntarget=fm-remote:w1:p1\nherdr_session=fm-remote\nharness=claude\nmodel=\neffort=\n' \
+      "${FM_FAKE_ROUTE_BACKEND:-herdr}"
+    exit 0 ;;
+  *"fm-remote-secondmate-control.sh state "*)
+    [ -z "${FM_FAKE_REMOTE_REPLY:-}" ] || printf '%s\n' "$FM_FAKE_REMOTE_REPLY"
+    exit "${FM_FAKE_REMOTE_RC:-0}" ;;
+  *"fm-remote-secondmate-control.sh launch "*)
+    printf 'schema=fm-remote-secondmate-control.v1\nbackend=herdr\ntarget=fm-remote:w1:p2\nherdr_session=fm-remote\nharness=claude\nmodel=\neffort=\n'
+    exit "${FM_FAKE_LAUNCH_RC:-0}" ;;
+esac
+exit 0
+SH
+  chmod +x "$w/fakebin/ssh"
+  printf '%s|%s:%s\n' "$w" "$tmuxfb" "$fb"
+}
+
+run_remote_bootstrap() {  # <w> <toolpath> [extra env...]
+  local w=$1 toolpath=$2; shift 2
+  PATH="$toolpath:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w/home" \
+    FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$w/ssh.log" FM_TMUX_CALL_LOG="$w/tmux.log" \
+    FM_TEST_BOT_LOG="$w/bot.log" \
+    env -u ORCA_CLI_COMMAND "$@" "$ROOT/bin/fm-bootstrap.sh" 2>&1
+}
+
+test_remote_unreadable_defers_first_and_alerts_on_second_consecutive_sweep() {
+  local spec w tp out wakes bots
+
+  # Case 1: single transient unreadable -> alive -> unreadable stays quiet on both
+  # non-consecutive flakes, and verbose mode still explains the first deferral.
+  spec=$(make_remote_sweep_world remote-unreadable-transient)
+  w=${spec%%|*}; tp=${spec#*|}
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable FM_BOOTSTRAP_VERBOSE_FACTS=1)
+  assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: remote endpoint state is unreadable on lab-host" \
+    "first unreadable remote read must not raise a liveness alert"
+  assert_contains "$out" "BOOTSTRAP_INFO: secondmate rsm1 skipped: remote endpoint state is unreadable on lab-host" \
+    "verbose bootstrap should note the deferred first unreadable read"
+  [ ! -s "$w/home/state/.wake-queue" ] \
+    || fail "first unreadable remote read must not queue a wake: $(cat "$w/home/state/.wake-queue")"
+  [ ! -e "$w/bot.log" ] || fail "first unreadable remote read must not notify bot:firstmate"
+
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=alive)
+  [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] \
+    || fail "an alive probe must clear the prior unreadable strike marker"
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "recovery to alive must not queue a wake"
+
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable)
+  assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: remote endpoint state is unreadable on lab-host" \
+    "a fresh unreadable read after an alive check must defer again"
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "non-consecutive unreadable reads must not alert"
+  [ ! -e "$w/bot.log" ] || fail "non-consecutive unreadable reads must not notify bot:firstmate"
+
+  # Case 2: two consecutive unreadable reads alert once, a third deduplicates,
+  # alive rearms both markers, and a later single unreadable defers again.
+  spec=$(make_remote_sweep_world remote-unreadable-persistent)
+  w=${spec%%|*}; tp=${spec#*|}
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable)
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "first persistent unreadable must defer"
+  [ ! -e "$w/bot.log" ] || fail "first persistent unreadable must not alert bot"
+
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable)
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: remote endpoint state is unreadable on lab-host" \
+    "second consecutive unreadable remote read must emit the liveness skip diagnostic"
+  wakes=$(grep -cF 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "second consecutive unreadable read must queue one wake, got $wakes: $(cat "$w/home/state/.wake-queue" 2>/dev/null)"
+  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
+  [ "$bots" = 1 ] || fail "second consecutive unreadable read must notify bot:firstmate once, got ${bots:-0}"
+
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable >/dev/null
+  wakes=$(grep -cF 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "third consecutive unreadable read must stay deduplicated, got $wakes"
+  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
+  [ "$bots" = 1 ] || fail "third consecutive unreadable read must not duplicate bot mail, got ${bots:-0}"
+
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=alive >/dev/null
+  [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] || fail "alive must clear the unreadable marker after an escalated episode"
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable >/dev/null
+  wakes=$(grep -cF 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "first unreadable after recovery must defer again, got $wakes"
+
+  # Case 3: non-255 remote probe error ("remote endpoint probe unreadable") also
+  # defers on first occurrence and alerts on second consecutive failure.
+  spec=$(make_remote_sweep_world remote-probe-unreadable)
+  w=${spec%%|*}; tp=${spec#*|}
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_RC=1 >/dev/null
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "first non-255 remote probe failure must defer"
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_RC=1)
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: remote endpoint probe unreadable on lab-host" \
+    "second consecutive non-255 probe failure must alert"
+  wakes=$(grep -cF 'remote endpoint probe unreadable on lab-host' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "second consecutive probe failure must queue one wake, got $wakes"
+
+  # Case 4: proven unreachable host (ssh 255) and unsafe symlink strike marker
+  # alert on the FIRST check; dead/missing clears a prior strike and acts immediately.
+  spec=$(make_remote_sweep_world remote-unreachable-immediate)
+  w=${spec%%|*}; tp=${spec#*|}
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_RC=255 >/dev/null
+  wakes=$(grep -cF 'secondmate machine lab-host unreachable' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "ssh exit 255 must alert on the first check, got $wakes"
+
+  spec=$(make_remote_sweep_world remote-unsafe-strike-marker)
+  w=${spec%%|*}; tp=${spec#*|}
+  ln -s "$w/dangling" "$w/home/state/.secondmate-unreadable-rsm1"
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable)
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: remote endpoint state is unreadable on lab-host" \
+    "a symlink strike marker must fail closed and alert on the first check"
+  wakes=$(grep -cF 'remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "unsafe strike marker must fail closed into a wake, got $wakes"
+
+  spec=$(make_remote_sweep_world remote-unreadable-then-dead)
+  w=${spec%%|*}; tp=${spec#*|}
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable >/dev/null
+  [ -f "$w/home/state/.secondmate-unreadable-rsm1" ] || fail "first unreadable read must leave its strike marker"
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=dead FM_FAKE_LAUNCH_RC=1)
+  [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] \
+    || fail "a readable dead verdict must clear the prior unreadable strike marker"
+  assert_contains "$out" "respawn failed after remote endpoint dead on its configured host" \
+    "a dead remote seat must act immediately on its first dead check"
+
+  # Case 5: captain stop clears a regular unreadable strike marker, and an
+  # unremovable directory at that marker path never aborts the remote stop.
+  spec=$(make_remote_sweep_world remote-stop-clears-strike)
+  w=${spec%%|*}; tp=${spec#*|}
+  printf '%s\n' "$(date +%s)" > "$w/home/state/.secondmate-unreadable-rsm1"
+  : > "$w/ssh.log"
+  out=$(FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$w/ssh.log" "$ROOT/bin/fm-secondmate-stop.sh" rsm1 2>&1) \
+    || fail "stopping a remote mate with a regular unreadable strike marker failed: $out"
+  [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] \
+    || fail "fm-secondmate-stop.sh did not clear the unreadable strike marker"
+  [ "$(wc -l < "$w/ssh.log" | tr -d ' ')" -eq 1 ] \
+    || fail "fm-secondmate-stop.sh did not issue the remote stop call"
+
+  spec=$(make_remote_sweep_world remote-stop-dir-strike)
+  w=${spec%%|*}; tp=${spec#*|}
+  mkdir "$w/home/state/.secondmate-unreadable-rsm1"
+  : > "$w/ssh.log"
+  if out=$(FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" FM_SSH_BIN="$w/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$w/ssh.log" "$ROOT/bin/fm-secondmate-stop.sh" rsm1 2>&1); then
+    fail "fm-secondmate-stop.sh must report failure when the strike marker cannot be cleared: $out"
+  fi
+  [ "$(wc -l < "$w/ssh.log" | tr -d ' ')" -eq 1 ] \
+    || fail "an unremovable strike marker directory aborted the remote stop before calling ssh"
+  assert_contains "$out" "could not be cleared" \
+    "an unremovable strike marker must report the cleanup failure after stopping"
+
+  # Case 6: Orca remote secondmate follows the same consecutive-unreadable rule
+  # (first unreadable defers, alive resets, second consecutive alerts; dead alerts immediately).
+  spec=$(make_remote_sweep_world remote-orca-unreadable)
+  w=${spec%%|*}; tp=${spec#*|}
+  cat > "$w/home/state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=orca
+remote_orca_environment=lab-host
+remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001
+remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001
+home=/remote/rsm1-home
+EOF
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable FM_FAKE_ROUTE_BACKEND=orca)
+  assert_not_contains "$out" "Orca remote endpoint is unreadable on lab-host" \
+    "first unreadable Orca remote read must defer"
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "first unreadable Orca remote read must not queue a wake"
+  [ ! -e "$w/bot.log" ] || fail "first unreadable Orca remote read must not notify bot:firstmate"
+
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=alive FM_FAKE_ROUTE_BACKEND=orca >/dev/null
+  [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] \
+    || fail "alive Orca remote probe must clear the unreadable strike marker"
+
+  run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable FM_FAKE_ROUTE_BACKEND=orca >/dev/null
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "first unreadable Orca remote read after alive reset must defer"
+
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable FM_FAKE_ROUTE_BACKEND=orca)
+  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate rsm1: skipped: Orca remote endpoint is unreadable on lab-host; it is not relaunched onto Herdr" \
+    "second consecutive unreadable Orca remote read must alert"
+  wakes=$(grep -cF 'Orca remote endpoint is unreadable on lab-host; it is not relaunched onto Herdr' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "second consecutive unreadable Orca remote read must queue one wake, got $wakes"
+  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
+  [ "$bots" = 1 ] || fail "second consecutive unreadable Orca remote read must notify bot:firstmate once, got ${bots:-0}"
+
+  spec=$(make_remote_sweep_world remote-orca-dead-immediate)
+  w=${spec%%|*}; tp=${spec#*|}
+  cat > "$w/home/state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=orca
+remote_orca_environment=lab-host
+remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001
+remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001
+home=/remote/rsm1-home
+EOF
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=dead FM_FAKE_ROUTE_BACKEND=orca)
+  assert_contains "$out" "Orca remote endpoint is dead on lab-host; it is not relaunched onto Herdr" \
+    "a dead Orca remote seat must alert on its first check"
+  wakes=$(grep -cF 'Orca remote endpoint is dead on lab-host; it is not relaunched onto Herdr' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "dead Orca remote seat must queue one wake on first check, got $wakes"
+
+  pass "sweep: single transient remote unreadable defers; second consecutive, unreachable, dead, and unsafe markers alert"
+}
+
 test_tmux_agent_state_classifies
 test_tmux_agent_state_rejects_malformed_targets_before_probe
 test_herdr_agent_state_preserves_husk_classifier
@@ -1621,5 +1857,6 @@ test_remote_orca_full_probe_accepts_orca_route
 test_remote_poll_probe_unreachable_preserves_route
 test_remote_probe_asks_a_down_host_once_per_pass
 test_orca_missing_seat_relaunches_only_when_proven_gone
+test_remote_unreadable_defers_first_and_alerts_on_second_consecutive_sweep
 
 echo "# all fm-secondmate-liveness tests passed"

@@ -2582,7 +2582,7 @@ if [ "$KIND" = secondmate ]; then
   # park marker that holds it down at session start; a wake that then fails
   # leaves the mate to ordinary liveness recovery, which is what was asked for.
   [ "$PREFLIGHT_SECONDMATE" -eq 1 ] \
-    || rm -f "$STATE/.secondmate-stopped-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+    || rm -f "$STATE/.secondmate-stopped-$ID" "$STATE/.secondmate-relaunch-bound-$ID" "$STATE/.secondmate-unreadable-$ID"
   if spawn_remote_secondmate "$ID"; then
     exit 0
   else

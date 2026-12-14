@@ -43,6 +43,8 @@ META="$STATE/$ID.meta"
 
 printf '%s\tcaptain\n' "$(date +%s)" > "$STATE/.secondmate-stopped-$ID" \
   || die "could not write the captain-stop record for $ID"
+unreadable_clear_rc=0
+rm -f "$STATE/.secondmate-unreadable-$ID" 2>/dev/null || unreadable_clear_rc=1
 
 rc=0
 if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
@@ -82,4 +84,5 @@ else
   esac
 fi
 [ "$rc" -eq 0 ] || die "secondmate $ID did not confirm its stop (exit $rc); it stays recorded as stopped, so liveness will not relaunch it - rerun this command to retry, or wake it with bin/fm-spawn.sh $ID --secondmate"
+[ "$unreadable_clear_rc" -eq 0 ] || die "secondmate $ID stopped, but $STATE/.secondmate-unreadable-$ID could not be cleared"
 echo "stopped: $ID (wake with bin/fm-spawn.sh $ID --secondmate)"

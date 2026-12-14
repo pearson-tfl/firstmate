@@ -27,6 +27,22 @@
 # live one - and an unreachable remote host is never evidence of death, so a
 # remote route is never replaced by a local endpoint.
 #
+# Transient remote unreadability: Herdr registers a newly started or rotating
+# agent with placeholder `agent_status=unknown` until a lifecycle status settles
+# (which `fm_backend_herdr_agent_state` reports as `unreadable`), and a single
+# non-transport remote probe error can also happen transiently. A remote probe
+# returning `unreadable` (or non-255 failure) sets FM_SM_LIVE_UNREADABLE_REMOTE=1.
+# Callers holding fm_secondmate_liveness_lock call
+# fm_secondmate_liveness_unreadable_check: any non-unreadable probe clears the
+# strike marker and returns 1 (normal handling); the first remote unreadable
+# read records state/.secondmate-unreadable-<id> and returns 0 so callers defer
+# alerting without touching the endpoint; a second consecutive unreadable read
+# (or an unsafe/unwritable marker) fails closed and returns 1 so callers alert
+# as usual. Any readable verdict (alive, dead, missing, unreachable, ambiguous,
+# unverified), captain stop, wake, or teardown clears the strike marker so
+# proven dead/missing seats and unreachable hosts still act or alert on the
+# first check and non-consecutive blips stay quiet.
+#
 # Replacement relaunch goes through `bin/fm-spawn.sh <id> --secondmate` with
 # FM_SPAWN_NO_GUARD=1, the same guarded path every recovery uses. That path
 # re-resolves placement from the task's own metadata and registry route, so a
@@ -277,10 +293,51 @@ fm_secondmate_liveness_healthy() {  # <id>
   local lock="$STATE/.secondmate-alert-$1.lock" rc=0
   fm_sm_live_require_locks || return 1
   fm_lock_acquire_wait_bounded "$lock" 5 || return 1
-  rm -f "$STATE/.secondmate-down-noted-$1" || rc=1
+  rm -f "$STATE/.secondmate-down-noted-$1" "$STATE/.secondmate-unreadable-$1" || rc=1
   fm_bot_alert_clear "secondmate-$1" || rc=1
   fm_lock_release "$lock" || rc=1
   return "$rc"
+}
+
+# Record one consecutive transient remote-unreadable probe for <id>.
+# Returns 0 on the first unreadable read so callers defer alerting until a
+# second consecutive failure; returns 1 on a second (or later) consecutive
+# unreadable read, or when the marker is unsafe or cannot be written (failing
+# closed so a broken marker can never silence alerts). Caller must hold
+# fm_secondmate_liveness_lock for <id>.
+fm_secondmate_liveness_unreadable_defer() {  # <id>
+  local marker="$STATE/.secondmate-unreadable-$1" tmp
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    return 1
+  fi
+  [ -d "$STATE" ] && [ ! -L "$STATE" ] || return 1
+  tmp=$(umask 077; mktemp "$STATE/.secondmate-unreadable-$1.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$(date +%s)" > "$tmp" 2>/dev/null && ln "$tmp" "$marker" 2>/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+fm_secondmate_liveness_unreadable_clear() {  # <id>
+  local marker="$STATE/.secondmate-unreadable-$1"
+  [ -e "$marker" ] || [ -L "$marker" ] || return 0
+  rm -f "$marker"
+}
+
+# Shared consecutive-unreadable gate for callers holding
+# fm_secondmate_liveness_lock <id> after fm_secondmate_liveness_probe.
+# Clears any prior strike on non-unreadable probes and returns 1 so normal
+# handling runs; on a remote unreadable probe returns 0 on the first strike
+# (deferring the alert) and 1 on the second consecutive strike or an
+# unsafe/unwritable marker (failing closed so callers alert).
+fm_secondmate_liveness_unreadable_check() {  # <id>
+  if [ "${FM_SM_LIVE_UNREADABLE_REMOTE:-0}" != 1 ]; then
+    fm_secondmate_liveness_unreadable_clear "$1" || true
+    return 1
+  fi
+  fm_secondmate_liveness_unreadable_defer "$1"
 }
 
 fm_sm_live_first_line() {
@@ -331,6 +388,11 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_LINE    verbose already-live line body, on alive
 #   FM_SM_LIVE_UNREACHABLE_HOST / FM_SM_LIVE_REACHABLE_HOST
 #                     transport evidence consumed by alert/observe_host
+#   FM_SM_LIVE_UNREADABLE_REMOTE
+#                     1 when a remote state probe returned unreadable (or a
+#                     non-255 probe failure); callers pass every probe through
+#                     fm_secondmate_liveness_unreadable_check to defer the first
+#                     strike and clear it on any non-unreadable read
 #
 # `silent` means the meta records no endpoint at all - that shape is owned by
 # secondmate-provisioning recovery, not liveness; callers must alert main.
@@ -341,7 +403,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
-  FM_SM_LIVE_UNREACHABLE_HOST='' FM_SM_LIVE_REACHABLE_HOST=''
+  FM_SM_LIVE_UNREACHABLE_HOST='' FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREADABLE_REMOTE=0
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] || { FM_SM_LIVE_STATUS=silent; return 0; }
@@ -388,6 +450,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       return 0
     fi
     if [ "$remote_rc" -ne 0 ]; then
+      FM_SM_LIVE_UNREADABLE_REMOTE=1
       FM_SM_LIVE_REASON="remote endpoint probe unreadable on $remote_host"
       return 0
     fi
@@ -424,6 +487,10 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
           ;;
         ambiguous)
           FM_SM_LIVE_REASON="remote endpoint state is ambiguous on $remote_host"
+          ;;
+        unreadable)
+          FM_SM_LIVE_UNREADABLE_REMOTE=1
+          FM_SM_LIVE_REASON="Orca remote endpoint is $agent_state on $remote_host; it is not relaunched onto Herdr"
           ;;
         *)
           FM_SM_LIVE_REASON="Orca remote endpoint is $agent_state on $remote_host; it is not relaunched onto Herdr"
@@ -462,7 +529,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         FM_SM_LIVE_CAUSE="remote endpoint $agent_state on its configured host"
         FM_SM_LIVE_WHERE="host=$remote_host"
         ;;
-      ambiguous|unreadable|unverified)
+      unreadable)
+        FM_SM_LIVE_UNREADABLE_REMOTE=1
+        FM_SM_LIVE_REASON="remote endpoint state is $agent_state on $remote_host"
+        ;;
+      ambiguous|unverified)
         FM_SM_LIVE_REASON="remote endpoint state is $agent_state on $remote_host"
         ;;
       *)

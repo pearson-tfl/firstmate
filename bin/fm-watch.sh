@@ -1947,9 +1947,9 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # probe rules, the kill ordering, and the guarded relaunch). On a bounded
 # cadence each registered mate's recorded endpoint is probed once; only a
 # recovery-grade `dead` or `missing` verdict relaunches, every relaunch
-# (success or failure) becomes exactly one durable `check` wake row, and every
-# inability to recover alerts main once per unhealthy episode through the
-# shared liveness library. The tick finishes every mate's
+# (success or failure) becomes exactly one durable `check` wake row, and
+# unavailable recovery follows bin/fm-secondmate-liveness-lib.sh's deferral
+# and once-per-episode alert contract. The tick finishes every mate's
 # bounded recovery before it wakes once on the first outcome; the drain
 # surfaces every queued row. A mate that keeps
 # dying is parked after SECONDMATE_LIVENESS_MAX_ATTEMPTS ledgered attempts
@@ -1962,8 +1962,8 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # preceded by an emergency captain-inbox note in this home (fm-inbox.sh note),
 # so the down mate reaches the captain at detection without anyone noticing
 # it; a live probe ends the episode. bin/fm-secondmate-liveness-lib.sh owns
-# which lock holds defer silently. Other unavailable outcomes alert main once,
-# with no repeat until a positive healthy probe.
+# which lock holds and first remote unreadable reads defer silently, and the
+# once-per-episode alert contract for every other unavailable outcome.
 # A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
 # secondmate_alert_bot_pending <id>: after a failed fm_secondmate_liveness_alert,
 # succeed (with a triage line) when only the bot:firstmate send failed. Main has
@@ -2010,6 +2010,11 @@ secondmate_liveness_tick() {
       fm_secondmate_liveness_unlock "$id"
       echo "watcher: secondmate $id: machine recovery episode could not be rearmed" >&2
       failed=1
+      continue
+    fi
+    if fm_secondmate_liveness_unreadable_check "$id"; then
+      triage_log "secondmate $id liveness: $FM_SM_LIVE_REASON (first unreadable read; deferring alert)"
+      fm_secondmate_liveness_unlock "$id"
       continue
     fi
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
