@@ -80,11 +80,12 @@ test_addressed_status_relay_live() (
       before_log=$(awk 'END { print NR+0 }' "$fm/state/.supervision-host.log") || fail "relay: unreadable host log"
     fi
   }
-  relay_settled() {  # <corr> <key>: match a new source outcome to its finished turn
+  relay_settled() {  # <endpoint>: match a new source outcome to its finished turn
     local wake
-    relay_outcome=$(jq -sc --arg corr "$1" --arg key "$2" --argjson seq "$before_seq" '
-      [.[] | select(.seq > $seq and .task == "vcsehetzner")
-        | select((.wake + .summary | contains($corr)) or (.wake + .summary | contains($key)))]
+    relay_outcome=$(jq -sc --arg wake "signal: $fm/state/vcsehetzner.status" \
+      --argjson endpoint "$1" --argjson seq "$before_seq" '
+      [.[] | select(.seq > $seq and .task == "vcsehetzner" and
+        .wake == $wake and .statusEndpoint == $endpoint)]
       | last // empty' "$fm/state/branch-outcomes.jsonl" 2>/dev/null) || return 1
     [ -n "$relay_outcome" ] || return 1
     wake=$(printf '%s\n' "$relay_outcome" | jq -r '.wake') || return 1
@@ -93,9 +94,10 @@ test_addressed_status_relay_live() (
       END { exit !found }' "$fm/state/.supervision-host.log" 2>/dev/null
   }
   relay_wait() {
-    local corr=$1 key=$2 tries=0
+    local endpoint tries=0
+    endpoint=$(wc -c < "$fm/state/vcsehetzner.status" | tr -d ' ') || fail "relay: source endpoint unreadable"
     while [ "$tries" -lt 3000 ]; do
-      relay_settled "$corr" "$key" && return 0
+      relay_settled "$endpoint" && return 0
       kill -0 "$host_job" 2>/dev/null || break
       sleep 0.1
       tries=$((tries + 1))
@@ -115,7 +117,7 @@ test_addressed_status_relay_live() (
   fi
   relay_mark
   printf '%s\n' "$source_line" >> "$fm/state/vcsehetzner.status"
-  relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: main-asleep source turn never handled ($lab)"
+  relay_wait || fail "relay: main-asleep source turn never handled ($lab)"
   [ -f "$fm/state/vcse.inbox/001.msg" ] || fail "relay: first turn did not deliver an inbox message ($lab)"
   assert_contains "$(cat "$fm/state/vcse.inbox/001.msg")" "$source_line" "relay: source line was not preserved"
   printf '%s\n' "$relay_outcome" | jq -e '
@@ -129,14 +131,17 @@ test_addressed_status_relay_live() (
   mv "$fm/state/vcse.inbox/001.msg" "$fm/state/vcse.inbox/handled/001.msg" || fail "relay: could not handle first message"
   relay_mark
   printf '%s\n' "$source_line" >> "$fm/state/vcsehetzner.status"
-  relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: duplicate source turn never handled ($lab)"
+  relay_wait || fail "relay: duplicate source turn never handled ($lab)"
   count=$(find "$fm/state/vcse.inbox" -name '*.msg' | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "relay: duplicate status produced $count messages ($lab)"
+  assert_contains "$(cat "$fm/state/vcse.inbox/handled/001.msg")" "$source_line" "relay: duplicate lost the original correlated delivery"
+  count=$(find "$fm/state/vcse.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 0 ] || fail "relay: duplicate turn sent $count new pending messages ($lab)"
   pass "live host relays a duplicate status only once by its key or corr"
   printf 'kind=ship\nproject=relay-lab\nwindow=remote:offline\nremote_host=relay-lab-offline\nharness=claude\n' > "$fm/state/offline.meta"
   relay_mark
   printf 'working [corr=7314000000000001] [at=%s]: [key=offline-relay] for offline: the follow-up is ready\n' "$(date +%s)" >> "$fm/state/vcsehetzner.status"
-  relay_wait 7314000000000001 offline-relay || fail "relay: offline source turn never handled ($lab)"
+  relay_wait || fail "relay: offline source turn never handled ($lab)"
   printf '%s\n' "$relay_outcome" | jq -e '.verdict == "captain" and (.summary | contains("offline"))' >/dev/null \
     || fail "relay: refused remote send did not produce captain on the source turn ($lab)"
   printf '# relay outcomes: %s\n' "$(cat "$fm/state/branch-outcomes.jsonl")"
