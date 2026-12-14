@@ -271,6 +271,68 @@ PY
   pass 'local lock contention is bounded and retry remains durable'
 }
 
+test_recipient_identity_after_wake_lock() {
+  make_world
+  python3 - "$ROOT" "$WORLD" <<'PY'
+import json, os, pathlib, select, shutil, subprocess, sys, time
+root, world = map(pathlib.Path, sys.argv[1:])
+for swap in (False, True):
+    home = world/('wake-lock-'+str(swap))
+    for directory in ('state', 'data', 'config', 'shim'):
+        (home/directory).mkdir(parents=True)
+    marker = home/'.fm-secondmate-home'
+    marker.write_text('recipient\n')
+    ready = home/'lock-wait-entered'
+    # Signal the external sleep boundary, then run real sleep unchanged. The
+    # held live lock ensures this sender cannot leave the wait before release.
+    (home/'shim/sleep').write_text('#!/usr/bin/env bash\n: > "$FM_REPORT_WAIT_READY"\nexec "$FM_REPORT_REAL_SLEEP" "$@"\n')
+    (home/'shim/sleep').chmod(0o755)
+    env = os.environ.copy()
+    env.update(FM_HOME=str(home), FM_ROOT_OVERRIDE=str(root), FM_STATE_OVERRIDE='', FM_DATA_OVERRIDE='', FM_CONFIG_OVERRIDE='',
+               FM_REPORT_WAIT_READY=str(ready), FM_REPORT_REAL_SLEEP=shutil.which('sleep'),
+               PATH=str(home/'shim')+os.pathsep+env['PATH'])
+    script = '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_create "$FM_WAKE_QUEUE_LOCK" || exit 1; printf "ready\\n"; IFS= read -r line; fm_lock_release "$FM_WAKE_QUEUE_LOCK"'
+    holder = subprocess.Popen(['bash', '-c', script, '_', str(root)], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sender = None
+    try:
+        assert select.select([holder.stdout], [], [], 3)[0], 'lock holder did not start'
+        assert holder.stdout.readline().strip() == 'ready', 'scratch wake lock not acquired'
+        sender = subprocess.Popen(['bash', str(root/'bin/fm-send.sh'), '--report-receive', 'recipient', '1234567890abcdef'],
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        sender.stdin.write('original recipient report\n')
+        sender.stdin.close()
+        sender.stdin = None
+        deadline = time.monotonic()+3
+        while not ready.exists() and sender.poll() is None and time.monotonic()<deadline:
+            time.sleep(.01)
+        assert ready.exists() and sender.poll() is None, 'sender did not enter the held wake-lock wait'
+        if swap:
+            marker.write_text('replacement\n')
+        holder.communicate('release\n', timeout=4)
+        assert holder.returncode == 0, 'lock holder did not release cleanly'
+        out, err = sender.communicate(timeout=7)
+        view = subprocess.run(['bash', str(root/'bin/fm-inbox.sh'), 'receipts', '--all-pending', '--all-handled'],
+                              env=env, text=True, capture_output=True, check=True)
+        pending = json.loads(view.stdout)['pending']
+        assert len(pending) == 1, pending
+        print(json.dumps(dict(marker_swapped=swap, delivery_exit=sender.returncode, result=out.strip(), announced=pending[0]['announced'])), flush=True)
+        if swap:
+            assert sender.returncode != 0 and out.strip() != 'queued' and pending[0]['announced'] is False, (out, err, pending)
+        else:
+            assert sender.returncode == 0 and out.strip() == 'queued' and pending[0]['announced'] is True, (out, err, pending)
+    finally:
+        if holder.poll() is None:
+            holder.communicate('release\n', timeout=4)
+        if sender is not None and sender.poll() is None:
+            sender.terminate()
+            sender.communicate(timeout=7)
+PY
+  local rc=$?
+  [ "$rc" -eq 0 ] || fail 'changed recipient accepted after wake-lock wait'
+  pass 'wake-lock wait revalidates recipient; unchanged seat still queues and announces'
+}
+
 test_watcher_drives_delivery() {
   make_world
   local fakebin="$WORLD/model-tripwire" tool rc=0
@@ -294,4 +356,4 @@ SH
   pass 'existing watcher delivers addressed report with model executables forbidden'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_underscore_recipient test_recipient_identity_after_stdin test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_watcher_drives_delivery
+fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_underscore_recipient test_recipient_identity_after_stdin test_incomplete_source_line test_scanner_failure_is_not_success test_local_attempt_is_bounded test_recipient_identity_after_wake_lock test_watcher_drives_delivery
