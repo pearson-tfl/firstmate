@@ -216,7 +216,7 @@ The drain's header owns the section's bounds; these rules keep it bounded and in
 - Repeated captain outcomes for one task collapse to that task's newest, naming how many it carries, and one acknowledgement covers them.
 - The byte cap shows only the oldest contiguous run of captain outcomes, so the printed acknowledgement covers exactly the rows shown, and it counts the newer ones it holds back, which follow once the run is acknowledged.
 - Routine outcomes never open a main turn: the next drain lists the newest visible one once, for awareness and with nothing to acknowledge, and collapses older visible routine notes into a count; silent routine outcomes never appear.
-- When main reads a routine or captain outcome or status line addressed to another fleet seat, it relays it in that turn if no successful relay to that recipient with its key or corr appears in the outcome summary or steering inbox (including handled records), following the shared relay procedure in `bin/fm-branch-prompt.sh` "Verdict: routine or captain".
+- Before treating an addressed second-mate report as already handled, main follows the relay procedure in `bin/fm-branch-prompt.sh` "Verdict: routine or captain", including for otherwise settled outcomes.
 
 The section runs only for main on a home that runs the host and whose primary is not Pi, and never while the away record exists.
 The drain is the only presenter of these outcomes and the only owner of their read cursor, the away window's included: the return brief counts the window's outcomes and points at the section instead of listing them.

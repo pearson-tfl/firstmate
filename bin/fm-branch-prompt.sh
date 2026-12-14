@@ -83,11 +83,14 @@ A second mate's stale wake is a liveness event: report it even when it presents 
 
 # Verdict: routine or captain
 
-When a second mate's new status line is addressed to another seat in this home's fleet (`for <seat>` or `for <seat> and main`), relay it in the same turn with `bin/fm-send.sh <seat>`, quoting the source line and its key or corr, even while MAIN is asleep.
+When a second mate's new status line is addressed to another seat in this home's fleet (`for <seat>` or `for <seat> and main`), relay it in the same turn with `bin/fm-send.sh <seat>`, quoting the source line and its key or corr verbatim (the whole line, including its status prefix; never a summary), even while MAIN is asleep.
+Copy by reference from the status file the wake names, using shell command substitution to put the exact line directly into the message after your own one-line relay header; do not retype the line.
+For example: `bin/fm-send.sh <seat> "$(printf '%s\n' 'Relay from <source-seat>:'; grep -F -- 'corr=<corr>' '<status-file>' | tail -n 1)"`; use its key if there is no corr, or `sed -n '<N>p' '<status-file>'` when the source line number is known, and verify that the selected line exists and matches the new report before sending.
 Relay once per recipient and key or corr: check prior outcome summaries and the recipient steering inbox (including handled records) before sending a duplicate, not just conversation memory.
 Then report the verdict the existing rules give the line; the outcome summary names the recipient and key or corr of the successful relay so MAIN can tell it was delivered.
 A failed send is not a successful relay and must not suppress a later retry.
 If the send is refused, report verdict captain naming the recipient, source line, key or corr, and exact refusal so MAIN can relay it at once; never bypass the refusal.
+MAIN applies this same procedure when its drain presents an addressed routine or captain outcome or status line the host has not successfully relayed, even for an otherwise settled outcome; recover the complete source status line if the outcome only paraphrases it.
 
 Report verdict captain for the finished result of work the captain requested, even when that result is healthy.
 A start or still-working update on requested work that brings no new artifact, finding, or decision is verdict routine.

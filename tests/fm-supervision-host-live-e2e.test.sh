@@ -25,7 +25,7 @@ fm_live_gate opt-in FM_SUPERVISION_HOST_LIVE_E2E claude node perl git
 # The addressed-status replay uses the current named-holder contract, unlike
 # the legacy PID-lock scenario below. It runs a real model, not a relay stub.
 test_addressed_status_relay_live() (
-  local lab fm host_job source_line i count assert_relay_identity before_seq before_log
+  local lab fm host_job source_line i count relay_outcome before_seq before_log
   lab=$(fm_test_tmproot fm-supervision-relay-live)
   fm="$lab/fm"
   mkdir -p "$fm" "$lab/fakebin"
@@ -72,16 +72,22 @@ test_addressed_status_relay_live() (
   }
   trap cleanup_relay EXIT
   relay_mark() {
-    before_seq=$(jq -s 'last.seq // 0' "$fm/state/branch-outcomes.jsonl" 2>/dev/null || printf 0)
-    before_log=$(awk 'END { print NR+0 }' "$fm/state/.supervision-host.log" 2>/dev/null || printf 0)
+    before_seq=0 before_log=0
+    if [ -f "$fm/state/branch-outcomes.jsonl" ]; then
+      before_seq=$(jq -s 'last.seq // 0' "$fm/state/branch-outcomes.jsonl") || fail "relay: unreadable outcome store"
+    fi
+    if [ -f "$fm/state/.supervision-host.log" ]; then
+      before_log=$(awk 'END { print NR+0 }' "$fm/state/.supervision-host.log") || fail "relay: unreadable host log"
+    fi
   }
   relay_settled() {  # <corr> <key>: match a new source outcome to its finished turn
     local wake
-    wake=$(jq -sr --arg corr "$1" --arg key "$2" --argjson seq "$before_seq" '
+    relay_outcome=$(jq -sc --arg corr "$1" --arg key "$2" --argjson seq "$before_seq" '
       [.[] | select(.seq > $seq and .task == "vcsehetzner")
         | select((.wake + .summary | contains($corr)) or (.wake + .summary | contains($key)))]
-      | last.wake // empty' "$fm/state/branch-outcomes.jsonl" 2>/dev/null) || return 1
-    [ -n "$wake" ] || return 1
+      | last // empty' "$fm/state/branch-outcomes.jsonl" 2>/dev/null) || return 1
+    [ -n "$relay_outcome" ] || return 1
+    wake=$(printf '%s\n' "$relay_outcome" | jq -r '.wake') || return 1
     awk -F '\t' -v after="$before_log" -v wake="$wake" '
       NR > after && $2 == "handled" && index($0, wake) { found=1 }
       END { exit !found }' "$fm/state/.supervision-host.log" 2>/dev/null
@@ -112,14 +118,15 @@ test_addressed_status_relay_live() (
   relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: main-asleep source turn never handled ($lab)"
   [ -f "$fm/state/vcse.inbox/001.msg" ] || fail "relay: first turn did not deliver an inbox message ($lab)"
   assert_contains "$(cat "$fm/state/vcse.inbox/001.msg")" "$source_line" "relay: source line was not preserved"
-  assert_contains "$(cat "$fm/state/branch-outcomes.jsonl")" 'vcse' "relay: summary does not name recipient"
-  assert_relay_identity=$(cat "$fm/state/branch-outcomes.jsonl")
-  case "$assert_relay_identity" in
-    *541048d3452a94b3*|*route-ux-eval-followups*) ;;
-    *) fail "relay: summary does not identify delivered source ($lab)" ;;
-  esac
+  printf '%s\n' "$relay_outcome" | jq -e '
+    .summary | test("\\bvcse\\b") and
+    (contains("541048d3452a94b3") or contains("route-ux-eval-followups"))' >/dev/null \
+    || fail "relay: source outcome summary does not name recipient and source identity ($lab)"
+  kill -0 "$host_job" 2>/dev/null || fail "relay: source turn woke main ($lab)"
   printf '# relay first turn (%s): %s\n' "$(claude --version)" "$(cat "$fm/state/vcse.inbox/001.msg")"
-  pass "live host relays an addressed second-mate status within its first turn while main sleeps"
+  pass "live host relays an addressed second-mate status within its source turn while main sleeps"
+  mkdir -p "$fm/state/vcse.inbox/handled"
+  mv "$fm/state/vcse.inbox/001.msg" "$fm/state/vcse.inbox/handled/001.msg" || fail "relay: could not handle first message"
   relay_mark
   printf '%s\n' "$source_line" >> "$fm/state/vcsehetzner.status"
   relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: duplicate source turn never handled ($lab)"
@@ -130,8 +137,8 @@ test_addressed_status_relay_live() (
   relay_mark
   printf 'working [corr=7314000000000001] [at=%s]: [key=offline-relay] for offline: the follow-up is ready\n' "$(date +%s)" >> "$fm/state/vcsehetzner.status"
   relay_wait 7314000000000001 offline-relay || fail "relay: offline source turn never handled ($lab)"
-  jq -se 'any(.[]; .verdict == "captain" and (.summary | contains("offline")))' "$fm/state/branch-outcomes.jsonl" >/dev/null \
-    || fail "relay: refused remote send did not produce captain ($lab)"
+  printf '%s\n' "$relay_outcome" | jq -e '.verdict == "captain" and (.summary | contains("offline"))' >/dev/null \
+    || fail "relay: refused remote send did not produce captain on the source turn ($lab)"
   printf '# relay outcomes: %s\n' "$(cat "$fm/state/branch-outcomes.jsonl")"
   pass "live host escalates a refused remote relay as captain"
 )
