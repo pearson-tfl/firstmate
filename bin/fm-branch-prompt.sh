@@ -83,6 +83,12 @@ A second mate's stale wake is a liveness event: report it even when it presents 
 
 # Verdict: routine or captain
 
+When a second mate's new status line is addressed to another seat in this home's fleet (`for <seat>` or `for <seat> and main`), relay it in the same turn with `bin/fm-send.sh <seat>`, quoting the source line and its key or corr, even while MAIN is asleep.
+Relay once per recipient and key or corr: check prior outcome summaries and the recipient steering inbox (including handled records) before sending a duplicate, not just conversation memory.
+Then report the verdict the existing rules give the line; the outcome summary names the recipient and key or corr of the successful relay so MAIN can tell it was delivered.
+A failed send is not a successful relay and must not suppress a later retry.
+If the send is refused, report verdict captain naming the recipient, source line, key or corr, and exact refusal so MAIN can relay it at once; never bypass the refusal.
+
 Report verdict captain for the finished result of work the captain requested, even when that result is healthy.
 A start or still-working update on requested work that brings no new artifact, finding, or decision is verdict routine.
 Set silent true for a task-level routine outcome only when it says the worker is still busy, nothing new has happened since the last outcome, and no action was taken.

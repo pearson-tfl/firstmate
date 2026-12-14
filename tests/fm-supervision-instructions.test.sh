@@ -103,6 +103,21 @@ test_supervision_host_protocol_on_every_arm_owner() {
   pass "renderer gives each non-Pi arm owner the host protocol in its own terms, and grok arms the host"
 }
 
+test_main_relays_unhandled_addressed_outcomes_across_harnesses() {
+  local home harness out
+  home="$TMP_ROOT/addressed-relay-home"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+  for harness in claude cursor agy opencode omp grok codex pi; do
+    out=$(FM_HOME="$home" "$RENDER" --harness "$harness") || fail "$harness: render failed"
+    assert_contains "$out" 'routine or captain outcome or status line addressed to another seat' "$harness: main can ignore an addressed routine row"
+    assert_contains "$out" 'relay it to that seat in the same turn unless a successful relay is already recorded' "$harness: main can leave a missing relay for later"
+    assert_contains "$out" 'recipient and key or corr in the outcome summary or steering inbox' "$harness: main cannot distinguish a successful relay from a refusal"
+    assert_contains "$out" 'bin/fm-branch-prompt.sh' "$harness: main lacks the shared relay procedure"
+  done
+  pass "main's rendered instructions across host harnesses and Pi recover missing addressed relays without duplicating successful sends"
+}
+
 test_unknown_fallback() {
   local out
   out=$("$RENDER" --harness not-real)
@@ -374,6 +389,7 @@ test_literal_paths_in_rendered_snippets
 test_supervision_host_protocol_on_a_claude_home_unless_off
 test_supervision_host_protocol_on_every_arm_owner
 test_selected_harness_block_only
+test_main_relays_unhandled_addressed_outcomes_across_harnesses
 test_unknown_fallback
 test_conditional_stanzas
 test_quiet_mode_stanzas

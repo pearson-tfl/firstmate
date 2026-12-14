@@ -34,6 +34,7 @@ A merge ask with no URL that leans on the dim anchor violates `.agents/firstmate
 Before MAIN steers, controls lifecycle, or cleans up a task, claim its lease with `bin/fm-lease.sh claim <task>` and release it afterwards; a refused claim means the branch is acting on that task right now.
 This conversation still receives every other fleet-wide or unresolvable wake, the branch's wakes when it is unavailable, and every watcher-failure alarm regardless of posture, so the arm and repair contract above is unchanged.
 Treat the merged fleet event as already handled for fleet operations: MAIN must not re-drain, re-run, or acknowledge it.
+Exception: when MAIN reads a routine or captain outcome or status line addressed to another seat in this home's fleet, relay it to that seat in the same turn unless a successful relay is already recorded (recipient and key or corr in the outcome summary or steering inbox, including handled records); follow `bin/fm-branch-prompt.sh` "Verdict: routine or captain" for the shared relay procedure, even for an otherwise settled outcome.
 Separately, MAIN applies judgment about whether and how to surface, summarize, reference, or incorporate a merged sailboat outcome in the captain conversation; event ownership does not decide the conversational treatment.
 Read the durable outcome store with the fm_branch_outcomes tool when the captain asks what happened.
 

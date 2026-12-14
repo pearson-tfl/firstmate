@@ -157,6 +157,30 @@ test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   pass "emitted branch prompt routes completed scouts through existing policies and leased cleanup, preserving unfinished work"
 }
 
+test_branch_prompt_relays_addressed_status_without_waiting_for_main() {
+  local prompt
+  prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
+  # This is the emitted agent contract, not proof that a model obeys it.
+  assert_contains "$prompt" 'for <seat> and main' "addressed second-mate status has no relay rule"
+  # shellcheck disable=SC2016 # the emitted command is literal agent-facing text
+  assert_contains "$prompt" 'in the same turn with `bin/fm-send.sh <seat>`' "relay can wait for main to wake"
+  assert_contains "$prompt" 'quoting the source line and its key or corr' "relay loses the source identity"
+  assert_contains "$prompt" 'even while MAIN is asleep' "asleep main can swallow an addressed status"
+  assert_contains "$prompt" 'summary names the recipient and key or corr of the successful relay' "main cannot distinguish a delivered relay"
+  pass "emitted branch contract relays addressed second-mate status in-turn even with main asleep"
+}
+
+test_branch_prompt_deduplicates_relays_and_escalates_refused_sends() {
+  local prompt
+  prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
+  assert_contains "$prompt" 'Relay once per recipient and key or corr' "duplicate addressed status can send twice"
+  assert_contains "$prompt" 'check prior outcome summaries and the recipient steering inbox (including handled records)' "relay deduplication depends on conversation memory"
+  assert_contains "$prompt" 'A failed send is not a successful relay' "failed delivery can suppress a retry"
+  assert_contains "$prompt" 'If the send is refused, report verdict captain' "offline or remote refusal can be swallowed as routine"
+  assert_contains "$prompt" 'naming the recipient, source line, key or corr, and exact refusal' "main lacks the refused relay to deliver"
+  pass "emitted branch contract relays duplicates once and escalates refused sends without marking them delivered"
+}
+
 # --- append-only outcome store ------------------------------------------------
 
 test_outcome_store_is_append_only_with_cursor_reads() {
@@ -1666,6 +1690,8 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
+test_branch_prompt_relays_addressed_status_without_waiting_for_main
+test_branch_prompt_deduplicates_relays_and_escalates_refused_sends
 test_merge_asks_are_refused_and_legacy_delivery_becomes_owner_orders
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail

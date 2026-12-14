@@ -12,7 +12,9 @@ Supervision host: on for this home (`config/supervision-host-off` turns it off; 
 {claude,cursor}    Follow section 9's pane close: never list or repeat questions for John in this pane; end the turn with at most one plain line in the pane.
 {claude,cursor}    `supervision-host: the supervision session could not take this wake ...` means the wake is yours: handle it as above.
 {claude,cursor}    A failing turn may include a `supervision-host:` health note about repeated engine errors: tell the captain when it matters and handle the handed-back wake as usual; during cooldown later attended closes reach you unchanged.
-{claude,cursor}    Routine outcomes never wake you; your next drain lists only visible routine outcomes under `BRANCH OUTCOMES, ROUTINE` for awareness, with nothing to acknowledge. Silent rows do not appear there, but remain available through `bin/fm-branch-outcome.sh list`.
+{claude,cursor}    Routine outcomes never wake you; your next drain lists only visible routine outcomes under `BRANCH OUTCOMES, ROUTINE` for awareness, with nothing to acknowledge.
+{claude,cursor}    Silent rows do not appear there, but remain available through `bin/fm-branch-outcome.sh list`.
+   When MAIN reads a routine or captain outcome or status line addressed to another seat in this home's fleet, relay it to that seat in the same turn unless a successful relay is already recorded (recipient and key or corr in the outcome summary or steering inbox, including handled records); follow `bin/fm-branch-prompt.sh` "Verdict: routine or captain" for the shared relay procedure, even for an otherwise settled outcome.
 2. Away (an away record exists and no daemon runs): the host hands each wake to a headless away session that runs the supervision branch's contract under the record, and you are parked.
 {claude}    Only a wake the host hands back reaches you, as `Stop hook feedback` carrying the close plus one `supervision-host: <why>` line.
 {cursor,opencode,omp,agy}    Only a wake the host hands back reaches you, as a `watcher` follow-up carrying the close plus one `supervision-host: <why>` line.

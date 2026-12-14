@@ -3,7 +3,7 @@
 # (bin/fm-supervision-host.sh, bin/fm-supervision-engine-lib.sh,
 # docs/supervision-host.md "Engines").
 #
-# Proves against the real installed Claude Code, with no stub anywhere: in an
+# Proves against the real installed Claude Code (only fleet endpoints are stubbed): in an
 # isolated lab copy of this checkout opted into the host, an away-posture wake
 # produced by a real status append reaches a real headless engine turn that
 # drains the wake as the branch actor, records its outcome through
@@ -14,6 +14,7 @@
 # own session files land in Claude's project store for the lab directory.
 # No live fleet home, worktree, or session is touched.
 # shellcheck disable=SC2016 # single-quoted scripts expand inside their own shells
+# shellcheck disable=SC2030,SC2031 # relay fixture exports are deliberately subshell-local
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -21,6 +22,121 @@ set -u
 
 
 fm_live_gate opt-in FM_SUPERVISION_HOST_LIVE_E2E claude node perl git
+# The addressed-status replay uses the current named-holder contract, unlike
+# the legacy PID-lock scenario below. It runs a real model, not a relay stub.
+test_addressed_status_relay_live() (
+  local lab fm host_job source_line i count assert_relay_identity before_seq before_log
+  lab=$(fm_test_tmproot fm-supervision-relay-live)
+  fm="$lab/fm"
+  mkdir -p "$fm" "$lab/fakebin"
+  git -C "$ROOT" ls-files -z -co --exclude-standard \
+    | (cd "$ROOT" && tar --null -T - -cf -) | (cd "$fm" && tar -xf -) \
+    || fail "relay: could not copy the checkout"
+  git -C "$fm" init -q -b main || fail "relay: git init failed"
+  git -C "$fm" add -A || fail "relay: git add failed"
+  git -C "$fm" -c user.name=fmtest -c user.email=fmtest@example.invalid commit -qm lab \
+    || fail "relay: lab commit failed"
+  mkdir -p "$fm/state" "$fm/config" "$fm/data"
+  : > "$fm/config/supervision-host"
+  printf 'holder:relay-lab\n' > "$fm/state/.lock"
+  printf 'kind=secondmate\nwindow=\nharness=claude\n' > "$fm/state/vcsehetzner.meta"
+  # The source has parked after reporting. Use its supported stopped-seat record
+  # so liveness does not try to provision an endpoint for this scratch source.
+  : > "$fm/state/.secondmate-stopped-vcsehetzner"
+  printf 'kind=ship\nwindow=lab-recipient\nharness=claude\n' > "$fm/state/vcse.meta"
+  # The source and recipient are scratch seats only. No live endpoint or SSH
+  # can be reached, and a missed local doorbell still leaves durable delivery.
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$lab/fakebin/tmux"
+  printf '#!/usr/bin/env bash\necho "relay lab: remote offline" >&2\nexit 255\n' > "$lab/fakebin/ssh"
+  chmod +x "$lab/fakebin/tmux" "$lab/fakebin/ssh"
+  export FM_HOME="$fm" FM_LOCK_HOLDER=relay-lab FM_SUPERVISION_HOST_PRIMARY=claude
+  export FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999
+  export FM_SSH_BIN="$lab/fakebin/ssh" PATH="$lab/fakebin:$PATH"
+  unset FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_DATA_OVERRIDE
+  unset FM_SUPERVISION_ENGINE_CLAUDE_BIN FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN FM_LEASE_HOLDER_PID PI_CODING_AGENT
+  unset CLAUDECODE CLAUDE_CODE_PLUGIN_DIRS
+  "$fm/bin/fm-afk-contract.sh" enter --words 'Watch the fleet. Merge nothing and dispatch nothing.' >/dev/null \
+    || fail "relay: could not record main asleep"
+  "$fm/bin/fm-supervision-host.sh" park > "$lab/host.out" 2>&1 &
+  host_job=$!
+  cleanup_relay() {
+    local watcher
+    kill -TERM "$host_job" 2>/dev/null || true
+    wait "$host_job" 2>/dev/null || true
+    watcher=$(cat "$fm/state/.watch.lock/pid" 2>/dev/null || true)
+    [ -z "$watcher" ] || kill -TERM "$watcher" 2>/dev/null || true
+    if [ -n "${FM_SUPERVISION_HOST_RELAY_EVIDENCE:-}" ]; then
+      mkdir -p "$FM_SUPERVISION_HOST_RELAY_EVIDENCE"
+      cp -R "$lab/." "$FM_SUPERVISION_HOST_RELAY_EVIDENCE/"
+    fi
+  }
+  trap cleanup_relay EXIT
+  relay_mark() {
+    before_seq=$(jq -s 'last.seq // 0' "$fm/state/branch-outcomes.jsonl" 2>/dev/null || printf 0)
+    before_log=$(awk 'END { print NR+0 }' "$fm/state/.supervision-host.log" 2>/dev/null || printf 0)
+  }
+  relay_settled() {  # <corr> <key>: match a new source outcome to its finished turn
+    local wake
+    wake=$(jq -sr --arg corr "$1" --arg key "$2" --argjson seq "$before_seq" '
+      [.[] | select(.seq > $seq and .task == "vcsehetzner")
+        | select((.wake + .summary | contains($corr)) or (.wake + .summary | contains($key)))]
+      | last.wake // empty' "$fm/state/branch-outcomes.jsonl" 2>/dev/null) || return 1
+    [ -n "$wake" ] || return 1
+    awk -F '\t' -v after="$before_log" -v wake="$wake" '
+      NR > after && $2 == "handled" && index($0, wake) { found=1 }
+      END { exit !found }' "$fm/state/.supervision-host.log" 2>/dev/null
+  }
+  relay_wait() {
+    local corr=$1 key=$2 tries=0
+    while [ "$tries" -lt 3000 ]; do
+      relay_settled "$corr" "$key" && return 0
+      kill -0 "$host_job" 2>/dev/null || break
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    printf '# relay lab retained for diagnosis: %s\n' "$lab" >&2
+    return 1
+  }
+  i=0
+  while [ ! -s "$fm/state/.watch.lock/pid" ] && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -s "$fm/state/.watch.lock/pid" ] || fail "relay: watcher never started ($lab)"
+  source_line='done [corr=541048d3452a94b3] [at=1797217181]: [key=route-ux-eval-followups] for vcse and main: merged https://github.com/Virtouscircle/vc-sales-enhancement/pull/74 into batch/teach-rescue at 525c5f3'
+  if [ -n "${FM_SUPERVISION_HOST_RELAY_SOURCE:-}" ]; then
+    source_line=$(cat "$FM_SUPERVISION_HOST_RELAY_SOURCE") || fail "relay: could not read recorded source line"
+  fi
+  relay_mark
+  printf '%s\n' "$source_line" >> "$fm/state/vcsehetzner.status"
+  relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: main-asleep source turn never handled ($lab)"
+  [ -f "$fm/state/vcse.inbox/001.msg" ] || fail "relay: first turn did not deliver an inbox message ($lab)"
+  assert_contains "$(cat "$fm/state/vcse.inbox/001.msg")" "$source_line" "relay: source line was not preserved"
+  assert_contains "$(cat "$fm/state/branch-outcomes.jsonl")" 'vcse' "relay: summary does not name recipient"
+  assert_relay_identity=$(cat "$fm/state/branch-outcomes.jsonl")
+  case "$assert_relay_identity" in
+    *541048d3452a94b3*|*route-ux-eval-followups*) ;;
+    *) fail "relay: summary does not identify delivered source ($lab)" ;;
+  esac
+  printf '# relay first turn (%s): %s\n' "$(claude --version)" "$(cat "$fm/state/vcse.inbox/001.msg")"
+  pass "live host relays an addressed second-mate status within its first turn while main sleeps"
+  relay_mark
+  printf '%s\n' "$source_line" >> "$fm/state/vcsehetzner.status"
+  relay_wait 541048d3452a94b3 route-ux-eval-followups || fail "relay: duplicate source turn never handled ($lab)"
+  count=$(find "$fm/state/vcse.inbox" -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "relay: duplicate status produced $count messages ($lab)"
+  pass "live host relays a duplicate status only once by its key or corr"
+  printf 'kind=ship\nwindow=remote:offline\nremote_host=relay-lab-offline\nharness=claude\n' > "$fm/state/offline.meta"
+  relay_mark
+  printf 'working [corr=7314000000000001] [at=%s]: [key=offline-relay] for offline: the follow-up is ready\n' "$(date +%s)" >> "$fm/state/vcsehetzner.status"
+  relay_wait 7314000000000001 offline-relay || fail "relay: offline source turn never handled ($lab)"
+  jq -se 'any(.[]; .verdict == "captain" and (.summary | contains("offline")))' "$fm/state/branch-outcomes.jsonl" >/dev/null \
+    || fail "relay: refused remote send did not produce captain ($lab)"
+  printf '# relay outcomes: %s\n' "$(cat "$fm/state/branch-outcomes.jsonl")"
+  pass "live host escalates a refused remote relay as captain"
+)
+test_addressed_status_relay_live || exit $?
+
 # Past the live gate, skipped by ruling on #5065: the fixture session seeds a pid on lock line 1
 # and relied on the deleted process-ancestry ownership; the supervision host is
 # inert until #5138.
