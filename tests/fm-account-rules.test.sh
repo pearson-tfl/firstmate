@@ -566,6 +566,20 @@ PY
   FM_CLAUDE_DRAFT_DIR="$directory" FM_CLAUDE_REAL_EDITOR="$real_editor" \
     "$editor" "$CASE/editor text" || fail 'restored wrapper must delegate to the real editor'
   assert_equals 'real editor delegated' "$(< "$CASE/editor text")" 'real editor receives its flags and exact filename'
+  local published nonce
+  published=$(HOME="$HOME_DIR/user-home" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_orca_pin_draft "$2"
+  ' _ "$ROOT_DIR" "$WT") || fail 'restore must publish the bridge directory for owner control'
+  assert_equals "$directory" "$published" 'controller discovery must follow the restored launch, not stale metadata'
+  printf 'cold restore draft  \nsecond line' > "$CASE/editor text"
+  cp "$CASE/editor text" "$CASE/editor-expected"
+  nonce=$(python3 "$ROOT_DIR/bin/fm-claude-draft.py" prepare "$published" take "$CASE/restored-backup") || fail 'prepare restored controller request'
+  FM_CLAUDE_DRAFT_DIR="$directory" FM_CLAUDE_REAL_EDITOR="$real_editor" \
+    "$editor" "$CASE/editor text" || fail 'consume restored controller request'
+  python3 "$ROOT_DIR/bin/fm-claude-draft.py" wait "$published" "$nonce" || fail 'acknowledge restored controller request'
+  cmp -s "$CASE/editor-expected" "$CASE/restored-backup" || fail 'controller path must preserve the exact restored draft'
+  [ ! -s "$CASE/editor text" ] || fail 'restored request must consume the draft rather than delegate'
   python3 - "$CASE/sessions/5/.claude.json" "$WT" <<'PY' || fail 'restore must trust only its own workspace'
 import json, sys
 projects = json.load(open(sys.argv[1]))['projects']

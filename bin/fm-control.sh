@@ -1718,10 +1718,26 @@ write_resume_prompt() {
   } > "$RESUME_PROMPT" || die "could not write task $ID's resume prompt at $RESUME_PROMPT"
 }
 
+# Orca's native reopen bypasses spawn's metadata publication. Its pin record
+# follows the live bridge; older records and other backends retain metadata.
+account_draft_directory() {
+  local directory rc workspace=$WT
+  if [ "$BACKEND" = orca ]; then
+    [ "$KIND" != secondmate ] || workspace=$(fm_meta_get "$META" home)
+    directory=$(fm_worker_account_orca_pin_draft "$workspace"); rc=$?
+    case "$rc" in
+      0) printf '%s\n' "$directory"; return 0 ;;
+      3) ;; # No current bridge record: preserve legacy metadata behavior.
+      *) echo "error: unsafe Orca Claude bridge record for $ID" >&2; return 1 ;;
+    esac
+  fi
+  fm_meta_get "$META" claude_draft_dir
+}
+
 # Use the native editor file, including exact whitespace and trailing newlines.
 account_draft() {  # <take|restore|read>
   local operation=$1 directory nonce placeholder=
-  directory=$(fm_meta_get "$META" claude_draft_dir)
+  directory=$(account_draft_directory) || return 1
   [ -n "$directory" ] || die "task $ID has no Claude editor bridge"
   if [ "$operation" = restore ]; then
     [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL")" = empty ] || return 1
@@ -1846,7 +1862,7 @@ account_preflight() {
   else
     composer=empty
   fi
-  directory=$(fm_meta_get "$META" claude_draft_dir)
+  directory=$(account_draft_directory) || return 1
   if [ -z "$directory" ]; then
     [ "$composer" = empty ] || die "move waits for an empty composer or the lane's next relaunch; existing text is untouched"
   else

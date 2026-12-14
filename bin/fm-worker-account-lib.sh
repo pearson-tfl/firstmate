@@ -112,14 +112,16 @@ fm_worker_account_orca_pin_install_snippet() {
   mv "$tmp" "$dest"
 }
 
-# fm_worker_account_orca_pin_write <workdir> <root> [config-dir project-path mate-id]
+# fm_worker_account_orca_pin_write <workdir> <root> [config-dir project-path mate-id draft-dir]
 # Optional restore context binds the login-shell wrapper to this seat only;
 # fields are literal newline-free paths, not sourced shell instructions.
+# The seventh field publishes the current launch's draft directory for owner
+# control, whose task metadata can still describe the pre-reopen launch.
 # Writes the absolute Claude config root for this seat working directory, or
 # `default` for the ordinary login (CLAUDE_CONFIG_DIR unset), and installs the
 # login-shell snippet next to the records.
 fm_worker_account_orca_pin_write() {
-  local dir=$1 root=$2 config=${3:-} project=${4:-} mate=${5:-} state key dest tmp helper
+  local dir=$1 root=$2 config=${3:-} project=${4:-} mate=${5:-} draft=${6:-} state key dest tmp helper
   case "$root" in
   /* | default) ;;
   *) echo "error: Orca Claude pin root must be an absolute path or 'default'" >&2; return 1 ;;
@@ -131,13 +133,30 @@ fm_worker_account_orca_pin_write() {
   tmp="$dest.tmp.$$"
   helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-orca-claude-restore.sh"
   if [ -n "$config" ]; then
-    case "$helper$config$dir$project$mate" in *$'\n'*|*$'\r'*) return 1 ;; esac
-    (umask 077; printf '%s\n' "$root" "$helper" "$dir" "$config" "$project" "$mate" > "$tmp") || return 1
+    case "$helper$config$dir$project$mate$draft" in *$'\n'*|*$'\r'*) return 1 ;; esac
+    (umask 077; printf '%s\n' "$root" "$helper" "$dir" "$config" "$project" "$mate" "$draft" > "$tmp") || return 1
   else
     (umask 077; printf '%s\n' "$root" > "$tmp") || return 1
   fi
   mv "$tmp" "$dest" || return 1
   fm_worker_account_orca_pin_install_snippet
+}
+
+# fm_worker_account_orca_pin_draft <workdir>
+# Prints the current launch's bridge directory; returns 3 for a missing or
+# legacy record without it, 1 for an unsafe record/directory. Never sources it.
+fm_worker_account_orca_pin_draft() {
+  local state key record draft
+  state=$(fm_worker_account_orca_pin_state) || return 1
+  key=$(fm_worker_account_orca_pin_key "$1") || return 1
+  record="$state/$key"
+  [ -e "$record" ] || [ -L "$record" ] || return 3
+  [ -f "$record" ] && [ -O "$record" ] && [ ! -L "$record" ] || return 1
+  draft=$(sed -n '7p' "$record") || return 1
+  [ -n "$draft" ] || return 3
+  case "$draft" in /*) ;; *) return 1 ;; esac
+  [ -d "$draft" ] && [ -O "$draft" ] && [ ! -L "$draft" ] || return 1
+  printf '%s\n' "$draft"
 }
 
 # fm_worker_account_orca_pin_clear <workdir>

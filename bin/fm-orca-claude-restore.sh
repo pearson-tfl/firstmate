@@ -44,4 +44,6 @@ draft_editor=$(python3 "$BIN/fm-claude-draft.py" install-editor "$bridge") || ex
 export FM_CLAUDE_DRAFT_DIR="$bridge/draft"
 export FM_CLAUDE_REAL_EDITOR="${FM_CLAUDE_REAL_EDITOR:-${VISUAL:-${EDITOR:-vi}}}"
 export EDITOR="$draft_editor" VISUAL="$draft_editor"
+fm_worker_account_orca_pin_write "$workspace" "${root:-default}" \
+  "$config" "$project" "$mate" "$FM_CLAUDE_DRAFT_DIR" || exit 1
 exec "$executable" "$@"

@@ -8490,7 +8490,7 @@ if [ "$BACKEND" = orca ] && [ "$HARNESS" = claude ] && [ -n "$WORKER_ACCOUNT" ];
   ORCA_PIN_MATE=
   [ "$KIND" != secondmate ] || ORCA_PIN_MATE=$ID
   fm_worker_account_orca_pin_write "$ORCA_PIN_CWD" "${WORKER_ACCOUNT_ROOT:-default}" \
-    "$CONFIG" "$PROJ_ABS" "$ORCA_PIN_MATE" || exit 1
+    "$CONFIG" "$PROJ_ABS" "$ORCA_PIN_MATE" "$CLAUDE_DRAFT_DIR" || exit 1
 fi
 # Every launch names its home and clears this process's overrides: a pane
 # otherwise inherits the long-lived tmux/herdr server's global environment,
