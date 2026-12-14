@@ -1339,7 +1339,7 @@ The regression coverage is in [`fm-secondmate-harness.test.sh`](../tests/fm-seco
 ### Secondmate context flag (config/secondmate-context-limit)
 
 The heartbeat fleet review flags a secondmate at or above its seat-policy rotation order line, not the vendor context-window size.
-An optional local, gitignored `config/secondmate-context-limit` contains a positive decimal token count; absent means `150000`.
+An optional local, gitignored `config/secondmate-context-limit` contains a positive decimal token count; absent means `200000`.
 The observing home's setting applies to its secondmates and is not inherited into other homes.
 An invalid or unreadable setting makes the observation unknown rather than silently using a different limit.
 

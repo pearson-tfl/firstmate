@@ -44,7 +44,7 @@ def observe(args):
             try:
                 Path(args.limit_file).lstat()
             except FileNotFoundError:
-                raw = "150000"
+                raw = "200000"
             else:
                 raise ValueError("unreadable context limit")
         if not re.fullmatch(r"[0-9]+", raw) or int(raw) <= 0:

@@ -1164,22 +1164,32 @@ write_context_fixture() {  # <home>
 }
 
 test_secondmate_context_order_line() {
-  local home fakebin out
+  local home fakebin out tokens
   home=$(make_home context-order-line)
   fakebin=$(make_fakebin "$home")
   write_context_fixture "$home"
+  for tokens in 150001 199999 200000; do
+    printf '{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":%s}}}\n' "$tokens" \
+      > "$home/account/projects/current/current-session.jsonl"
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+    printf '%s' "$out" | jq -e --argjson tokens "$tokens" '
+      .tasks[] | select(.id == "mate") | .context
+      | .tokens == $tokens and .limit_tokens == 200000
+        and .status == (if $tokens < 200000 then "within_limit" else "over_limit" end)
+    ' >/dev/null || fail "default context boundary must classify $tokens tokens correctly: $out"
+  done
   cat > "$home/account/projects/current/current-session.jsonl" <<'JSONL'
-{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":10001,"cache_read_input_tokens":130000,"cache_creation_input_tokens":10000,"output_tokens":999999}}}
+{"type":"assistant","sessionId":"current-session","message":{"usage":{"input_tokens":10001,"cache_read_input_tokens":180000,"cache_creation_input_tokens":10000,"output_tokens":999999}}}
 JSONL
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
   printf '%s' "$out" | jq -e '
     .tasks[] | select(.id == "mate") | .context
-    | .status == "over_limit" and .tokens == 150001
-      and .limit_tokens == 150000 and .source == "claude-transcript"
+    | .status == "over_limit" and .tokens == 200001
+      and .limit_tokens == 200000 and .source == "claude-transcript"
       and .session_id == "current-session"
   ' >/dev/null || fail "secondmate past the policy order line must be flagged: $out"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
-  assert_contains "$out" "CONTEXT OVER LIMIT: 150001/150000 tokens" \
+  assert_contains "$out" "CONTEXT OVER LIMIT: 200001/200000 tokens" \
     "fleet review must visibly flag the secondmate"
   pass "snapshot and fleet view flag Claude secondmate at its context policy order line"
 }
@@ -1226,7 +1236,7 @@ test_secondmate_context_unknowns() {
     write_context_fixture "$home"
     transcript="$home/account/projects/current/current-session.jsonl"
     out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
-    printf '%s' "$out" | jq -e '.tasks[0].context | .status == "within_limit" and .tokens == 20579 and .limit_tokens == 150000' \
+    printf '%s' "$out" | jq -e '.tasks[0].context | .status == "within_limit" and .tokens == 20579 and .limit_tokens == 200000' \
       >/dev/null || fail "$case_name must start with independently valid context evidence: $out"
     case "$case_name" in
       no-usage) printf '{"type":"system","subtype":"compact_boundary"}\n' > "$transcript" ;;
