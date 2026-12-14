@@ -1492,9 +1492,9 @@ test_gh_stderr_hint_is_not_parsed() {
 }
 
 # A waiting ship with no recorded PR whose activity cannot be read runs PR
-# discovery before reporting unreadable activity: no open ready PR stays quiet,
-# an open ready PR or uncertain discovery still reports unavailable evidence,
-# and working tasks never pay a discovery call.
+# discovery before reporting unreadable activity: no open PR stays quiet,
+# an open PR (ready or draft) or uncertain discovery still reports unavailable
+# evidence, and working tasks never pay a discovery call.
 test_unreadable_activity_without_pr_checks_discovery() {
   local out before unknown='state: unknown · source: pane · harness state unavailable (unknown agy-regex)'
   make_world unreadable-no-pr
@@ -1507,8 +1507,9 @@ test_unreadable_activity_without_pr_checks_discovery() {
   make_world unreadable-draft-pr
   write_unregistered_task "$MAIN" t paused
   out=$(FM_TEST_BAD_TASK=t FM_TEST_ACTIVITY="$unknown" FM_TEST_BRANCH_URL="$URL" FM_TEST_BRANCH_DRAFT=true scan "$MAIN" $((T0 + 600))) || fail "draft-PR unreadable-activity scan failed"
-  [ -z "$out" ] || fail "unreadable activity with only a draft PR woke the home: $out"
-  [ ! -s "$MAIN/state/.merge-stall" ] || fail "unreadable activity with only a draft PR logged a stall"
+  [ "$out" = "evidence unavailable: current activity unreadable for t: $unknown" ] || fail "open draft PR with unreadable activity gave wrong diagnostic: $out"
+  case "$out" in *'merge it now'*|*'bin/fm-pr-merge.sh'*) fail "open draft PR with unreadable activity authorized a merge: $out" ;; esac
+  [ ! -s "$MAIN/state/.merge-stall" ] || fail "open draft PR with unreadable activity logged a stall"
 
   make_world unreadable-open-pr
   write_unregistered_task "$MAIN" t paused
@@ -1547,7 +1548,7 @@ test_unreadable_activity_without_pr_checks_discovery() {
   [ ! -s "$MATE/state/.merge-stall" ] || fail "retired PR with no replacement PR retained its stall"
   [ -z "$(parent_open "$MAIN/state/mate.status")" ] || fail "retired PR with no replacement PR left its parent blocker open"
 
-  pass "unreadable activity without a PR stays quiet when no open ready PR exists and keeps uncertain evidence otherwise"
+  pass "unreadable activity without a PR stays quiet when no open PR exists and keeps uncertain evidence otherwise"
 }
 
 test_unreadable_activity_without_pr_checks_discovery

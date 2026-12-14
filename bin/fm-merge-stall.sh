@@ -28,8 +28,8 @@
 #     reported gone (crew_state_is_worker_gone in bin/fm-classify-lib.sh) is
 #     skipped quietly rather than reported as unreadable activity, and when
 #     activity is unreadable for a task with no active recorded pr= URL,
-#     branch PR discovery runs first so a task with no open ready PR stays
-#     quiet while a discovered PR or uncertain discovery still reports
+#     branch PR discovery runs first so a task with no open PR stays quiet
+#     while an open PR (ready or draft) or uncertain discovery still reports
 #     uncertain evidence;
 #   - bin/fm-captain-hold.sh open confirms no captain call is open on it before
 #     worker activity is read; a held answer skips worker activity and suppresses
@@ -240,8 +240,8 @@ logged_rows() {  # [<url>]
 }
 
 # Find the open, ready PR whose head is task <id>'s branch on the owner/repo
-# its push remote names. 0 sets url, 1 when there is none, 2 after recording
-# uncertain evidence.
+# its push remote names. 0 sets url, 1 when no open PR exists, 2 after
+# recording uncertain evidence, 3 when the open PR is a draft or non-GitHub.
 discover_pr() {
   local worktree branch remote remote_url owner repo lookup lookup_rc record counts total matched draft
   worktree=$(meta_get "$meta" worktree)
@@ -302,7 +302,7 @@ EOF
     task_uncertain "PR discovery returned an invalid URL for $id: $url"
     return 2
   fi
-  [ "$FM_PR_PROVIDER" = github ] && [ "$draft" = false ] || return 1
+  [ "$FM_PR_PROVIDER" = github ] && [ "$draft" = false ] || return 3
 }
 
 # Log task <id>'s waiting episode on <url> into its verdict unless the forge
@@ -362,7 +362,7 @@ fi
 # task_rows, or leave task_rows empty when it is no candidate, or call
 # task_uncertain when its evidence is unreadable.
 judge_task() {
-  local recorded activity activity_rc=0
+  local recorded activity activity_rc=0 discover_rc
   [ "$(meta_get "$meta" kind)" = ship ] || return 0
   [ "$(meta_get "$meta" yolo)" = on ] || return 0
   case "$(meta_get "$meta" mode)" in local-only|direct-main) return 0 ;; esac
@@ -405,7 +405,11 @@ judge_task() {
     *)
       crew_state_is_worker_gone "$activity" && return 0
       if [ -z "$url" ]; then
-        discover_pr || return 0
+        discover_rc=0
+        discover_pr || discover_rc=$?
+        case "$discover_rc" in
+          1|2) return 0 ;;
+        esac
       fi
       task_uncertain "current activity unreadable for $id: $activity"
       return 0
