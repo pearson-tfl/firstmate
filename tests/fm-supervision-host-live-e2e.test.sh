@@ -39,11 +39,11 @@ test_addressed_status_relay_live() (
   mkdir -p "$fm/state" "$fm/config" "$fm/data"
   : > "$fm/config/supervision-host"
   printf 'holder:relay-lab\n' > "$fm/state/.lock"
-  printf 'kind=secondmate\nwindow=\nharness=claude\n' > "$fm/state/vcsehetzner.meta"
+  printf 'kind=secondmate\nproject=relay-lab\nwindow=\nharness=claude\n' > "$fm/state/vcsehetzner.meta"
   # The source has parked after reporting. Use its supported stopped-seat record
   # so liveness does not try to provision an endpoint for this scratch source.
   : > "$fm/state/.secondmate-stopped-vcsehetzner"
-  printf 'kind=ship\nwindow=lab-recipient\nharness=claude\n' > "$fm/state/vcse.meta"
+  printf 'kind=ship\nproject=relay-lab\nwindow=lab-recipient\nharness=claude\n' > "$fm/state/vcse.meta"
   # The source and recipient are scratch seats only. No live endpoint or SSH
   # can be reached, and a missed local doorbell still leaves durable delivery.
   printf '#!/usr/bin/env bash\nexit 1\n' > "$lab/fakebin/tmux"
@@ -126,7 +126,7 @@ test_addressed_status_relay_live() (
   count=$(find "$fm/state/vcse.inbox" -name '*.msg' | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "relay: duplicate status produced $count messages ($lab)"
   pass "live host relays a duplicate status only once by its key or corr"
-  printf 'kind=ship\nwindow=remote:offline\nremote_host=relay-lab-offline\nharness=claude\n' > "$fm/state/offline.meta"
+  printf 'kind=ship\nproject=relay-lab\nwindow=remote:offline\nremote_host=relay-lab-offline\nharness=claude\n' > "$fm/state/offline.meta"
   relay_mark
   printf 'working [corr=7314000000000001] [at=%s]: [key=offline-relay] for offline: the follow-up is ready\n' "$(date +%s)" >> "$fm/state/vcsehetzner.status"
   relay_wait 7314000000000001 offline-relay || fail "relay: offline source turn never handled ($lab)"
