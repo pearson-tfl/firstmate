@@ -153,8 +153,8 @@ fm_parent_channel_clean_note() {  # <text>
 
 # Append <line> once, using fm-classify-lib.sh's retry contract. Time-insensitive:
 # the caller declaring a new event is the one that stamps it.
-fm_parent_channel_append_once() {  # <path> <line>
-  local path=$1 line=$2
+fm_parent_channel_append_once() {  # <path> <line> [source-home] [source-state]
+  local path=$1 line=$2 home=${3:-${FM_HOME:-}} state=${4:-${FM_STATE_OVERRIDE:-}} outbound
   if [ -e "$path" ] || [ -L "$path" ]; then
     [ -f "$path" ] && [ ! -L "$path" ] || return 1
   else
@@ -165,7 +165,11 @@ fm_parent_channel_append_once() {  # <path> <line>
   fi
   # Remote outbound lines are queued by the receiving mirror. A local report
   # is spooled before returning, so retiring its source cannot lose delivery.
-  case "$path" in */parent-replies.status) return 0 ;; esac
+  fm_report_delivery_fields "$line" || return 0
+  if [ -n "$home" ] && outbound=$(fm_parent_channel_outbound_status "$home" "${state:-$home/state}") \
+    && [ "$path" = "$outbound" ]; then
+    return 0
+  fi
   fm_report_delivery_collect "${path%/*}" "$line"
 }
 
@@ -174,7 +178,7 @@ fm_parent_channel_report() {  # <home> <state> <line>
   local home=$1 state=$2 line=$3 destination rc=0
   destination=$(fm_parent_channel_destination "$home" "$state") || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || return 4
+  fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" "$home" "$state" || return 4
 }
 
 # Addressed reports: [to=<seat[,seat...]>] [event=<16 lowercase hex>]
@@ -231,7 +235,7 @@ fm_report_delivery_send() {  # <--report|--report-receive> <seat> <event>
   # Do not recreate an absent/offline local home or enqueue to a different seat.
   [ -d "$destination/state" ] && [ ! -L "$destination" ] || return 1
   if [ "$seat" = main ]; then
-    [ ! -e "$destination/.fm-secondmate-home" ] || return 1
+    [ ! -e "$destination/.fm-secondmate-home" ] && [ ! -L "$destination/.fm-secondmate-home" ] || return 1
   else
     identity=$(fm_parent_channel_home_id "$destination") || return 1
     [ "$identity" = "$seat" ] || return 1

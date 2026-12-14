@@ -10,7 +10,7 @@ make_world() {
   PARENT="$WORLD/main"
   MATE="$WORLD/mate"
   mkdir -p "$PARENT/state" "$PARENT/config" "$PARENT/data" "$MATE/state"
-  printf 'mate\n' > "$MATE/.fm-secondmate-home"
+  printf '%s\n' "${1:-mate}" > "$MATE/.fm-secondmate-home"
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$PARENT" > "$MATE/.fm-secondmate-parent"
 }
 report() {
@@ -63,6 +63,8 @@ import json,sys
 r=json.load(sys.stdin)
 assert len(r["pending"]) == 0 and len(r["handled"]) == 1, r
 ' || fail 'acknowledged report was redelivered'
+  [ -z "$(find "$PARENT/state/report-delivery/main.inbox" -maxdepth 1 -name '*.msg' -print)" ] || fail 'acknowledged report remains in retry outbox'
+  [ "$(find "$PARENT/state/report-delivery/main.inbox/handled" -name '*.msg' | wc -l)" -eq 1 ] || fail 'outbox acknowledgement was not recorded'
   pass 'event and recipient deduplicate through producer retries and acknowledgement'
 }
 
@@ -112,4 +114,46 @@ test_unsolicited_report_and_retired_source() {
   pass 'unsolicited addressed report survives source retirement before first retry'
 }
 
-fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source
+test_local_parent_replies_name() {
+  make_world parent-replies
+  report --to main --event-id 0123456789abcdef working 'local reserved-looking name' || fail 'report rejected'
+  rm "$PARENT/state/parent-replies.status"
+  deliver || fail 'local source retirement lost delivery'
+  receipts | grep -q 'local reserved-looking name' || fail 'basename was mistaken for a remote route'
+  pass 'local parent-replies mate is spooled by route rather than basename'
+}
+
+test_unreadable_main_identity() {
+  make_world
+  ln -s "$WORLD/absent-identity" "$PARENT/.fm-secondmate-home"
+  if printf 'outcome' | env FM_HOME="$PARENT" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    bash "$ROOT/bin/fm-send.sh" --report main 0123456789abcdef; then
+    fail 'unreadable seat identity accepted as main'
+  fi
+  pass 'unreadable main identity fails closed'
+}
+
+test_watcher_drives_delivery() {
+  make_world
+  local fakebin="$WORLD/model-tripwire" tool rc=0
+  mkdir -p "$fakebin"
+  for tool in claude codex gemini grok agy opencode pi; do
+    cat > "$fakebin/$tool" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$0" >> "$FM_REPORT_MODEL_ATTEMPTS"
+exit 125
+SH
+    chmod +x "$fakebin/$tool"
+  done
+  report --to main --event-id 0123456789abcdef working 'watcher-driven outcome' || fail 'report rejected'
+  env PATH="$fakebin:$PATH" FM_REPORT_MODEL_ATTEMPTS="$WORLD/model-attempts" \
+    FM_HOME="$PARENT" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
+    bash "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 10 > "$WORLD/watcher.log" 2>&1 || rc=$?
+  case "$rc" in 0|124) ;; *) fail "watcher checkpoint failed: $rc" ;; esac
+  receipts | grep -q 'watcher-driven outcome' || fail 'existing watcher did not deliver the queued report'
+  [ ! -e "$WORLD/model-attempts" ] || fail 'mechanical delivery invoked a model executable'
+  pass 'existing watcher delivers addressed report with model executables forbidden'
+}
+
+fm_test_run test_report_reaches_sleeping_main test_duplicate_and_acknowledgement test_offline_remote_recipient test_unsolicited_report_and_retired_source test_local_parent_replies_name test_unreadable_main_identity test_watcher_drives_delivery

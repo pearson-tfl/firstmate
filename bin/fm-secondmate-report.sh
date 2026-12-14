@@ -176,4 +176,4 @@ if [ -n "$TO" ]; then
     line="${line%%:*} [to=$TO] [event=$EVENT]:${line#*:}"
   fi
 fi
-fm_parent_channel_append_once "$DESTINATION" "$(status_stamp_line "$line")"
+fm_parent_channel_append_once "$DESTINATION" "$(status_stamp_line "$line")" "$HOME_DIR" "$STATE_DIR"
