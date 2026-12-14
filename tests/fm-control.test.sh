@@ -90,6 +90,11 @@ make_tmux_stub() {  # <dir> -> echoes fakebin dir
 #!/usr/bin/env bash
 set -u
 D=$FM_FAKE_DIR
+# Optional external-provider gate: hold the real control process after claim.
+if [ -n "${FM_TEST_CONTROL_GATE:-}" ] && [ -f "$FM_TEST_CONTROL_LOCK/pid" ]; then
+  : > "$FM_TEST_CONTROL_GATE/ready"
+  while [ ! -e "$FM_TEST_CONTROL_GATE/release" ]; do /bin/sleep 0.05; done
+fi
 # The rows devin 3000.11.1 renders for each modelled screen (live capture).
 devin_screen() {  # <running|armed|cancelled|idle|picker>
   # The idle placeholder is dark truecolor text, as Devin draws it.
@@ -286,6 +291,32 @@ run_control() {
     FM_FAKE_DEVIN_PICKER_STUCK="${FM_FAKE_DEVIN_PICKER_STUCK:-}" \
     "$CONTROL" "$@" 2>&1
 }
+
+test_control_publishes_lifecycle_role_until_release() {
+  local dir lock holder i=0 role rc=0
+  dir=$(new_case lifecycle-role)
+  add_task "$dir" role1 claude
+  lock="$dir/home/state/.control-role1.lock"
+  mkdir "$dir/gate"
+  FM_TEST_CONTROL_GATE="$dir/gate" FM_TEST_CONTROL_LOCK="$lock" \
+    run_control "$dir" role1 exit > "$dir/control.out" &
+  holder=$!
+  until [ -e "$dir/gate/ready" ] || [ "$i" -ge 100 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+  done
+  role=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_role "$2"' _ "$ROOT" "$lock" 2>/dev/null || true)
+  : > "$dir/gate/release"
+  wait "$holder" || rc=$?
+  [ -e "$dir/gate/ready" ] || fail "control never reached the backend under its hold: $(cat "$dir/control.out")"
+  expect_code 0 "$rc" "the stopped endpoint should exit successfully: $(cat "$dir/control.out")"
+  [ "$role" = fm-control ] || fail "the real lifecycle claim must publish fm-control, got '$role'"
+  [ ! -e "$lock" ] && [ ! -L "$lock" ] || fail 'control did not release its lifecycle lock'
+  [ ! -e "$lock/role" ] || fail 'control left its lifecycle role behind'
+  pass 'fm-control: the real lifecycle hold publishes its role and releases it afterwards'
+}
+
+test_control_publishes_lifecycle_role_until_release
 
 alive_as() {  # <case-dir> <command-name>
   printf '%s' "$2" > "$1/fake/command"

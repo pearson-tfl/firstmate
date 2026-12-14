@@ -4045,7 +4045,7 @@ test_secondmate_liveness_tick_bounds_lifecycle_hold() {  # <fresh|stale|unreadab
 printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$dir/fakebin/orca-ide"
-  ( STATE="$state" FM_LOCK_CLAIM_ROLE=restart bash -c \
+  ( STATE="$state" FM_LOCK_CLAIM_ROLE=fm-control bash -c \
       '. "$1" && fm_lock_acquire_wait "$2" && sleep 120' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$state/.control-sm1.lock" ) &
   holder=$!

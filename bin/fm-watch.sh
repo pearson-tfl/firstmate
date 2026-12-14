@@ -1961,10 +1961,9 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # other is mid-relaunch on. The first relaunch attempt of a down episode is
 # preceded by an emergency captain-inbox note in this home (fm-inbox.sh note),
 # so the down mate reaches the captain at detection without anyone noticing
-# it; a live probe ends the episode. Its outcome always follows: a relaunch
-# deferred behind a lock or refused for any other reason alerts main once,
-# with no repeat until a positive healthy probe. A tick that lands inside this
-# home's own liveness episode (the session-start sweep) leaves the outcome to it.
+# it; a live probe ends the episode. bin/fm-secondmate-liveness-lib.sh owns
+# which lock holds defer silently. Other unavailable outcomes alert main once,
+# with no repeat until a positive healthy probe.
 # A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
 # secondmate_alert_bot_pending <id>: after a failed fm_secondmate_liveness_alert,
 # succeed (with a triage line) when only the bot:firstmate send failed. Main has

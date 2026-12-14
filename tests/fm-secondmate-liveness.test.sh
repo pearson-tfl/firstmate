@@ -589,7 +589,7 @@ printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
 SH
   chmod +x "$fb/orca-ide"
 
-  ( STATE="$w/home/state" FM_LOCK_CLAIM_ROLE=restart bash -c \
+  ( STATE="$w/home/state" FM_LOCK_CLAIM_ROLE=fm-control bash -c \
       '. "$1" && fm_lock_acquire_wait "$2" && sleep 30' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$w/home/state/.control-sm1.lock" ) &
   holder=$!

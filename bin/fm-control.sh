@@ -466,7 +466,7 @@ trap control_cleanup EXIT
 # owner (CONTROL_LOCK_DELEGATED), never its other children.
 CONTROL_LOCK_OWNER=${FM_CONTROL_LOCK_OWNER:-}
 unset FM_CONTROL_LOCK_OWNER
-if fm_lock_try_acquire "$CONTROL_LOCK"; then
+if FM_LOCK_CLAIM_ROLE=fm-control fm_lock_try_acquire "$CONTROL_LOCK"; then
   CONTROL_LOCK_HELD=1
 elif fm_lock_delegated_from "$CONTROL_LOCK" "$CONTROL_LOCK_OWNER"; then
   CONTROL_LOCK_DELEGATED=$CONTROL_LOCK_OWNER
