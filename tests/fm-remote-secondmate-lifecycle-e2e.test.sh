@@ -537,7 +537,25 @@ wait "$seed_keep_pid" || fail "serialized successful seed failed"
 assert_no_grep '- seed-fail ' "$TMP_ROOT/seed-parent/data/secondmates.md" "failed seed route survived rollback"
 assert_grep '- seed-keep ' "$TMP_ROOT/seed-parent/data/secondmates.md" "failed seed rollback removed a competing successful route"
 assert_present "$TMP_ROOT/seed-keep-home/.fm-secondmate-home" "serialized seed lost its published remote home"
-pass "remote seed rollback preserves serialized competing routes"
+[ -L "$TMP_ROOT/seed-keep-home/config/brief-include.md" ] \
+  && [ "$(readlink "$TMP_ROOT/seed-keep-home/config/brief-include.md")" = /Users/johnp/Code/brief-include.md ] \
+  || fail "remote seed did not place the shared absolute brief-include link"
+pass "remote seed rollback preserves serialized competing routes and seeds the shared brief include"
+
+out=$(seed_env "$ROOT/bin/fm-remote-home-seed.sh" seed-keep remote-mac "$REMOTE_ROOT" \
+  "$TMP_ROOT/seed-keep-home" --no-projects 2>&1) \
+  || fail "same-route seed failed with an existing include link"$'\n'"$out"
+[ "$(readlink "$TMP_ROOT/seed-keep-home/config/brief-include.md")" = /Users/johnp/Code/brief-include.md ] \
+  || fail "same-route seed changed the shared include link"
+rm -- "$TMP_ROOT/seed-keep-home/config/brief-include.md"
+printf 'Home-specific brief additions.\n' > "$TMP_ROOT/seed-keep-home/config/brief-include.md"
+out=$(seed_env "$ROOT/bin/fm-remote-home-seed.sh" seed-keep remote-mac "$REMOTE_ROOT" \
+  "$TMP_ROOT/seed-keep-home" --no-projects 2>&1) \
+  || fail "same-route seed failed with an existing home-specific include"$'\n'"$out"
+[ ! -L "$TMP_ROOT/seed-keep-home/config/brief-include.md" ] \
+  && [ "$(cat "$TMP_ROOT/seed-keep-home/config/brief-include.md")" = 'Home-specific brief additions.' ] \
+  || fail "same-route seed overwrote an existing home-specific include"
+pass "same-route seed preserves both the shared link and home-specific brief additions"
 
 : > "$DOCTOR_LOG"
 if FM_SECONDMATE_CHARTER='Unknown readiness charter.' FM_SECONDMATE_SCOPE='unknown readiness' \

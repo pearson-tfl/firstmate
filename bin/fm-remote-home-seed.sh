@@ -9,7 +9,9 @@
 # remote host dimension in data/secondmates.md, gates the host on
 # fm-remote-doctor.sh readiness before touching it, sends a bounded provisioning
 # manifest through fm-on.sh, and lets the remote host clone its own Firstmate
-# home and project origins. No project tree or secret environment is copied.
+# home and project origins. New homes receive config/brief-include.md as an
+# absolute link to /Users/johnp/Code/brief-include.md on the receiving host.
+# No project tree or secret environment is copied.
 #
 # Each project needs an origin the remote account can clone. Firstmate resolves
 # that origin and names it as <project>=<origin-url>, so seeding never requires

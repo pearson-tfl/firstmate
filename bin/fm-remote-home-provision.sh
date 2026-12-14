@@ -17,6 +17,8 @@
 # reply promise, which the subsystem can only carry on the parent's own
 # filesystem, is never mistaken for one this child could hold - and the
 # .fm-secondmate-home marker commits the complete seed last.
+# New homes link config/brief-include.md to /Users/johnp/Code/brief-include.md;
+# existing homes keep their own include untouched on a same-route rerun.
 # A newly created home is removed on failure. An existing matching seeded home
 # is converged only through guarded ordinary-file updates and new project clones.
 set -eu
@@ -213,6 +215,10 @@ for operational_dir in data state config projects; do
     fi
   fi
 done
+if [ "$CREATED_HOME" -eq 1 ]; then
+  ln -s /Users/johnp/Code/brief-include.md "$FM_HOME/config/brief-include.md" \
+    || die "cannot seed the shared brief include link"
+fi
 if [ -e "$FM_HOME/data/backlog.md" ] || [ -L "$FM_HOME/data/backlog.md" ]; then
   [ -f "$FM_HOME/data/backlog.md" ] && [ ! -L "$FM_HOME/data/backlog.md" ] \
     || die "remote backlog is not a safe regular file"
