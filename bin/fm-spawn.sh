@@ -8457,10 +8457,7 @@ if [ "$HARNESS" = claude ] && [ "$BACKEND" != t3code ]; then
   LAUNCH=${LAUNCH//__CLAUDEBIN__/$claude_command}
   # Claude's editor parser splits on spaces without shell unquoting. Give it
   # one absolute executable; the private wrapper handles quoted paths itself.
-  draft_editor="$TASK_TMP/claude-editor.${BASHPID:-$$}.$RANDOM"
-  (umask 077; printf '#!/bin/sh\nexec %s %s edit "$@"\n' \
-    "$(shell_quote "$(command -v python3)")" "$(shell_quote "$FM_ROOT/bin/fm-claude-draft.py")" > "$draft_editor" \
-    && chmod 700 "$draft_editor") || exit 1
+  draft_editor=$(python3 "$FM_ROOT/bin/fm-claude-draft.py" install-editor "$TASK_TMP") || exit 1
   LAUNCH="env FM_CLAUDE_DRAFT_DIR=$(shell_quote "$CLAUDE_DRAFT_DIR") FM_CLAUDE_REAL_EDITOR=$(shell_quote "${FM_CLAUDE_REAL_EDITOR:-${VISUAL:-${EDITOR:-vi}}}") EDITOR=$(shell_quote "$draft_editor") VISUAL=$(shell_quote "$draft_editor") CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=1000000000 $LAUNCH"
 fi
 if [ -n "$WORKER_ACCOUNT" ]; then

@@ -2,8 +2,9 @@
 """Exact Claude composer transfer through its external editor, never the screen.
 
 Claude launches set EDITOR to this program's `edit` command, carrying the user's
-original editor in FM_CLAUDE_REAL_EDITOR. With no control request it delegates to
-that editor. A request is private to one launch and expires after 30 seconds.
+original editor in FM_CLAUDE_REAL_EDITOR. `install-editor DIR` prints a private
+executable wrapper in a whitespace-free DIR for Claude's space-splitting editor
+parser. With no control request it delegates to that editor. A request is private to one launch and expires after 30 seconds.
 `prepare DIR take|restore|read BACKUP` prints a nonce; the controller sends Ctrl-G
 then calls `wait DIR NONCE`. take saves bytes before clearing; restore requires
 an empty editor file (or the controller's exact placeholder, for Claude versions
@@ -18,6 +19,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -31,6 +33,17 @@ def atomic(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temp, path)
+
+
+def install_editor(directory):
+    """Give Claude one executable, quoting the interpreter and helper inside it."""
+    fd, wrapper = tempfile.mkstemp(prefix="claude-editor.", dir=directory)
+    with os.fdopen(fd, "w") as stream:
+        stream.write("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+                     + shlex.quote(str(Path(__file__).resolve())) + ' edit "$@"\n')
+    os.chmod(wrapper, 0o700)
+    print(wrapper)
+    return 0
 
 
 def edit(filename):
@@ -76,6 +89,8 @@ def edit(filename):
 
 def main():
     command, *args = sys.argv[1:]
+    if command == "install-editor":
+        return install_editor(args[0])
     if command == "edit":
         return edit(args[0])
     directory = Path(args[0])

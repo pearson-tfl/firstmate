@@ -260,7 +260,7 @@ Claude [subscription account moves](agent-control.md#claude-subscription-account
   Orca has no per-seat account flag (`orca account select` is host-wide).
   The snippet (`bin/fm-orca-claude-pin.sh`) restores the launch-time login over Orca's managed profile, including when the login shell's cwd is not yet the seat.
   Spawn drops Orca's profile pointer and injected config dir on the first-launch wrap.
-  New records also bind a seat-only restore preflight, which re-evaluates account rules, tries another allowed account with room after a sign-in refusal, and registers workspace trust on the selected profile before Claude executes (fake Orca).
+  New records also bind a seat-only restore preflight, which re-evaluates account rules, tries another allowed account with room after a sign-in refusal, registers workspace trust on the selected profile, and installs the same private external-editor bridge as spawn before Claude executes (fake Orca).
   Legacy root-only records retain their old behavior until the owner resumes the seat.
   Writing a pin record installs the snippet next to the records.
 - An interrupt is reported delivered with its cancellation unconfirmed unless the harness keeps its own confirmation record (muse confirms from its session log), and an interrupt for a harness that must read its screen between or after presses (Devin and Command Code) is refused because Orca's screen read has never been verified with a real Devin or Command Code on it (code); [`agent-control.md`](agent-control.md) owns the per-backend control matrix.

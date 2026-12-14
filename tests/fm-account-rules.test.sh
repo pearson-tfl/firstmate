@@ -543,12 +543,29 @@ test_a_signin_refusal_tries_the_next_allowed_login_with_room() {
   # Orca's cold restore re-enters through the login-shell snippet, not spawn.
   HOME="$HOME_DIR/user-home" bash -c '. "$0/bin/fm-worker-account-lib.sh"; fm_worker_account_orca_pin_write "$1" "$2" "$3" "$4"' \
     "$ROOT_DIR" "$WT" "$CASE/sessions/4" "$HOME_DIR/config" "$PROJ" || fail 'write restore context'
+  cat > "$CASE/editor with spaces.py" <<'PY'
+import pathlib, sys
+assert sys.argv[1] == '--proof'
+pathlib.Path(sys.argv[2]).write_bytes(b'real editor delegated\n')
+PY
   # shellcheck disable=SC2016 # The restored login shell expands its own args.
   ( cd "$WT" && env -i HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" \
+    EDITOR="python3 '$CASE/editor with spaces.py' --proof" \
     ORCA_TERMINAL_HANDLE=term-restored ORCA_WORKTREE_ID="wt::$WT" \
     bash -c '. "$1/bin/fm-orca-claude-pin.sh"; claude --resume same-session' _ "$ROOT_DIR" ) \
     || fail 'cold restore should fall back before executing Claude'
   assert_grep "CLAUDE_CONFIG_DIR=$CASE/sessions/5" "$CASE/claude-worker" 'cold restore uses allowed login with room'
+  local editor visual directory real_editor
+  editor=$(awk -F= '$1 == "EDITOR" {print $2}' "$CASE/claude-worker")
+  visual=$(awk -F= '$1 == "VISUAL" {print $2}' "$CASE/claude-worker")
+  directory=$(awk -F= '$1 == "FM_CLAUDE_DRAFT_DIR" {print $2}' "$CASE/claude-worker")
+  [ -x "$editor" ] || fail 'cold restore must install an executable editor bridge'
+  assert_equals "$editor" "$visual" 'both Claude editor selectors must use the bridge'
+  [ -d "$directory" ] || fail 'cold restore must create its draft request directory'
+  real_editor=$(awk 'sub(/^FM_CLAUDE_REAL_EDITOR=/, "") {print}' "$CASE/claude-worker")
+  FM_CLAUDE_DRAFT_DIR="$directory" FM_CLAUDE_REAL_EDITOR="$real_editor" \
+    "$editor" "$CASE/editor text" || fail 'restored wrapper must delegate to the real editor'
+  assert_equals 'real editor delegated' "$(< "$CASE/editor text")" 'real editor receives its flags and exact filename'
   python3 - "$CASE/sessions/5/.claude.json" "$WT" <<'PY' || fail 'restore must trust only its own workspace'
 import json, sys
 projects = json.load(open(sys.argv[1]))['projects']

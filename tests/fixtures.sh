@@ -466,8 +466,8 @@ if [ "\${1:-}" = auth ] && [ "\${2:-}" = status ]; then
   [ -f "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/.credentials.json" ]
   exit
 fi
-printf 'CLAUDE_CONFIG_DIR=%s\nEDITOR=%s\nVISUAL=%s\nFM_CLAUDE_DRAFT_DIR=%s\n' \
-  "\${CLAUDE_CONFIG_DIR-unset}" "\${EDITOR-unset}" "\${VISUAL-unset}" "\${FM_CLAUDE_DRAFT_DIR-unset}" > '$dir/claude-worker'
+printf 'CLAUDE_CONFIG_DIR=%s\nEDITOR=%s\nVISUAL=%s\nFM_CLAUDE_DRAFT_DIR=%s\nFM_CLAUDE_REAL_EDITOR=%s\n' \
+  "\${CLAUDE_CONFIG_DIR-unset}" "\${EDITOR-unset}" "\${VISUAL-unset}" "\${FM_CLAUDE_DRAFT_DIR-unset}" "\${FM_CLAUDE_REAL_EDITOR-unset}" > '$dir/claude-worker'
 SH
   cat > "$fakebin/cswap" <<SH
 #!/usr/bin/env bash

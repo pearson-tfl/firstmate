@@ -3,7 +3,9 @@
 # Usage: fm-orca-claude-restore.sh <pin-record> [claude args...]
 # The record writer owns the literal fields. Re-evaluate allowed accounts at
 # launch, pre-register only this seat's workspace through the existing trust
-# boundary, then exec Claude. Never switches the global login or bypasses hooks.
+# boundary, then install the shared private editor bridge and exec Claude.
+# Retain the bridge under /tmp for this launch's lifetime, like fm-spawn's task
+# editor. Never switches the global login or bypasses hooks.
 set -u
 BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/fm-worker-account-lib.sh
@@ -36,4 +38,10 @@ if [ -n "$mate" ]; then
 else
   "$BIN/fm-claude-trust.sh" "$workspace" "$project" >/dev/null || exit 1
 fi
+bridge=$(mktemp -d /tmp/fm-claude-restore.XXXXXXXX) || exit 1
+mkdir -m 700 "$bridge/draft" || exit 1
+draft_editor=$(python3 "$BIN/fm-claude-draft.py" install-editor "$bridge") || exit 1
+export FM_CLAUDE_DRAFT_DIR="$bridge/draft"
+export FM_CLAUDE_REAL_EDITOR="${FM_CLAUDE_REAL_EDITOR:-${VISUAL:-${EDITOR:-vi}}}"
+export EDITOR="$draft_editor" VISUAL="$draft_editor"
 exec "$executable" "$@"
