@@ -4034,6 +4034,71 @@ test_secondmate_liveness_tick_defers_silently_to_own_episode() {
   pass "watch liveness: this home's own in-flight liveness episode defers the tick without a false alert"
 }
 
+# Lifecycle control holds defer only while their claim time is fresh. Exercise
+# the actual watcher so the skip cannot accidentally queue a wake or bot send.
+test_secondmate_liveness_tick_bounds_lifecycle_hold() {  # <fresh|stale|unreadable>
+  local age=$1 dir state pid holder i=0 stamp
+  dir=$(make_secondmate_liveness_case "liveness-lifecycle-$age")
+  state="$dir/state"
+  cat > "$dir/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$dir/fakebin/orca-ide"
+  ( STATE="$state" FM_LOCK_CLAIM_ROLE=restart bash -c \
+      '. "$1" && fm_lock_acquire_wait "$2" && sleep 120' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$state/.control-sm1.lock" ) &
+  holder=$!
+  while [ ! -f "$state/.control-sm1.lock/role" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -f "$state/.control-sm1.lock/role" ] || fail 'the fixture never tagged the lifecycle hold'
+  case "$age" in
+    stale)
+      stamp=$(( $(date +%s) - 600 ))
+      touch -t "$(date -r "$stamp" +%Y%m%d%H%M.%S 2>/dev/null || date -d @"$stamp" +%Y%m%d%H%M.%S)" \
+        "$state/.control-sm1.lock/role" || fail 'could not age the lifecycle hold'
+      ;;
+    unreadable) rm "$state/.control-sm1.lock/role" || fail 'could not remove the claim time' ;;
+  esac
+
+  run_liveness_leg "$dir" "$age" FM_FAKE_TMUX_CURRENT_COMMAND=zsh FM_TEST_BOT_LOG="$dir/bot.log"
+  pid=$LIVENESS_PID
+  if [ "$age" = fresh ]; then
+    i=0
+    until grep -F 'secondmate sm1 liveness: a lifecycle action holds its control lock' \
+        "$state/.watch-triage.log" >/dev/null 2>&1 || [ "$i" -ge 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill_liveness_leg "$pid"
+  else
+    wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail 'an unsafe lifecycle hold did not alert'; }
+  fi
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  if [ "$age" = fresh ]; then
+    assert_grep 'secondmate sm1 liveness: a lifecycle action holds its control lock' "$state/.watch-triage.log" \
+      'a fresh lifecycle hold must leave a triage line'
+    [ ! -s "$state/.wake-queue" ] || fail 'a fresh lifecycle hold queued a wake'
+    [ ! -s "$dir/bot.log" ] || fail 'a fresh lifecycle hold alerted bot:firstmate'
+    assert_not_contains "$(cat "$dir/watch-$age.out")" 'recovery unavailable' 'a fresh hold must not wake main'
+  else
+    if [ "$age" = stale ]; then
+      assert_grep 'a lifecycle action has held its control lock for' "$dir/watch-$age.out" 'a stale hold must name its age'
+    else
+      assert_grep 'a lifecycle action holds its control lock for an unreadable time' "$dir/watch-$age.out" 'an unreadable age must be named'
+    fi
+    assert_grep 'recovery unavailable: a lifecycle action' "$state/.wake-queue" 'an unsafe hold must alert main'
+    assert_grep 'Secondmate recovery unavailable' "$dir/bot.log" 'an unsafe hold must alert bot:firstmate'
+  fi
+  [ ! -s "$dir/tmux.log" ] || fail "a $age lifecycle hold was killed or relaunched"
+  [ ! -e "$state/.secondmate-liveness-sm1.lock" ] || fail 'a skipped mate left a liveness lock'
+  pass "watch liveness: $age lifecycle hold preserves the endpoint with bounded alert deferral"
+}
+
 test_secondmate_liveness_tick_survives_bot_alert_outage() {
   local mode dir state pid mail cmd line i
   # Main already holds the durable failure notice for each unsent alert, so a
@@ -4382,5 +4447,8 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes
 test_secondmate_liveness_tick_unqueued_outcome_is_an_error_not_a_wake
 test_secondmate_liveness_tick_skips_mate_whose_lock_is_held
 test_secondmate_liveness_tick_defers_silently_to_own_episode
+test_secondmate_liveness_tick_bounds_lifecycle_hold fresh
+test_secondmate_liveness_tick_bounds_lifecycle_hold stale
+test_secondmate_liveness_tick_bounds_lifecycle_hold unreadable
 test_secondmate_liveness_tick_survives_bot_alert_outage
 test_secondmate_liveness_tick_preserves_unreachable_remote

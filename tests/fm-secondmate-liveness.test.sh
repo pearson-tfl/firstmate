@@ -577,39 +577,62 @@ test_sweep_alerts_when_own_liveness_episode_is_stuck() {
 # An update-restart is fm-control relaunching the mate under its control lock,
 # and between the exit and the launch its endpoint reads dead. Liveness must not
 # judge that mid-transaction endpoint, let alone kill and respawn it.
-test_sweep_skips_mate_whose_control_lock_is_held() {
-  local w fb tmuxfb log out holder i=0
-  w=$(new_world sweep-control-lock-held)
+test_sweep_skips_mate_whose_control_lock_is_held() {  # <fresh|stale|unreadable>
+  local age=$1 w fb tmuxfb log out holder i=0 stamp
+  w=$(new_world "sweep-control-lock-$age")
   add_sm_home "$w" sm1 firstmate:fm-sm1
   fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
   log="$w/calls.log"; : > "$log"
+  cat > "$fb/orca-ide" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
+SH
+  chmod +x "$fb/orca-ide"
 
-  ( STATE="$w/home/state" bash -c \
+  ( STATE="$w/home/state" FM_LOCK_CLAIM_ROLE=restart bash -c \
       '. "$1" && fm_lock_acquire_wait "$2" && sleep 30' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$w/home/state/.control-sm1.lock" ) &
   holder=$!
-  while [ ! -d "$w/home/state/.control-sm1.lock" ] && [ "$i" -lt 100 ]; do
+  while [ ! -f "$w/home/state/.control-sm1.lock/role" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
   done
-  [ -d "$w/home/state/.control-sm1.lock" ] || fail "the fixture never acquired the control lock"
+  [ -f "$w/home/state/.control-sm1.lock/role" ] || fail "the fixture never tagged the control lock"
+  case "$age" in
+    stale)
+      stamp=$(( $(date +%s) - 600 ))
+      touch -t "$(date -r "$stamp" +%Y%m%d%H%M.%S 2>/dev/null || date -d @"$stamp" +%Y%m%d%H%M.%S)" \
+        "$w/home/state/.control-sm1.lock/role" || fail 'could not age the lifecycle hold'
+      ;;
+    unreadable) rm "$w/home/state/.control-sm1.lock/role" || fail 'could not remove the claim time' ;;
+  esac
 
-  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_TEST_BOT_LOG="$w/bot.log")
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
 
-  assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: skipped: a lifecycle action holds its control lock" \
-    "a mate under an active control lock should be skipped, not probed"
-  assert_grep 'recovery unavailable: a lifecycle action holds its control lock' "$w/home/state/.wake-queue" \
-    "a genuine lifecycle action's hold must still alert main"
+  if [ "$age" = fresh ]; then
+    assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1" \
+      "a fresh lifecycle hold must not be an actionable diagnostic"
+    [ ! -s "$w/home/state/.wake-queue" ] || fail 'a fresh lifecycle hold alerted main'
+    [ ! -s "$w/bot.log" ] || fail 'a fresh lifecycle hold alerted bot:firstmate'
+  else
+    if [ "$age" = stale ]; then
+      assert_contains "$out" 'a lifecycle action has held its control lock for' 'a stale hold must name its age'
+    else
+      assert_contains "$out" 'a lifecycle action holds its control lock for an unreadable time' 'an unreadable age must be named'
+    fi
+    assert_grep 'recovery unavailable: a lifecycle action' "$w/home/state/.wake-queue" 'an unsafe hold must alert main'
+    assert_grep 'Secondmate recovery unavailable' "$w/bot.log" 'an unsafe hold must alert bot:firstmate'
+  fi
   [ ! -s "$log" ] || fail "a mate mid-lifecycle-action must never be killed or respawned: $(cat "$log")"
   [ ! -e "$w/home/state/.secondmate-liveness-sm1.lock" ] \
     || fail "a skipped mate must not leave its liveness lock behind"
-  kill "$holder" 2>/dev/null || true
-  wait "$holder" 2>/dev/null || true
 
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
   assert_contains "$(cat "$log")" "new-window" "once the control lock is released the dead mate is recovered as before"
   [ ! -e "$w/home/state/.control-sm1.lock" ] || fail "liveness must release the control lock it took"
-  pass "sweep: a mate under a lifecycle action's control lock is neither judged nor touched"
+  pass "sweep: $age lifecycle hold preserves the endpoint with bounded alert deferral"
 }
 
 test_sweep_preserves_an_interrupted_account_move() {
@@ -1587,7 +1610,9 @@ test_sweep_noop_with_no_secondmate_meta
 test_sweep_skips_mate_whose_liveness_lock_is_held
 test_sweep_defers_silently_to_this_homes_own_liveness_episode
 test_sweep_alerts_when_own_liveness_episode_is_stuck
-test_sweep_skips_mate_whose_control_lock_is_held
+test_sweep_skips_mate_whose_control_lock_is_held fresh
+test_sweep_skips_mate_whose_control_lock_is_held stale
+test_sweep_skips_mate_whose_control_lock_is_held unreadable
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
 test_remote_poll_probe_maps_states

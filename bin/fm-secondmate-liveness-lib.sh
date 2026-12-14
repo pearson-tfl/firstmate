@@ -85,34 +85,36 @@ fm_sm_live_require_locks() {
 # fm-teardown takes the pair). bin/fm-control.sh holds it across a whole
 # lifecycle action - an update-restart's exit and relaunch - whose endpoint
 # reads dead mid-transaction, so liveness neither judges nor acts on a mate
-# while a control action owns it. On refusal FM_SM_LIVE_LOCK_REASON names
+# while a fresh control action owns it. On refusal FM_SM_LIVE_LOCK_REASON names
 # which lock was busy. An episode claims its control hold already tagged with
-# the secondmate-liveness role, so a refusal behind this home's own in-flight
-# episode (the sweep racing the tick) sets FM_SM_LIVE_LOCK_EPISODE=1: callers
-# skip without alerting, since that episode owns the outcome and alerts itself.
-# An episode older than the 600-second untimed-sweep bound, or one whose claim
-# time cannot be read while its lock stands, is not deferred to: the refusal
-# alerts, so a stuck episode cannot silence recovery.
+# the secondmate-liveness role. Both that episode (the sweep racing the tick)
+# and a lifecycle action set FM_SM_LIVE_LOCK_EPISODE=1 while their role-file
+# mtime is under the 600-second untimed-sweep bound: callers skip without
+# alerting and leave the in-flight action to finish. A hold at or beyond that
+# bound, or whose age cannot be read while its lock stands, alerts with its
+# age instead, so a stuck episode or lifecycle action cannot silence recovery.
 fm_secondmate_liveness_lock() {  # <id>
-  local role="$STATE/.control-$1.lock/role" claimed
+  local role="$STATE/.control-$1.lock/role" claimed action='a liveness check'
   FM_SM_LIVE_LOCK_REASON='another liveness check is already in progress'
   FM_SM_LIVE_LOCK_EPISODE=0
   fm_sm_live_require_locks || return 1
   if ! FM_LOCK_CLAIM_ROLE=secondmate-liveness fm_lock_try_acquire "$STATE/.control-$1.lock"; then
     if [ "$(fm_lock_role "$STATE/.control-$1.lock" 2>/dev/null)" != secondmate-liveness ]; then
+      action='a lifecycle action'
       FM_SM_LIVE_LOCK_REASON='a lifecycle action holds its control lock'
-    elif claimed=$(fm_path_mtime "$role"); then
+    fi
+    if claimed=$(fm_path_mtime "$role"); then
       claimed=$(( $(date +%s) - claimed ))
       if [ "$claimed" -lt 600 ]; then
         FM_SM_LIVE_LOCK_EPISODE=1
       else
-        FM_SM_LIVE_LOCK_REASON="a liveness check has held its control lock for ${claimed}s"
+        FM_SM_LIVE_LOCK_REASON="$action has held its control lock for ${claimed}s"
       fi
     elif [ ! -e "$STATE/.control-$1.lock" ] && [ ! -L "$STATE/.control-$1.lock" ]; then
       # The lock itself is gone: that episode finished between the two reads.
       FM_SM_LIVE_LOCK_EPISODE=1
     else
-      FM_SM_LIVE_LOCK_REASON='a liveness check holds its control lock for an unreadable time'
+      FM_SM_LIVE_LOCK_REASON="$action holds its control lock for an unreadable time"
     fi
     return 1
   fi
@@ -154,8 +156,8 @@ fm_secondmate_stopped() {  # <id>
 # contact ends the host episode, independently of endpoint health.
 # Bot delivery/retry belongs to fm-bot-alert-lib.sh and cannot be suppressed by
 # main's receipt. A separate alert lock covers lifecycle-lock refusal too;
-# a refusal behind this home's own young liveness episode is not alerted
-# (fm_secondmate_liveness_lock owns that bound).
+# fm_secondmate_liveness_lock owns which control-lock refusals are deferred
+# without alerting and the age bound on that deferral.
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
 # FM_SM_LIVE_ALERT_BOT_PENDING=1 on failure means main's leg succeeded and only
 # the bot send is pending (FM_BOT_ALERT_PENDING).
