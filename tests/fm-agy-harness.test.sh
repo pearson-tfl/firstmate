@@ -450,6 +450,10 @@ make_agy_fakebin() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
   ln -s "$NODE_BIN" "$fakebin/node"
+  # Spawn fixtures exercise dispatch, not the host's worker-placement policy.
+  # shellcheck disable=SC2016 # The fake's own shell expands these.
+  printf '#!/bin/sh\nif [ "${1:-}" = -s ]; then echo "${FM_TEST_UNAME:-Linux}"; else exec %s "$@"; fi\n' "$(command -v uname)" > "$fakebin/uname"
+  chmod +x "$fakebin/uname"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -616,7 +620,7 @@ run_agy_spawn() {
   HOME="$home" FM_ROOT_OVERRIDE='' FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$wt" TMUX="fake,1,0" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_UNAME=Linux FM_FAKE_PANE_PATH="$wt" TMUX="fake,1,0" \
     FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_AGY_STATE="$case_dir/agy.state" \
