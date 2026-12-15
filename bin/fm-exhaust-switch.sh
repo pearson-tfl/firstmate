@@ -312,16 +312,25 @@ action_check() {
   done
 }
 
-action_move() {  # <id> <login>
-  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list mate harness pin_path pin_rc
-  harness=$(fm_meta_get "$meta" harness)
-  pin_rc=0
+# move_pin_refusal <meta> <id> <harness> <login>: prints an error and returns 0
+# when the seat is pinned (or its pin cannot be verified), else returns 1.
+move_pin_refusal() {
+  local meta=$1 id=$2 harness=$3 login=$4 pin_path pin_rc=0
   pin_path=$(seat_pin "$meta" "$id" "$harness") || pin_rc=$?
   if [ "$pin_rc" -eq 0 ]; then
-    out="error: $pin_path pins $id; refusing to move it off $login"
-    rc=1
+    printf 'error: %s pins %s; refusing to move it off %s\n' "$pin_path" "$id" "$login"
+    return 0
   elif [ "$pin_rc" -ne 3 ]; then
-    out="error: cannot verify worker account pin for $id; refusing to move it off $login"
+    printf 'error: cannot verify worker account pin for %s; refusing to move it off %s\n' "$id" "$login"
+    return 0
+  fi
+  return 1
+}
+
+action_move() {  # <id> <login>
+  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list mate harness
+  harness=$(fm_meta_get "$meta" harness)
+  if out=$(move_pin_refusal "$meta" "$id" "$harness" "$login"); then
     rc=1
   else
     case "$harness" in
@@ -347,9 +356,13 @@ action_move() {  # <id> <login>
         mate=
         [ "$(fm_meta_get "$meta" kind)" != secondmate ] || mate=$id
         if target=$(fm_account_rules_pick "$CONFIG" "$project" "${login#cswap:}" "$mate" 2>&1); then
-          out=$("$CONTROL_BIN" "$id" account "$target" 2>&1)
-          rc=$?
-          to="cswap:$target"
+          if out=$(move_pin_refusal "$meta" "$id" "$harness" "$login"); then
+            rc=1
+          else
+            out=$("$CONTROL_BIN" "$id" account "$target" 2>&1)
+            rc=$?
+            to="cswap:$target"
+          fi
         else
           out=$target
           rc=1

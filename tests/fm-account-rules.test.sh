@@ -553,6 +553,24 @@ test_explicit_account_refuses_when_seat_is_pinned() {
     assert_absent "$CASE/cswap-runs" 'an uninspectable pin directory must refuse before cswap preparation'
   fi
 
+  # A pin created during the cswap/sign-in wait must be caught on post-wait re-read.
+  rm -f "$HOME_DIR/config/claude-account"
+  local race_bin="$CASE/race-bin" race_pin="$HOME_DIR/config/secondmate-accounts/auth-race/claude-account"
+  mkdir -p "$race_bin"
+  cat > "$race_bin/claude" <<SH
+#!/usr/bin/env bash
+mkdir -p '$(dirname "$race_pin")'
+printf '%s\n' '$CASE/login2' > '$race_pin'
+exec '$FAKEBIN/claude' "\$@"
+SH
+  chmod +x "$race_bin/claude"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$race_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "auth-race" "auth-race" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a pin created during explicit-account sign-in check must refuse on re-read: $out"
+  assert_contains "$out" "$race_pin" 'the post-wait refusal must name the newly created pin'
+
   pass 'an explicit account refuses a per-secondmate or home-wide pinned seat while keeping unpinned seats working'
 }
 

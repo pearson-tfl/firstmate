@@ -261,6 +261,21 @@ fm_worker_account_pin() {
   esac
 }
 
+# fm_worker_account_refuse_if_pinned <harness> <config-dir> <secondmate-id> <account>
+# Refuses an explicit Claude lane account whenever a worker-account pin file
+# applies to this seat (or cannot be inspected).
+fm_worker_account_refuse_if_pinned() {
+  local harness=$1 config=$2 mate=$3 account=$4 pin_path pin_rc=0
+  pin_path=$(fm_worker_account_pin "$harness" "$config" "$mate") || pin_rc=$?
+  if [ "$pin_rc" -eq 0 ]; then
+    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    return 1
+  elif [ "$pin_rc" -ne 3 ]; then
+    return 1
+  fi
+  return 0
+}
+
 # fm_worker_account_resolve <harness> <config-dir> <setting>
 # Prints "declared<TAB>root<TAB>providers" for a valid pin, where root is the
 # directory the launch selects (empty for ordinary Claude, meaning
@@ -378,8 +393,9 @@ fm_worker_account_check() {
 
 # fm_worker_account_select <harness> <config-dir> <model> <executable> [<raw-command>] [<secondmate-id>] [<project-name>] [<account>]
 # The whole launch-time decision. An explicit Claude lane account (`cswap:<num>`)
-# refuses whenever a per-secondmate or home-wide Claude pin file applies, and
-# otherwise passes the forbidden-account and sign-in checks. A Claude launch
+# refuses whenever a per-secondmate or home-wide Claude pin file applies
+# (checked before profile preparation and re-checked after the sign-in check),
+# and otherwise passes the forbidden-account and sign-in checks. A Claude launch
 # from a home with config/account-rules chooses through cswap
 # (fm_account_rules_resolve) and then passes the same raw-command guard and
 # sign-in check as a pin. Prints nothing for an unpinned runner, so
@@ -391,7 +407,7 @@ fm_worker_account_check() {
 # agent.
 fm_worker_account_select() {
   local harness=$1 config=$2 model=$3 executable=$4 raw=${5:-} mate=${6:-} project=${7:-} account=${8:-}
-  local selection declared root providers word provider='' selected_config setting pin_path pin_rc
+  local selection declared root providers word provider='' selected_config setting
   selected_config=$(fm_worker_account_config "$harness" "$config" "$mate") || return 1
   setting="config/$(fm_worker_account_file "$harness")"
   [ "$selected_config" = "$config" ] || setting="$selected_config/$(fm_worker_account_file "$harness")"
@@ -402,14 +418,7 @@ fm_worker_account_select() {
         ;;
       *) echo "error: malformed lane account $account" >&2; return 1 ;;
     esac
-    pin_rc=0
-    pin_path=$(fm_worker_account_pin "$harness" "$config" "$mate") || pin_rc=$?
-    if [ "$pin_rc" -eq 0 ]; then
-      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
-      return 1
-    elif [ "$pin_rc" -ne 3 ]; then
-      return 1
-    fi
+    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" || return 1
     root=$(fm_account_rules_allowed_profile "$config" "${account#cswap:}" "$executable") || return 1
     selection=$(printf '%s\t%s\t' "$account" "$root")
     setting="lane account $account"
@@ -464,6 +473,9 @@ fm_worker_account_select() {
     esac
   fi
   fm_worker_account_check "$harness" "$declared" "$root" "$executable" "$provider" "$setting" || return 1
+  if [ "$harness" = claude ] && [ -n "$account" ]; then
+    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" || return 1
+  fi
   printf '%s\t%s\t%s\n' "$declared" "$root" "$provider"
 }
 

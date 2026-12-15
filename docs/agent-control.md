@@ -109,7 +109,7 @@ If cswap defers shared-history migration because another live session uses a non
 
 Success records `account_override=cswap:<num>` in that lane's metadata for future launches; it does not switch the global login or change other lanes.
 Malformed account rules still refuse, but an explicit move selects the requested account rather than ranking it against the rules' automatic candidates.
-A Claude seat pinned by a [worker account pin](configuration.md#worker-account-pin-configclaude-account-configpi-account) or [per-secondmate account pin](configuration.md#per-secondmate-account-pins) refuses an explicit account move before stopping the agent.
+A Claude seat pinned by a [worker account pin](configuration.md#worker-account-pin-configclaude-account-configpi-account) or [per-secondmate account pin](configuration.md#per-secondmate-account-pins) refuses an explicit account move, and any `relaunch` or `resume` whose `state/<id>.meta` still carries a prior `account_override=` line, before stopping the agent.
 A failure stops the operation, retains the resumable session and any saved text, and reports the named backup at `state/<id>.composer.<unique>.txt`.
 If failure occurs after clean exit, the session may be stopped or the replacement may already be running; the transaction record identifies which, and no successful move is claimed.
 Retry an interrupted move with the same `account <cswap-number>` command: the journal binds its original destination, session, source incarnation, and saved draft.

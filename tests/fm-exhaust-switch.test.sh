@@ -420,4 +420,25 @@ fi
 out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move free-mate cswap:2) \
   || fail "an unpinned direct move must still succeed: $out"
 grep -qx "free-mate account 8" "$HOME_DIR/control.log" || fail "an unpinned direct move must invoke control for login 8: $(cat "$HOME_DIR/control.log")"
+
+# Pin created during fm_account_rules_pick wait must be caught before control runs.
+: > "$HOME_DIR/control.log"
+mkdir -p "$TMP_ROOT/pick-race-bin"
+pick_race_pin="$HOME_DIR/config/secondmate-accounts/pick-race-pm/claude-account"
+cat > "$TMP_ROOT/pick-race-bin/cswap" <<SH
+#!/bin/sh
+mkdir -p '$(dirname "$pick_race_pin")'
+printf '%s\n' '$TMP_ROOT/login2' > '$pick_race_pin'
+exec '$TMP_ROOT/pin-bin/cswap' "\$@"
+SH
+chmod +x "$TMP_ROOT/pick-race-bin/cswap"
+printf 'window=fake:pick-race-pm\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/pick-race-pm\nagent_session_id=sess-pick-race-pm\n' > "$STATE/pick-race-pm.meta"
+if out=$(HOME=$claude_root PATH="$TMP_ROOT/pick-race-bin:$TMP_ROOT/bin:$PATH" run_move pick-race-pm cswap:2); then
+  fail "a pin created during fm_account_rules_pick must refuse before invoking control: $out"
+fi
+case "$out" in
+  *"error:"*"$pick_race_pin"*) ;;
+  *) fail "post-pick pin refusal must name the newly created pin: $out" ;;
+esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "post-pick pin refusal must not invoke control: $(cat "$HOME_DIR/control.log")"
 pass "exhaust switch: direct move of a pinned seat is refused, including the pin/race case"

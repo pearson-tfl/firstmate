@@ -4454,6 +4454,7 @@ test_account_move_refuses_pinned_claude_seat_before_stop() {
   printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
   printf '# agents\n' > "$dir/wt/AGENTS.md"
   printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
   pin="$dir/home/config/secondmate-accounts/$id/claude-account"
   printf '%s\n' "$dir/login2" > "$pin"
   {
@@ -4472,6 +4473,17 @@ test_account_move_refuses_pinned_claude_seat_before_stop() {
   assert_absent "$dir/home/state/$id.control-relaunch" "a pinned account refusal must not start a relaunch journal"
   assert_absent "$dir/cswap-runs" "a pinned account refusal must not prepare a cswap profile"
   cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "a pinned account refusal must leave task metadata untouched"
+
+  # A stored account_override= from an earlier move also refuses ordinary relaunch while pinned.
+  printf 'account_override=cswap:8\n' >> "$dir/home/state/$id.meta"
+  cp "$dir/home/state/$id.meta" "$dir/meta-override"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" relaunch); rc=$?
+  expect_code 1 "$rc" "ordinary relaunch with stored account_override must refuse while pinned: $out"
+  assert_contains "$out" "$pin" "the stored-override relaunch refusal must name the pin"
+  assert_equals claude "$(cat "$dir/fake/command")" "a stored-override refusal must not stop the live agent"
+  assert_not_contains "$(cat "$dir/fake/literal")" '/exit' "a stored-override refusal must send no exit command"
+  cmp -s "$dir/meta-override" "$dir/home/state/$id.meta" || fail "a stored-override refusal must leave task metadata untouched"
 
   # Home-wide config/claude-account pin refuses an ordinary ship move too.
   dir=$(new_case account-pinned-ship pinned-ship)
