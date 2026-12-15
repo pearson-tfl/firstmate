@@ -623,7 +623,7 @@ SH
       assert_contains "$out" 'a lifecycle action holds its control lock for an unreadable time' 'an unreadable age must be named'
     fi
     assert_grep 'recovery unavailable: a lifecycle action' "$w/home/state/.wake-queue" 'an unsafe hold must alert main'
-    assert_grep 'Secondmate recovery unavailable' "$w/bot.log" 'an unsafe hold must alert bot:firstmate'
+    [ ! -s "$w/bot.log" ] || fail 'recovery unavailable must alert main only, never bot:firstmate'
   fi
   [ ! -s "$log" ] || fail "a mate mid-lifecycle-action must never be killed or respawned: $(cat "$log")"
   [ ! -e "$w/home/state/.secondmate-liveness-sm1.lock" ] \
@@ -769,7 +769,7 @@ test_alert_refuses_unreadable_or_invalid_episode_marker() {
 test_alert_refuses_unreadable_or_invalid_episode_marker
 
 # Public alert boundary: observe the bot transport and the owning main's queue.
-test_recovery_failure_alerts_bot_once() {
+test_recovery_failure_alerts_main_only() {
   local w fb out
   w=$(new_world bot-recovery)
   add_sm_home "$w" sm1 firstmate:fm-sm1
@@ -789,14 +789,12 @@ SH
     fm_secondmate_liveness_alert sm1 "seat sm1 recovery failed: forced test failure" || exit
     fm_secondmate_liveness_alert sm1 "seat sm1 still down" || exit
   ' _ "$ROOT" 2>&1) || fail "alert failed: $out"
-  [ -f "$w/bot.log" ] || fail 'recovery failure never reached bot:firstmate'
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'repeated recovery check resent bot alert'
-  assert_contains "$(cat "$w/bot.log")" '--to bot:firstmate --type handoff' 'bot alert must wake firstmate'
-  assert_contains "$(cat "$w/bot.log")" 'sm1 recovery failed: forced test failure' 'bot alert must name seat and reason'
+  [ ! -e "$w/bot.log" ] || fail "recovery unavailable must not mail bot:firstmate: $(cat "$w/bot.log")"
   [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 1 ] || fail 'main must hear once'
-  pass 'recovery failure reaches bot:firstmate as one handoff per episode'
+  assert_grep 'sm1 recovery failed: forced test failure' "$w/home/state/.wake-queue" 'main alert must name seat and reason'
+  pass 'recovery failure reaches main once per episode and never bot:firstmate'
 }
-test_recovery_failure_alerts_bot_once
+test_recovery_failure_alerts_main_only
 
 # Send failures cannot mark delivery complete or disappear behind main's dedup.
 test_bot_alert_retries_and_tells_main() {
@@ -811,14 +809,14 @@ SH
   chmod +x "$fb/orca"
   out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-secondmate-liveness-lib.sh"
-    fm_secondmate_liveness_alert sm1 "sm1 recovery failed" && exit 7
-    fm_secondmate_liveness_alert sm1 "sm1 still down" && exit 8
+    fm_bot_alert secondmate-sm1 "TEST subject" "sm1 recovery failed" sm1 && exit 7
+    fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 && exit 8
     touch "$FM_TEST_BOT_LOG.available"
-    fm_secondmate_liveness_alert sm1 "sm1 still down" || exit
-    fm_secondmate_liveness_alert sm1 "sm1 still down" || exit
+    fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 || exit
+    fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 || exit
   ' _ "$ROOT" 2>&1) || fail "retry failed: $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 5 ] || fail 'failed bot delivery was not retried independently of main dedup'
-  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 2 ] || fail 'main must hear recovery failure and one delivery-failure notice'
+  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 5 ] || fail 'failed bot delivery was not retried'
+  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 1 ] || fail 'main must hear one delivery-failure notice'
   assert_contains "$(cat "$w/home/state/.wake-queue")" 'bot:firstmate alert delivery failed' 'main must hear delivery failure'
   pass 'failed bot delivery retries now and on later checks, with one failure notice to main'
 }
@@ -881,7 +879,7 @@ fi
 SH
     chmod +x "$ORCA_CLI_COMMAND" || exit
     . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
-    fm_secondmate_liveness_alert sm1 'original outage reason' && fail 'unavailable bot must fail'
+    fm_bot_alert secondmate-sm1 'TEST subject' 'original outage reason' sm1 && fail 'unavailable bot must fail'
     fm_secondmate_liveness_healthy sm1 || fail 'positive recovery must rearm'
     touch "$FM_TEST_BOT_LOG.available" || exit
     if [ "$mode" = healthy-only ]; then
@@ -893,8 +891,8 @@ SH
       fm_bot_alert_retry_pending || exit
       [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 1 ] || fail 'healthy-only retry lost or duplicated mail'
     else
-      fm_secondmate_liveness_alert sm1 'new outage reason' || exit
-      fm_secondmate_liveness_alert sm1 'new outage still down' || exit
+      fm_bot_alert secondmate-sm1 'TEST subject' 'new outage reason' sm1 || exit
+      fm_bot_alert secondmate-sm1 'TEST subject' 'new outage still down' sm1 || exit
       [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 2 ] || fail 'pending recovery conflated old and new outages or replayed fresh'
       assert_contains "$(cat "$FM_TEST_BOT_LOG")" 'new outage reason' 'new episode must deliver independently'
     fi
@@ -916,7 +914,7 @@ test_bot_alert_clear_does_not_recreate_a_retired_home() {
 }
 test_bot_alert_clear_does_not_recreate_a_retired_home
 
-test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot() {
+test_stopped_seat_stays_silent_and_healthy_probe_rearms_main() {
   local w fb out
   w=$(new_world bot-stop-rearm)
   fb=$(fm_fakebin "$w")
@@ -936,10 +934,11 @@ SH
     fm_secondmate_liveness_healthy sm1 || exit
     fm_secondmate_liveness_alert sm1 "new recovery failure" || exit
   ' _ "$ROOT" 2>&1) || fail "stop/rearm failed: $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 2 ] || fail 'positive recovery did not rearm the bot episode'
-  pass 'deliberately stopped seats send nothing; positive recovery rearms bot delivery'
+  [ ! -e "$w/bot.log" ] || fail 'recovery unavailable must not mail bot:firstmate'
+  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 2 ] || fail 'positive recovery did not rearm the main episode'
+  pass 'deliberately stopped seats send nothing; positive recovery rearms the main alert'
 }
-test_stopped_seat_stays_silent_and_healthy_probe_rearms_bot
+test_stopped_seat_stays_silent_and_healthy_probe_rearms_main
 
 # A clock shim reports an actual contended-lock helper sleeping, rather than
 # assuming an arbitrary delay was long enough to reach the old guard.
@@ -980,7 +979,7 @@ SH
       fm_lock_acquire_wait_bounded "$lock" 5 || exit
       export FM_TEST_LOCK="$lock" FM_TEST_WAITING="$w/waiting" FM_TEST_LOCK_SCOPE="$scope"
       case "$scope" in
-        notice-*) PATH="$w/bin:$PATH" fm_bot_alert secondmate-sm1 'forced failure' 'forced failure' sm1 > "$w/child.log" 2>&1 & child=$! ;;
+        bot|notice-*) PATH="$w/bin:$PATH" fm_bot_alert secondmate-sm1 'forced failure' 'forced failure' sm1 > "$w/child.log" 2>&1 & child=$! ;;
         *) PATH="$w/bin:$PATH" fm_secondmate_liveness_alert sm1 'forced failure' > "$w/child.log" 2>&1 & child=$! ;;
       esac
       ready=0
@@ -1015,7 +1014,7 @@ SH
 )
 test_stop_during_alert_lock_waits
 
-test_bootstrap_failed_recovery_reaches_bot() {
+test_bootstrap_failed_recovery_alerts_main_only() {
   local w fb tmuxfb out log ORCA_CLI_COMMAND=false
   export ORCA_CLI_COMMAND
   w=$(new_world bot-bootstrap-failure)
@@ -1030,13 +1029,13 @@ SH
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" \
     FM_TEST_FAIL_NEW_WINDOW=1 FM_TEST_BOT_LOG="$w/bot.log")
   assert_contains "$out" 'respawn failed' 'the scratch recovery attempt must really fail'
-  [ -f "$w/bot.log" ] || fail 'bootstrap recovery failure never reached bot transport'
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" \
     FM_TEST_FAIL_NEW_WINDOW=1 FM_TEST_BOT_LOG="$w/bot.log")
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'bootstrap repeated the bot alert on its next sweep'
-  pass 'bootstrap failed recovery drives one bot handoff across repeated sweeps'
+  [ ! -e "$w/bot.log" ] || fail "bootstrap recovery failure must not mail bot:firstmate: $(cat "$w/bot.log")"
+  [ "$(grep -c 'recovery unavailable' "$w/home/state/.wake-queue")" = 1 ] || fail 'bootstrap must alert main once across repeated sweeps'
+  pass 'bootstrap failed recovery alerts main once across repeated sweeps and never bot:firstmate'
 }
-test_bootstrap_failed_recovery_reaches_bot
+test_bootstrap_failed_recovery_alerts_main_only
 
 test_sweep_leaves_captain_stopped_secondmate_down() {
   local w fb tmuxfb log out marker held stop reason
@@ -1485,17 +1484,17 @@ SH
         printf "seat=%s status=%s host=%s reason=%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_REASON"
         fm_secondmate_liveness_alert "$id" "$FM_SM_LIVE_REASON" || exit
       done
-      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 11
+      [ ! -e "$FM_TEST_BOT_LOG" ] || exit 11
       [ "$(wc -l < "$STATE/.wake-queue")" -eq 1 ] || exit 12
       cp "$STATE/rsm1.meta" "$STATE/late.meta"
       fm_secondmate_liveness_probe "$STATE/late.meta" late poll || exit
       fm_secondmate_liveness_alert late "$FM_SM_LIVE_REASON" || exit
-      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 13
+      [ "$(wc -l < "$STATE/.wake-queue")" -eq 1 ] || exit 13
       # A new process/pass must retain the outage, not just the in-pass memo.
       FM_SM_LIVE_DOWN_HOSTS=
       fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
       fm_secondmate_liveness_alert rsm1 "$FM_SM_LIVE_REASON" || exit
-      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 1 ] || exit 14
+      [ "$(wc -l < "$STATE/.wake-queue")" -eq 1 ] || exit 14
       FM_SM_LIVE_DOWN_HOSTS= FM_FAKE_REMOTE_RC=0 FM_FAKE_REMOTE_REPLY=dead
       export FM_FAKE_REMOTE_RC FM_FAKE_REMOTE_REPLY
       fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
@@ -1503,14 +1502,13 @@ SH
       FM_FAKE_REMOTE_RC=255
       fm_secondmate_liveness_probe "$STATE/rsm1.meta" rsm1 poll || exit
       fm_secondmate_liveness_alert rsm1 "$FM_SM_LIVE_REASON" || exit
-      [ "$(wc -l < "$FM_TEST_BOT_LOG")" -eq 2 ] || exit 15
+      [ ! -e "$FM_TEST_BOT_LOG" ] || exit 15
       [ "$(wc -l < "$STATE/.wake-queue")" -eq 2 ] || exit 16
     ' _ "$ROOT" 2>&1) || fail "grouped outage failed (rc=$?): $out"
-  assert_contains "$(cat "$w/bot.log")" 'machine lab-host unreachable' 'alert names machine'
-  assert_contains "$(cat "$w/bot.log")" 'seats: rsm1, rsm2' 'first alert names every affected seat'
-  assert_not_contains "$(cat "$w/bot.log")" 'stopped' 'captain-stopped seats are excluded'
-  assert_contains "$(cat "$w/home/state/.wake-queue")" 'seats: rsm1, rsm2' 'main gets same grouped alert'
-  pass 'one unreachable machine groups both recipients, late seats stay silent, positive contact rearms'
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'machine lab-host unreachable' 'alert names machine'
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'seats: rsm1, rsm2' 'first alert names every affected seat'
+  assert_not_contains "$(cat "$w/home/state/.wake-queue")" 'stopped' 'captain-stopped seats are excluded'
+  pass 'one unreachable machine groups seats in one main alert, late seats stay silent, positive contact rearms'
 }
 test_unreachable_machine_groups_all_seats_until_contact_recovers
 
@@ -1535,7 +1533,7 @@ SH
       fm_secondmate_liveness_alert sm1 "forced unreachable long route" || exit
       fm_secondmate_liveness_alert sm2 "same machine outage" || exit
     ' _ "$ROOT" 2>&1) || fail "long machine route failed: $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail 'long machine route did not deduplicate delivery'
+  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 1 ] || fail 'long machine route did not deduplicate delivery'
   assert_contains "$(cat "$w/home/state/.wake-queue")" "$host unreachable; seats: sm1, sm2" 'the full machine route and seats must remain visible'
   pass 'a long machine route delivers once without exceeding state filename limits'
 }
@@ -1590,8 +1588,8 @@ SH
 # --- remote unreadable consecutive-failure gate ------------------------------
 # A single transient remote unreadable read (e.g. Herdr's startup placeholder
 # agent_status=unknown during a host-local rotation) must not immediately wake
-# main or alert bot:firstmate. Two consecutive unreadable reads alert once per
-# episode until a healthy probe rearms both; proven unreachable hosts (ssh 255)
+# main. Two consecutive unreadable reads alert main once per episode until a
+# healthy probe rearms it; proven unreachable hosts (ssh 255)
 # and dead/missing seats still act or alert on the first check.
 make_remote_sweep_world() {  # <name>
   local name=$1 w fb tmuxfb
@@ -1645,7 +1643,7 @@ run_remote_bootstrap() {  # <w> <toolpath> [extra env...]
 }
 
 test_remote_unreadable_defers_first_and_alerts_on_second_consecutive_sweep() {
-  local spec w tp out wakes bots
+  local spec w tp out wakes
 
   # Case 1: single transient unreadable -> alive -> unreadable stays quiet on both
   # non-consecutive flakes, and verbose mode still explains the first deferral.
@@ -1684,14 +1682,11 @@ test_remote_unreadable_defers_first_and_alerts_on_second_consecutive_sweep() {
     "second consecutive unreadable remote read must emit the liveness skip diagnostic"
   wakes=$(grep -cF 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
   [ "$wakes" -eq 1 ] || fail "second consecutive unreadable read must queue one wake, got $wakes: $(cat "$w/home/state/.wake-queue" 2>/dev/null)"
-  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
-  [ "$bots" = 1 ] || fail "second consecutive unreadable read must notify bot:firstmate once, got ${bots:-0}"
+  [ ! -e "$w/bot.log" ] || fail "recovery unavailable must not notify bot:firstmate"
 
   run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=unreadable >/dev/null
   wakes=$(grep -cF 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' "$w/home/state/.wake-queue" || true)
   [ "$wakes" -eq 1 ] || fail "third consecutive unreadable read must stay deduplicated, got $wakes"
-  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
-  [ "$bots" = 1 ] || fail "third consecutive unreadable read must not duplicate bot mail, got ${bots:-0}"
 
   run_remote_bootstrap "$w" "$tp" FM_FAKE_REMOTE_REPLY=alive >/dev/null
   [ ! -e "$w/home/state/.secondmate-unreadable-rsm1" ] || fail "alive must clear the unreadable marker after an escalated episode"
@@ -1798,8 +1793,7 @@ EOF
     "second consecutive unreadable Orca remote read must alert"
   wakes=$(grep -cF 'Orca remote endpoint is unreadable on lab-host; it is not relaunched onto Herdr' "$w/home/state/.wake-queue" || true)
   [ "$wakes" -eq 1 ] || fail "second consecutive unreadable Orca remote read must queue one wake, got $wakes"
-  bots=$(wc -l < "$w/bot.log" 2>/dev/null | tr -d ' ')
-  [ "$bots" = 1 ] || fail "second consecutive unreadable Orca remote read must notify bot:firstmate once, got ${bots:-0}"
+  [ ! -e "$w/bot.log" ] || fail "recovery unavailable must not notify bot:firstmate"
 
   spec=$(make_remote_sweep_world remote-orca-dead-immediate)
   w=${spec%%|*}; tp=${spec#*|}

@@ -123,6 +123,77 @@ SH
   chmod +x "$fb/tmux"
 }
 
+# Orca restored a seat's tab under a new handle after the recorded terminal
+# went away. Synthetic Orca and process table; the backend proof is public.
+test_vacant_restore_reuses_only_a_sole_agentless_seat_pane() {
+  local mode out rc row
+  orca_case vacant-restore
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'terminal list') cat "$VACANT_LIST" ;;
+  'terminal read')
+    case " $* " in
+      *' term-old '*) printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n' ;;
+      *) printf '{"ok":true,"result":{"terminal":{"status":"running"}}}\n' ;;
+    esac ;;
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"worktreeId":"wt-seat","tabId":"tab","leafId":"leaf","worktreePath":"/homes/seat","executionHostId":"local"}}}\n' ;;
+  'agent list') printf '{"ok":true,"result":{"agents":[]}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$FB/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o comm= -p "*) awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  "-ww -o args= -p "*) awk -F'\t' -v p="${5}" '$1 == p { print $4; f = 1 } END { exit !f }' "$FM_FAKE_PS" ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  cat > "$FB/lsof" <<'SH'
+#!/usr/bin/env bash
+awk -v ps=",${*: -1}," '/^p/ { on = index(ps, "," substr($0, 2) ",") } on' "$FM_FAKE_LSOF"
+SH
+  chmod +x "$FB/orca" "$FB/ps" "$FB/lsof"
+  row() { printf '{"handle":"%s","worktreeId":"%s","worktreePath":"/homes/seat","executionHostId":"local","connected":true,"orphaned":false,"title":"fm-seat"}' "$1" "$2"; }
+  for mode in sole two-candidates live-agent; do
+    case "$mode" in
+      two-candidates) row="$(row term-new wt-seat),$(row term-twin wt-seat)" ;;
+      *) row=$(row term-new wt-seat) ;;
+    esac
+    printf '{"ok":true,"result":{"truncated":false,"terminals":[%s]}}\n' "$row" > "$CASE_DIR/list"
+    {
+      printf '50\t1\tOrca Agents\t/x/Orca Agents.app/Contents/MacOS/Orca Agents\n'
+      printf '51\t50\tlogin\tlogin -fp me\n'
+      printf '52\t51\tzsh\t-zsh\n'
+      [ "$mode" != live-agent ] || printf '53\t52\tclaude\tclaude\n'
+    } > "$CASE_DIR/ps"
+    printf 'p51\nn/homes/seat\np52\nn/homes/seat\n' > "$CASE_DIR/lsof"
+    [ "$mode" != live-agent ] || printf 'p53\nn/homes/seat\n' >> "$CASE_DIR/lsof"
+    : > "$LOG"
+    # Earlier cases leave errexit on, so a refusal is captured, not fatal.
+    rc=0
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" VACANT_LIST="$CASE_DIR/list" \
+      FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+      bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source orca; fm_backend_orca_vacant_restore wt-seat /homes/seat term-old fm-seat' "$ROOT" 2>&1) || rc=$?
+    case "$mode" in
+      sole)
+        expect_code 0 "$rc" "one agentless restored pane with the seat's title must be reused: $out"
+        assert_equals term-new "$out" 'the restored pane must be the reuse target'
+        out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" VACANT_LIST="$CASE_DIR/list" \
+          FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" FM_HOME='' \
+          bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source orca; fm_backend_orca_restore_shell term-new wt-seat /homes/seat agy fm-seat' "$ROOT" 2>&1) || rc=$?
+        expect_code 0 "$rc" "the rebound restored pane must be admitted for launch: $out"
+        ;;
+      *) [ "$rc" -ne 0 ] || fail "$mode must refuse reuse, got $out" ;;
+    esac
+    assert_not_contains "$(cat "$LOG")" 'terminal send' "$mode: the proof must not type into the pane"
+  done
+  pass 'vacant restore: a sole agentless restored seat pane is reused; two candidates or a live agent refuse'
+}
+
 test_capture_reads_terminal_tail_json() {
   local out
   orca_case capture-tail
@@ -3264,4 +3335,5 @@ test_agent_state_unlisted_orca_other_child_stays_unverified
 test_agent_state_unlisted_linux_orca_agents_host_reads_dead
 test_agent_state_unlisted_non_login_shell_stays_unverified
 test_absence_recheck_treats_disconnected_only_listing_as_gone
+test_vacant_restore_reuses_only_a_sole_agentless_seat_pane
 test_secondmate_force_teardown_refuses_partial_orca_child

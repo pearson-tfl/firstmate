@@ -363,7 +363,29 @@ fm_backend_orca_empty_shell() {  # <handle> <worktree-id> <path> [create-record]
   return 1
 }
 
-fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness>
+# A seat whose recorded terminal is gone can reuse the pane Orca restored for
+# it under a new handle, keeping its sidebar slot, only when every fact is read
+# live: the sole connected pane in the seat's workspace carries the seat's
+# title and no other live terminal does, the recorded handle (when different)
+# reads stale or exited, no agent is listed for it, its process tree is shell
+# only, and no agent process works in the workspace. Prints the handle.
+# Unfinished shell input is not proven here; spawn interrupts the shell
+# before its first launch input (spawn_orca_adoption_check).
+fm_backend_orca_vacant_restore() {  # <worktree-id> <path> <recorded-handle> <title>
+  local out handle
+  [ -n "${4:-}" ] || return 1
+  out=$(fm_backend_orca_cli terminal list --json) || return 1
+  handle=$(printf '%s' "$out" | python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" vacant-pick "$1" "$2" "$4") || return 1
+  if [ "$handle" != "$3" ]; then
+    case "$(fm_backend_orca_terminal_status "$3")" in stale|exited) ;; *) return 1 ;; esac
+  fi
+  [ "$(fm_backend_orca_agent_state "$handle")" = dead ] || return 1
+  ! fm_backend_orca_local_agent_in "$2" || return 1
+  printf '%s' "$handle"
+}
+
+fm_backend_orca_restore_shell() {  # <handle> <worktree-id> <path> <harness> [seat-title]
+  [ "$(fm_backend_orca_vacant_restore "$2" "$3" "$1" "${5:-}" 2>/dev/null)" = "$1" ] && return 0
   fm_backend_orca_empty_shell "$1" "$2" "$3"
 }
 

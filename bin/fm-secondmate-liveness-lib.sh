@@ -164,19 +164,17 @@ fm_secondmate_stopped() {  # <id>
   return 1
 }
 
-# Publish unavailable recovery to main's durable wake queue and bot:firstmate
-# once per episode, shared by bootstrap and watcher. A seat episode ends only
+# Publish unavailable recovery to main's durable wake queue only, once per
+# episode, shared by bootstrap and watcher. Main owns recovery and decides
+# what needs John; this alert never mails bot:firstmate. A seat episode ends only
 # on a positive healthy probe, not a changed reason, drain, or successful spawn.
 # SSH transport failure groups every non-stopped mate recorded on that machine
 # under one host episode; a late join never resends it. Successful remote state
 # contact ends the host episode, independently of endpoint health.
-# Bot delivery/retry belongs to fm-bot-alert-lib.sh and cannot be suppressed by
-# main's receipt. A separate alert lock covers lifecycle-lock refusal too;
+# A separate alert lock covers lifecycle-lock refusal too;
 # fm_secondmate_liveness_lock owns which control-lock refusals are deferred
 # without alerting and the age bound on that deferral.
 # FM_SM_LIVE_ALERT_NEW tells a watcher whether this call queued a new alert.
-# FM_SM_LIVE_ALERT_BOT_PENDING=1 on failure means main's leg succeeded and only
-# the bot send is pending (FM_BOT_ALERT_PENDING).
 # The existing down-note marker is empty after the early emergency note and
 # contains `escalated` after the unavailable-recovery outcome has been queued.
 # A full SHA-256 keeps long machine routes within the state filename limit.
@@ -198,8 +196,8 @@ fm_sm_live_host_key() {
 }
 
 fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
-  local id=$1 reason=$2 marker key lock saved='' rc=0 host='' meta seat seats='' subject='Secondmate recovery unavailable'
-  FM_SM_LIVE_ALERT_NEW=0 FM_SM_LIVE_ALERT_BOT_PENDING=0
+  local id=$1 reason=$2 marker key lock saved='' rc=0 host='' meta seat seats=''
+  FM_SM_LIVE_ALERT_NEW=0
   FM_SM_LIVE_ALERT_REASON=$reason
   fm_secondmate_stopped "$id" && return 0
   # Group only a proven transport failure, never unrelated endpoint failures.
@@ -216,7 +214,6 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
     done
     id=$(fm_sm_live_host_key "$host") || return 1
     reason="check: secondmate machine $host unreachable; seats: $seats; recovery unavailable: $2"
-    subject="Secondmate machine unreachable: $host"
     FM_SM_LIVE_ALERT_REASON=$reason
   fi
   fm_sm_live_require_locks || return 1
@@ -259,14 +256,7 @@ fm_secondmate_liveness_alert() {  # <id> <reason> [wake-key]
       rc=1
     fi
   fi
-  # Main and bot delivery are independent: a queued main wake must not suppress
-  # a bot retry, and a successful bot send must not duplicate main's wake.
-  if [ "$rc" -eq 0 ]; then
-    fm_bot_alert "secondmate-$id" "$subject" "$reason" "$1" || rc=1
-    [ "$FM_BOT_ALERT_FAILURE_NEW" != 1 ] || FM_SM_LIVE_ALERT_NEW=1
-    FM_SM_LIVE_ALERT_BOT_PENDING=$FM_BOT_ALERT_PENDING
-  fi
-  fm_lock_release "$lock" || { rc=1; FM_SM_LIVE_ALERT_BOT_PENDING=0; }
+  fm_lock_release "$lock" || rc=1
   return "$rc"
 }
 

@@ -83,6 +83,8 @@ Restored-shell adoption and leftover cleanup never type a probe or infer empty i
 A real shell can retain an unfinished multiline command while its continuation prompt and cleared screen look identical to an empty primary prompt.
 Supported read-only evidence currently provides no positive primary/empty-input witness, so these operations retain the terminal and raise one named durable alert per episode instead of adopting, closing or replacing it (real PTY shell, synthetic Orca).
 This deliberately reduces automatic cleanup availability; a PID/birth, empty native draft, complete topology, output history or close receipt cannot bypass that admission limit.
+One exception keeps a seat in its own sidebar slot: when the recorded terminal reads stale or exited and Orca restored the seat's tab under a new handle with no agent in it, owner relaunch and resume adopt that pane in place, under the live proof `fm_backend_orca_vacant_restore` in `bin/backends/orca.sh` owns; any unproven fact keeps the refusal above (fake Orca, synthetic process table; real Orca lab).
+Before its first launch input, spawn interrupts that proven-childless shell, discarding any unfinished continuation input, then proves the pane again (real Orca lab).
 The checker header in `bin/fm-orca-agent-check.py` owns its read-only identity and diagnostic interfaces; [read-only cleanup verification](verification/runtime-backends.md#orca-read-only-empty-shell-cleanup) records the evidence.
 
 `bin/fm-orca-close-empty.sh` remains the compatibility entry point for outside callers, but currently retains and alerts rather than removing a tab.
@@ -237,7 +239,7 @@ Any connected terminal there with an unverified agent process refuses, since it 
 A foreign pane can coexist with the identified seat, but an unrecognized shell under a new handle refuses by name without rebinding the record or receiving input (fake Orca).
 An identified Orca-orphaned pane whose PTY is still connected is remounted with `orca terminal switch`, then adopted only once the listing shows it mounted; incomplete or ambiguous identity refuses without input (fake Orca).
 A live Claude process on that exact handle and recorded session is already resumed: the owner rebinds its record without starting another copy (real kernel process, synthetic Orca).
-An apparently idle restored login shell, including one with history, is retained without resuming an agent under the [read-only cleanup admission limit](#shell-ownership) (real PTY shell, synthetic Orca).
+An apparently idle restored login shell, including one with history, is retained without resuming an agent under the [read-only cleanup admission limit](#shell-ownership), except for the seat-slot reuse that section names (real PTY shell, synthetic Orca).
 The restore postcondition is the callable `bin/fm-orca-agent-check.py`, whose arguments, verdicts and `lsof` cwd dependency are owned by its header.
 When the recorded terminal is proven gone and there is no restored pane, `relaunch` opens a fresh terminal in the recorded worktree, with the same placement, agent-listing and screen checks as a first spawn (fake Orca).
 `exit` still refuses a stale handle unless absence is proven (code).

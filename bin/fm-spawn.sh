@@ -2689,6 +2689,17 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] \
       FM_CONTROL_LOCK_OWNER="$SPAWN_CONTROL_OWNER" FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" resume
       exit $?
     elif [ "$restored_rc" != 3 ]; then
+      # Orca restored the seat's tab under a new handle with no agent in it:
+      # owner relaunch proves it again under its lock and launches there.
+      vacant=$(fm_backend_orca_vacant_restore \
+        "$(fm_meta_get "$STATE/$ID.meta" orca_worktree_id)" \
+        "$(fm_meta_get "$STATE/$ID.meta" worktree)" \
+        "$(fm_meta_get "$STATE/$ID.meta" terminal)" \
+        "$(fm_meta_get "$STATE/$ID.meta" window)" 2>/dev/null) || vacant=
+      if [ -n "$vacant" ] && [ "$vacant" != "$(fm_meta_get "$STATE/$ID.meta" terminal)" ]; then
+        FM_CONTROL_LOCK_OWNER="$SPAWN_CONTROL_OWNER" FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch
+        exit $?
+      fi
       echo "error: Orca's restored panes for $ID are ambiguous; refusing to start a competing terminal" >&2
       exit 1
     fi
@@ -2813,7 +2824,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
       || ! fm_backend_orca_restore_shell "$RELAUNCH_TARGET" \
         "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" \
         "$(fm_meta_get "$RELAUNCH_META" worktree)" \
-        "$(fm_meta_get "$RELAUNCH_META" harness)"; then
+        "$(fm_meta_get "$RELAUNCH_META" harness)" \
+        "$(fm_meta_get "$RELAUNCH_META" window)"; then
       echo "error: the restored Orca pane changed before launch; refusing to create a second terminal" >&2
       exit 1
     fi
@@ -5573,7 +5585,9 @@ W="fm-$ID"
 # Reusing an old Orca tab retains its saved startup/resume command. All
 # preflight has completed, but the backend must admit old-tab removal before
 # replacement; its current unsupported input-state proof retains and refuses.
-if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = orca ] && [ "$RELAUNCH_REBIND" -eq 0 ]; then
+# A restored pane owner control proved vacant is adopted in place instead.
+if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = orca ] && [ "$RELAUNCH_REBIND" -eq 0 ] \
+  && [ "${FM_CONTROL_ORCA_RESTORE:-}" != "$RELAUNCH_TARGET" ]; then
   if ! "$SCRIPT_DIR/fm-orca-close-empty.sh" --terminal "$RELAUNCH_TARGET" \
       --worktree-id "$ORCA_WORKTREE_ID" --path "$RELAUNCH_WT" \
       --process-record "$STATE/$ID.orca-process.json" >/dev/null; then
@@ -8712,7 +8726,13 @@ else
 spawn_orca_adoption_check() {
   [ "$BACKEND" = orca ] && [ "$RELAUNCH" -eq 1 ] && [ "$RELAUNCH_REBIND" -eq 0 ] || return 0
   if [ -n "${FM_CONTROL_ORCA_RESTORE:-}" ]; then
-    fm_backend_orca_restore_shell "$T" "$ORCA_WORKTREE_ID" "$WT" "$RELAUNCH_PRIOR_HARNESS"
+    # A restored shell may hold unfinished input (a PS2 continuation looks
+    # like an empty prompt). Its proven-childless shell is the only process an
+    # interrupt reaches, and it discards that input; prove again afterwards.
+    fm_backend_orca_restore_shell "$T" "$ORCA_WORKTREE_ID" "$WT" "$RELAUNCH_PRIOR_HARNESS" "$(fm_meta_get "$RELAUNCH_META" window)" \
+      && fm_backend_orca_send_key "$T" C-c >/dev/null \
+      && sleep 0.3 \
+      && fm_backend_orca_restore_shell "$T" "$ORCA_WORKTREE_ID" "$WT" "$RELAUNCH_PRIOR_HARNESS" "$(fm_meta_get "$RELAUNCH_META" window)"
   else
     [ "$(fm_backend_agent_state orca "$T")" = dead ]
   fi || {

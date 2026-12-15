@@ -1965,14 +1965,6 @@ secondmate_down_note() {  # <id> <epoch>; once per down episode; logs a failed p
 # which lock holds and first remote unreadable reads defer silently, and the
 # once-per-episode alert contract for every other unavailable outcome.
 # A mate the captain stopped (fm_secondmate_stopped) is skipped unprobed.
-# secondmate_alert_bot_pending <id>: after a failed fm_secondmate_liveness_alert,
-# succeed (with a triage line) when only the bot:firstmate send failed. Main has
-# its wake and the mail's failure notice, so that outage must not stop the watcher.
-secondmate_alert_bot_pending() {
-  [ "$FM_SM_LIVE_ALERT_BOT_PENDING" = 1 ] || return 1
-  triage_log "secondmate $1 liveness: bot:firstmate alert send failed; kept for the next liveness pass" || true
-}
-
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
   [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
@@ -1996,7 +1988,7 @@ secondmate_liveness_tick() {
         continue
       fi
       reason="check: secondmate $id recovery unavailable: $FM_SM_LIVE_LOCK_REASON"
-      if fm_secondmate_liveness_alert "$id" "$reason" || secondmate_alert_bot_pending "$id"; then
+      if fm_secondmate_liveness_alert "$id" "$reason"; then
         [ "$FM_SM_LIVE_ALERT_NEW" != 1 ] || { [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON; }
       else
         echo "watcher: secondmate $id recovery alert could not be queued, delivered or recorded" >&2
@@ -2072,8 +2064,7 @@ secondmate_liveness_tick() {
     fi
     if [ -n "$reason" ] && [ "$recovery_alert" = 1 ]; then
       watcher_exit_if_ground_gone
-      if fm_secondmate_liveness_alert "$id" "$reason" "${notify_key:-secondmate-recovery-$id-$now-$RANDOM}" \
-        || secondmate_alert_bot_pending "$id"; then
+      if fm_secondmate_liveness_alert "$id" "$reason" "${notify_key:-secondmate-recovery-$id-$now-$RANDOM}"; then
         if [ "$FM_SM_LIVE_ALERT_NEW" = 1 ]; then
           [ -n "$first_reason" ] || first_reason=$FM_SM_LIVE_ALERT_REASON
         else
@@ -2100,14 +2091,6 @@ secondmate_liveness_tick() {
       failed=1
     fi
   done
-  # Retry retired mail even when every seat is healthy or has been retired.
-  # A failed retry keeps its mail for the next pass and main already holds its
-  # failure notice, so it must not stop supervision (as bootstrap treats it).
-  fm_bot_alert_retry_pending \
-    || triage_log "bot:firstmate pending alert retry failed; kept for the next liveness pass" || true
-  if [ "$FM_BOT_ALERT_FAILURE_NEW" = 1 ]; then
-    [ -n "$first_reason" ] || first_reason='check: bot:firstmate pending alert delivery failed; retry pending'
-  fi
   [ -z "$first_reason" ] || wake "$first_reason"
   [ "$failed" -eq 0 ]
 }

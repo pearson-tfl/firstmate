@@ -1927,12 +1927,18 @@ reconcile_orca_restore() {
   if [ "$RESUME" != 1 ]; then
     case "$(fm_backend_orca_terminal_status "$T")" in stale|exited) ;; *) return 1 ;; esac
   fi
-  case "$HARNESS" in claude|codex) ;; *) return 1 ;; esac
   worktree=$(fm_meta_get "$META" orca_worktree_id)
   session=$(fm_meta_get "$META" agent_session_id)
+  case "$HARNESS" in
+    claude|codex) ;;
+    *) reconcile_orca_vacant "$worktree" || true; return 1 ;;
+  esac
   candidate=$(fm_backend_orca_restore_target "$worktree" "$WT" "$T" "$HARNESS" "$session"); rc=$?
   [ "$rc" != 3 ] || return 1
-  [ "$rc" = 0 ] || die "cannot identify exactly one connected restored pane for $ID in its recorded workspace; no terminal was opened or sent input"
+  if [ "$rc" != 0 ]; then
+    reconcile_orca_vacant "$worktree" "$session" && return 1
+    die "cannot identify exactly one connected restored pane for $ID in its recorded workspace; no terminal was opened or sent input"
+  fi
   if [ "$candidate" != "$T" ]; then
     rewrite_task_terminal "$candidate" \
       || die "could not rebind $ID to its restored pane"
@@ -1942,6 +1948,7 @@ reconcile_orca_restore() {
   case "$verdict" in
     alive) ;;
     empty)
+      # The recorded pane itself is present: no vacant-pane admission here.
       fm_backend_orca_restore_shell "$candidate" "$worktree" "$WT" "$HARNESS" \
         || die "restored pane for $ID is not a proven plain shell; no agent was resumed"
       ORCA_RESTORE_SHELL=$candidate
@@ -1951,6 +1958,25 @@ reconcile_orca_restore() {
   [ "$verdict" = alive ] && [ "$RESUME" = 1 ] || return 1
   echo "already-resumed $ID harness=$HARNESS session=$session endpoint=$T"
   return 0
+}
+
+# reconcile_orca_vacant <worktree-id> [session]: the recorded terminal is gone
+# and Orca restored the seat's tab under a new handle with no agent in it
+# (fm_backend_orca_vacant_restore owns that proof). With a recorded session,
+# no live process anywhere may still run it. Rebinds the record to that pane
+# and marks it for launch in place, keeping its sidebar slot.
+reconcile_orca_vacant() {
+  local handle pids
+  handle=$(fm_backend_orca_vacant_restore "$1" "$WT" "$T" "$(fm_meta_get "$META" window)") || return 1
+  # Only a pane under a new handle; a present recorded terminal keeps the refusal.
+  [ "$handle" != "$T" ] || return 1
+  if [ -n "${2:-}" ]; then
+    pids=$(python3 "$SCRIPT_DIR/fm-orca-agent-check.py" session-census "$HARNESS" "$2" "$WT" 2>/dev/null) || return 1
+    [ -z "$pids" ] || return 1
+  fi
+  rewrite_task_terminal "$handle" || die "could not rebind $ID to its restored pane"
+  T=$handle
+  ORCA_RESTORE_SHELL=$handle
 }
 
 # move_session_census <allowed> <when>: refuse a backend move while more than
@@ -2064,7 +2090,7 @@ do_relaunch() {
   if [ -n "$ORCA_RESTORE_SHELL" ]; then
     # No agent needs exiting, but restored-shell launch still requires the
     # backend's input-state admission; a retained pane blocks replacement.
-    fm_backend_orca_restore_shell "$T" "$(fm_meta_get "$META" orca_worktree_id)" "$WT" "$HARNESS" \
+    fm_backend_orca_restore_shell "$T" "$(fm_meta_get "$META" orca_worktree_id)" "$WT" "$HARNESS" "$(fm_meta_get "$META" window)" \
       || die "restored shell changed before resume; nothing was launched"
     exit_result=restored-shell
   else

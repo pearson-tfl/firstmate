@@ -4092,69 +4092,46 @@ SH
       assert_grep 'a lifecycle action holds its control lock for an unreadable time' "$dir/watch-$age.out" 'an unreadable age must be named'
     fi
     assert_grep 'recovery unavailable: a lifecycle action' "$state/.wake-queue" 'an unsafe hold must alert main'
-    assert_grep 'Secondmate recovery unavailable' "$dir/bot.log" 'an unsafe hold must alert bot:firstmate'
+    [ ! -s "$dir/bot.log" ] || fail 'recovery unavailable must alert main only, never bot:firstmate'
   fi
   [ ! -s "$dir/tmux.log" ] || fail "a $age lifecycle hold was killed or relaunched"
   [ ! -e "$state/.secondmate-liveness-sm1.lock" ] || fail 'a skipped mate left a liveness lock'
   pass "watch liveness: $age lifecycle hold preserves the endpoint with bounded alert deferral"
 }
 
-test_secondmate_liveness_tick_survives_bot_alert_outage() {
-  local mode dir state pid mail cmd line i
-  # Main already holds the durable failure notice for each unsent alert, so a
-  # bot:firstmate outage must leave the mail queued and the watcher running.
-  for mode in retired active corrupt; do
-    dir=$(make_secondmate_liveness_case "liveness-bot-$mode")
-    state="$dir/state"
-    if [ "$mode" = retired ]; then
-      # A seat that probed healthy again retired its unsent alert.
-      mail="$state/.bot-alert-backlog/episode-secondmate-sm1-100-1-1"
-      cmd=claude
-      line='bot:firstmate pending alert retry failed'
-    else
-      # A seat still unhealthy whose alert main already holds.
-      mail="$state/.bot-alert-secondmate-sm1"
-      printf 'escalated\n' > "$state/.secondmate-down-noted-sm1"
-      cmd=node
-      line='secondmate sm1 liveness: bot:firstmate alert send failed'
-    fi
-    mkdir -p "$mail"
-    printf 'secondmate-sm1' > "$mail/key"
-    printf 'Secondmate recovery unavailable' > "$mail/subject"
-    printf 'check: secondmate sm1 recovery unavailable: test' > "$mail/body"
-    printf 'sm1' > "$mail/seat"
-    printf 'notified\n' > "$mail/failure-noted"
-    # An unreadable stored receipt is not an outage: no send runs, so it fails closed.
-    [ "$mode" != corrupt ] || printf 'bad receipt!\n' > "$mail/request"
-    cat > "$dir/fakebin/orca-ide" <<'SH'
+test_secondmate_liveness_tick_never_drains_recovery_mail_to_bot() {
+  local dir state pid mail i
+  # Recovery-unavailable alerts belong to main; mail an older build retired
+  # for bot:firstmate stays on disk and the watcher never sends it.
+  dir=$(make_secondmate_liveness_case liveness-bot-retired)
+  state="$dir/state"
+  mail="$state/.bot-alert-backlog/episode-secondmate-sm1-100-1-1"
+  mkdir -p "$mail"
+  printf 'secondmate-sm1' > "$mail/key"
+  printf 'Secondmate recovery unavailable' > "$mail/subject"
+  printf 'check: secondmate sm1 recovery unavailable: test' > "$mail/body"
+  printf 'sm1' > "$mail/seat"
+  printf 'notified\n' > "$mail/failure-noted"
+  cat > "$dir/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
-[ "${1:-}" != orchestration ] || exit 1
+printf '%s\n' "$*" >> "${FM_TEST_BOT_LOG:?}"
 exit 0
 SH
-    chmod +x "$dir/fakebin/orca-ide"
-
-    run_liveness_leg "$dir" "$mode" FM_FAKE_TMUX_CURRENT_COMMAND="$cmd"; pid=$LIVENESS_PID
-    if [ "$mode" = corrupt ]; then
-      wait_for_exit "$pid" 100 && fail "corrupt: an unreadable receipt did not fail the watcher: $(cat "$dir/watch-$mode.out")"
-      assert_grep 'watcher: secondmate liveness check failed' "$dir/watch-$mode.err" \
-        "corrupt: an unreadable receipt must fail closed"
-      continue
-    fi
-    i=0
-    until grep -F "$line" "$state/.watch-triage.log" >/dev/null 2>&1 \
-      || ! is_live_non_zombie "$pid" || [ "$i" -ge 100 ]; do
-      sleep 0.1
-      i=$((i + 1))
-    done
-    is_live_non_zombie "$pid" \
-      || fail "$mode: a bot:firstmate outage stopped the watcher: $(cat "$dir/watch-$mode.out" "$dir/watch-$mode.err")"
-    kill_liveness_leg "$pid"
-    assert_grep "$line" "$state/.watch-triage.log" "$mode: the failed send must leave a triage line"
-    [ -f "$mail/key" ] && [ ! -e "$mail/sent" ] || fail "$mode: the unsent alert was not kept for retry"
-    [ ! -s "$state/.wake-queue" ] || fail "$mode: an already-noted send failure queued another wake: $(cat "$state/.wake-queue")"
-    [ ! -s "$dir/tmux.log" ] || fail "$mode: the seat was killed or relaunched: $(cat "$dir/tmux.log")"
+  chmod +x "$dir/fakebin/orca-ide"
+  run_liveness_leg "$dir" retired FM_FAKE_TMUX_CURRENT_COMMAND=claude FM_TEST_BOT_LOG="$dir/bot.log"; pid=$LIVENESS_PID
+  i=0
+  until [ -e "$state/.secondmate-liveness-tick" ] || ! is_live_non_zombie "$pid" || [ "$i" -ge 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
   done
-  pass "watch liveness: a bot:firstmate outage keeps its mail queued without stopping the watcher; a corrupt receipt still fails closed"
+  [ -e "$state/.secondmate-liveness-tick" ] || fail 'the watcher never ran a liveness pass'
+  sleep 1
+  is_live_non_zombie "$pid" || fail "the watcher stopped: $(cat "$dir/watch-retired.out" "$dir/watch-retired.err")"
+  kill_liveness_leg "$pid"
+  if grep -q 'bot:firstmate' "$dir/bot.log" 2>/dev/null; then fail "the watcher sent recovery mail to bot:firstmate: $(cat "$dir/bot.log")"; fi
+  [ -f "$mail/key" ] && [ ! -e "$mail/sent" ] || fail 'retired mail must stay on disk untouched'
+  [ ! -s "$dir/tmux.log" ] || fail "the seat was killed or relaunched: $(cat "$dir/tmux.log")"
+  pass "watch liveness: retired recovery mail is never drained to bot:firstmate"
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
@@ -4283,7 +4260,7 @@ SH
   assert_grep 'remote endpoint state is unreadable on lab-host (first unreadable read' \
     "$state/.watch-triage.log" "triage log must record the deferred first unreadable read"
 
-  # Leg 2 (persistent): two consecutive unreadable ticks alert main and bot once.
+  # Leg 2 (persistent): two consecutive unreadable ticks alert main once, never the bot.
   dir=$(setup_remote_unreadable_case liveness-remote-unreadable-persistent 'unreadable\nunreadable\n')
   state="$dir/state"
   run_liveness_leg "$dir" persistent FM_SSH_BIN="$dir/fakebin/ssh" \
@@ -4296,8 +4273,7 @@ SH
     || fail "persistent unreadable should wake on the second tick, got $(wc -l < "$dir/ssh.log" | tr -d ' ') probes"
   assert_grep 'check: secondmate rsm1 recovery unavailable: remote endpoint state is unreadable on lab-host' \
     "$dir/watch-persistent.out" "second consecutive unreadable tick must surface the recovery alert"
-  [ "$(wc -l < "$dir/bot.log" 2>/dev/null | tr -d ' ')" = 1 ] \
-    || fail "second consecutive unreadable tick must deliver one bot alert"
+  [ ! -e "$dir/bot.log" ] || fail "recovery unavailable must not mail bot:firstmate"
 
   # Leg 3 (cross-caller continuity): a first unreadable strike recorded by an
   # earlier bootstrap sweep causes the watcher's very first unreadable tick to alert.
@@ -4557,6 +4533,6 @@ test_secondmate_liveness_tick_defers_silently_to_own_episode
 test_secondmate_liveness_tick_bounds_lifecycle_hold fresh
 test_secondmate_liveness_tick_bounds_lifecycle_hold stale
 test_secondmate_liveness_tick_bounds_lifecycle_hold unreadable
-test_secondmate_liveness_tick_survives_bot_alert_outage
+test_secondmate_liveness_tick_never_drains_recovery_mail_to_bot
 test_secondmate_liveness_tick_preserves_unreachable_remote
 test_secondmate_liveness_tick_defers_single_remote_unreadable_and_alerts_on_second

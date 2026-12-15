@@ -93,26 +93,22 @@ The [agy verification record](agy.md) owns the existing harness-signal guards.
 
 ## Secondmate recovery alert transport
 
-Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 using isolated scratch homes and bot mail readback.
-An exited scratch Orca terminal classified `missing` / `relaunchable`; a deliberately unusable relaunch ledger refused recovery before kill or spawn.
-The resulting `TEST`-subject bot mail was a `handoff`, named the scratch seat and refusal reason, and was read back with `read=1`.
-Two scratch remote seats behind one deliberately failed SSH boundary produced one `TEST` handoff naming the machine and both seats, and one matching main wake; a repeat pass and a late-joining seat sent nothing further.
-The bot acknowledged both as tests and took no operational action.
-Exact private scratch drivers, mail rows, and fault-injection chronology belong to the task report, not this reusable record.
-Refresh the portable routing, retry, receipt-replay, stop, grouping, and rearming checks with:
+Recovery-unavailable alerts go to the supervising home's durable wake queue only, once per episode; neither the alert nor the watcher or bootstrap pass sends them to `bot:firstmate`.
+Refresh the portable routing, stop, grouping, and rearming checks, and the shared sender's own retry and receipt-replay checks, with:
 
 ```sh
 bash bin/fm-test-run.sh tests/fm-secondmate-liveness.test.sh tests/fm-wake-queue.test.sh
 ```
 
-The portable Ubuntu 24.04.5 / Bash 5.2.21 run includes:
+Verified on 2026-12-15 on Ubuntu 26.04.1 with Bash 5.3.9; that portable run includes:
 
 ```text
-ok - shared sender replays an uncertain Orca receipt without duplicate delivery
-ok - one unreachable machine groups both recipients, late seats stay silent, positive contact rearms
+ok - shared sender preserves an uncertain receipt even when main notification fails
+ok - recovery failure reaches main once per episode and never bot:firstmate
+ok - one unreachable machine groups seats in one main alert, late seats stay silent, positive contact rearms
 ```
 
-The [liveness library](../../bin/fm-secondmate-liveness-lib.sh) owns recovery episode grouping; the [shared bot sender](../../bin/fm-bot-alert-lib.sh) owns handoff transport and durable retry receipts.
+The [liveness library](../../bin/fm-secondmate-liveness-lib.sh) owns recovery episode grouping and routing; the [shared bot sender](../../bin/fm-bot-alert-lib.sh) owns handoff transport and durable retry receipts for any caller that genuinely needs John.
 No harness classifier or remote lifecycle behavior changed.
 
 ## Secondmate watcher busy gate
@@ -3185,7 +3181,7 @@ Both actual rendered frames are equal and the recorded login-shell identity rema
 Repeated public cleanup calls retain that shell with status 3, no input, close or replacement, and exactly one named durable alert.
 These controls establish the [current cleanup admission limit](../orca-backend.md#shell-ownership), not a positive empty-input classifier.
 Even a genuinely empty primary is not admitted from its frame and process tree alone.
-Public direct and owner resume refuse a remaining shell while retaining the complete seat record and both own/foreign tabs.
+Public direct and owner resume refuse a remaining shell that is still the recorded terminal while retaining the complete seat record and both own/foreign tabs; only the [seat-slot reuse](../orca-backend.md#shell-ownership) of a pane restored under a new handle is admitted.
 Secondmate stop records the stopped agent and keeps its remaining unproven shell.
 Fresh spawn still accepts valid returned local PID/birth from either explicit or implicit creation; missing identity refuses launch without typing or destructive allocation cleanup and retains recovery metadata.
 Inherited nonlocal environment and pairing routes refuse before any Orca invocation.

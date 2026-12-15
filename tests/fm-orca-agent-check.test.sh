@@ -562,6 +562,26 @@ omitted='{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term_omi
 out=$(printf '%s' "$omitted" | check restore-pick wt /ws term_ea825dfb-recorded 2>&1); rc=$?
 expect_code 1 "$rc" "a pane that omits connected must still refuse: $out"
 assert_contains "$out" 'term_omitted_connected' 'the refusal must name the unproven pane'
+# Vacant restored pane: Orca restored the seat's tab under a new handle. Only a
+# sole live pane in the seat's workspace carrying the seat's title, with no
+# other live terminal anywhere carrying that title, is a reuse candidate.
+vrow() { printf '{"handle":"%s","worktreeId":"%s","worktreePath":"/ws","executionHostId":"local","connected":%s,"orphaned":false,"title":"%s"}' "$1" "$2" "${4:-true}" "$3"; }
+vlist() { local IFS=,; printf '{"ok":true,"result":{"truncated":false,"terminals":[%s]}}' "$*"; }
+out=$(vlist "$(vrow term_new wt fm-seat)" "$(vrow term_other wt2 fm-other)" | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 0 "$rc" "one restored pane with the seat's title is the reuse candidate: $out"
+[ "$out" = term_new ] || fail "vacant pick printed $out"
+out=$(vlist "$(vrow term_new wt fm-seat)" "$(vrow term_dup wt fm-seat)" | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 1 "$rc" "two candidate panes must refuse: $out"
+out=$(vlist "$(vrow term_new wt fm-seat)" "$(vrow term_elsewhere wt2 fm-seat)" | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 1 "$rc" "another live terminal holding the seat's title must refuse: $out"
+out=$(vlist "$(vrow term_new wt fm-seat)" "$(vrow term_gone wt fm-seat false)" | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 0 "$rc" "a disconnected leftover does not make the candidate ambiguous: $out"
+out=$(vlist "$(vrow term_new wt fm-unrelated)" | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 1 "$rc" "a pane without the seat's title must refuse: $out"
+out=$(vlist "$(vrow term_new wt fm-seat)" | sed 's/"truncated":false/"truncated":true/' | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 1 "$rc" "an incomplete listing must refuse: $out"
+out=$(vlist "$(vrow term_new wt fm-seat)" | sed 's/"orphaned":false/"orphaned":true/' | check vacant-pick wt /ws fm-seat 2>&1); rc=$?
+expect_code 1 "$rc" "an unmounted pane must refuse: $out"
 # Drive the owner API, not an internal rebind helper: a stale address adopts
 # the live restored pane without exit, input, or creating another terminal.
 mkdir -p "$T/home/state" "$T/home/config" "$T/fakebin"

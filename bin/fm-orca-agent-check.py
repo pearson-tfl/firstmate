@@ -29,6 +29,10 @@ the recorded handle, and any pane with an unverified agent process refuses;
 a changed handle requires that identity. A pane other than the recorded one
 whose agents all run a different valid session id (verdict elsewhere, exit 2)
 is another seat's and is no candidate; exit 3 when no candidate remains.
+Vacant: vacant-pick <worktree-id> <path> <title>; read the complete local
+terminal-list JSON on stdin and print the handle of the sole live pane in that
+worktree when it is a mounted local pane titled <title> and no other live
+terminal carries <title>; otherwise exit 1. Placement only, not agent proof.
 Tree: tree <handle> <workspace>; print shell (exit 0) when that handle's process
 tree is a login shell with no non-shell child, empty (exit 1) when no process
 names the handle, or unverified (exit 2).
@@ -934,6 +938,31 @@ def restore_pick(worktree, workspace, recorded, harness='', session=''):
     return 0
 
 
+def vacant_pick(worktree, workspace, title):
+    """The sole live pane Orca restored for a seat under a new handle.
+
+    Placement and title only; the caller proves the pane agent-free.
+    """
+    data = json.load(sys.stdin)
+    result = data.get('result', {})
+    terminals = result.get('terminals')
+    if data.get('ok') is not True or result.get('truncated') is not False or not isinstance(terminals, list):
+        raise ValueError('incomplete Orca terminal listing')
+    live = [t for t in terminals if t.get('connected') is not False]
+    mine = [t for t in live if t.get('worktreeId') == worktree]
+    named = [t for t in live if t.get('title') == title]
+    if not title or len(mine) != 1 or named != mine:
+        names = ', '.join(str(t.get('handle', '<unknown>')) for t in mine + [t for t in named if t not in mine])
+        raise ValueError(f'no sole restored pane titled {title} in {workspace}: {names or "none"}')
+    t = mine[0]
+    if not (same_folder(t.get('worktreePath'), workspace) and t.get('executionHostId') == 'local'
+            and t.get('connected') is True and t.get('orphaned') is False
+            and isinstance(t.get('handle'), str) and re.fullmatch(r'term[_-][A-Za-z0-9_-]+', t['handle'])):
+        raise ValueError(f'restored pane {t.get("handle")} is not a mounted local pane in {workspace}')
+    print(t['handle'])
+    return 0
+
+
 def tab_listing(require_layouts=True):
     """Complete local terminal inventory; renderer layouts are observations."""
     data = json.load(sys.stdin)
@@ -1226,6 +1255,13 @@ if __name__ == '__main__':
             print('error: ' + str(error), file=sys.stderr)
             raise SystemExit(2)
         raise SystemExit(0)
+    if sys.argv[1:2] == ['vacant-pick'] and len(sys.argv) == 5:
+        try:
+            rc = vacant_pick(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print('error: ' + str(error), file=sys.stderr)
+            rc = 1
+        raise SystemExit(rc)
     if sys.argv[1:2] == ['restore-pick']:
         try:
             rc = restore_pick(*sys.argv[2:])
