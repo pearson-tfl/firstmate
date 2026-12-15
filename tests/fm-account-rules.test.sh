@@ -463,6 +463,99 @@ test_explicit_allowed_account_keeps_its_choice_despite_preferences() {
   pass 'an allowed explicit account ignores preferences and still works without rules'
 }
 
+test_explicit_account_refuses_when_seat_is_pinned() {
+  local out rc mode pin
+  new_case explicit-pinned
+  fm_test_cswap_accounts "$CASE" 1 2:100:100 8:0:0
+  mkdir -p "$CASE/login2" "$HOME_DIR/config/secondmate-accounts/andrew-pm"
+  pin="$HOME_DIR/config/secondmate-accounts/andrew-pm/claude-account"
+  printf '%s\n' "$CASE/login2" > "$pin"
+  write_rules 'forbid 3' 'pool 8 2'
+  for mode in rules absent; do
+    if [ "$mode" = absent ]; then rm -f "$HOME_DIR/config/account-rules"; fi
+    out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 1 "$rc" "an explicit account must refuse a per-secondmate pinned seat ($mode): $out"
+    assert_contains "$out" "$pin" "the refusal must name the per-secondmate pin ($mode)"
+    assert_absent "$CASE/cswap-runs" "a pinned seat refusal must not prepare a cswap profile ($mode)"
+    assert_absent "$CASE/claude-checks" "a pinned seat refusal must not run a sign-in check ($mode)"
+  done
+
+  # An unpinned secondmate and an ordinary ship still accept explicit accounts.
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "other-pm" "other-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "an unpinned secondmate must still accept an explicit account: $out"
+  assert_equals "$(printf 'cswap:8\t%s\t' "$CASE/sessions/8")" "$out" \
+    'an unpinned secondmate keeps today'\''s explicit account selection'
+
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "" "andrew-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "an ordinary worker must ignore a per-secondmate pin: $out"
+  assert_equals "$(printf 'cswap:8\t%s\t' "$CASE/sessions/8")" "$out" \
+    'a per-secondmate pin must not block an ordinary worker'\''s explicit account'
+
+  # A malformed or broken per-secondmate pin still fails closed.
+  rm -f "$CASE/cswap-runs" "$CASE/claude-checks"
+  printf 'relative/bad\n' > "$pin"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a malformed per-secondmate pin must still refuse an explicit account: $out"
+  assert_contains "$out" "$pin" 'the malformed-pin refusal must name the pin file'
+  assert_absent "$CASE/cswap-runs" 'a malformed pin must refuse before cswap preparation'
+
+  rm -f "$pin"
+  ln -s "$CASE/does-not-exist" "$pin"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a broken-symlink per-secondmate pin must still refuse an explicit account: $out"
+  assert_contains "$out" "$pin" 'the broken-symlink refusal must name the pin file'
+  assert_absent "$CASE/cswap-runs" 'a broken symlink pin must refuse before cswap preparation'
+  rm -f "$pin"
+
+  # A home-wide config/claude-account pin refuses explicit accounts for ships and secondmates.
+  printf '%s\n' "$CASE/login2" > "$HOME_DIR/config/claude-account"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "" demo cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a home-wide pin must refuse an explicit account for a worker: $out"
+  assert_contains "$out" "$HOME_DIR/config/claude-account" 'the worker refusal must name config/claude-account'
+  assert_absent "$CASE/cswap-runs" 'a home-wide pin must refuse before cswap preparation'
+
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "other-pm" "other-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a home-wide pin must refuse an explicit account for a secondmate without its own pin: $out"
+  assert_contains "$out" "$HOME_DIR/config/claude-account" 'the secondmate refusal must name config/claude-account'
+  assert_absent "$CASE/cswap-runs" 'a home-wide pin must refuse before cswap preparation for secondmates'
+
+  if [ "$(id -u)" -ne 0 ]; then
+    rm -f "$HOME_DIR/config/claude-account"
+    mkdir -p "$HOME_DIR/config/secondmate-accounts/locked"
+    chmod 000 "$HOME_DIR/config/secondmate-accounts/locked"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "locked" "locked" cswap:8
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    chmod 700 "$HOME_DIR/config/secondmate-accounts/locked"
+    expect_code 1 "$rc" "an uninspectable pin directory must fail closed for an explicit account: $out"
+    assert_absent "$CASE/cswap-runs" 'an uninspectable pin directory must refuse before cswap preparation'
+  fi
+
+  pass 'an explicit account refuses a per-secondmate or home-wide pinned seat while keeping unpinned seats working'
+}
+
 test_modern_preparation_uses_selected_root_and_default() {
   local out rc id=modern-profile
   new_case modern-profile
@@ -1280,6 +1373,7 @@ test_dell_live_cswap_usage_does_not_need_the_monitor
 test_dell_monitor_preserves_a_known_live_spend_block
 test_explicit_forbidden_account_refuses_before_profile_preparation
 test_explicit_allowed_account_keeps_its_choice_despite_preferences
+test_explicit_account_refuses_when_seat_is_pinned
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
 test_readback_treats_default_model_and_effort_as_unrequested

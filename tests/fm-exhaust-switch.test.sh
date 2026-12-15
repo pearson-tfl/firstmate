@@ -227,3 +227,197 @@ bash "$ROOT/bin/fm-exhaust-switch.sh" arm >/dev/null || fail "an explicit arm mu
 bash "$ROOT/bin/fm-exhaust-switch.sh" arm --default >/dev/null || fail "a repeat default arm must succeed"
 [ -x "$STATE/exhaust-switch.check.sh" ] && [ -f "$STATE/exhaust-switch.check-trust" ] || fail "an explicit arm must re-enable the check"
 pass "exhaust switch: arm registers the watcher check, disarm retires it and keeps the startup default off"
+
+# A pinned Claude secondmate on spent login 2 with free login 8 gets no control
+# call and exactly one report (until its reset), while an unpinned secondmate
+# keeps moving to login 8.
+mkdir -p "$TMP_ROOT/pin-bin" "$TMP_ROOT/login2" "$HOME_DIR/config/secondmate-accounts/andrew-pm"
+cat > "$TMP_ROOT/pin-bin/cswap" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"schemaVersion":1,"accounts":[{"number":1,"active":true,"usageStatus":"ok","usage":{"fiveHour":{"pct":50},"sevenDay":{"pct":50}}},{"number":2,"usageStatus":"ok","usage":{"fiveHour":{"pct":100},"sevenDay":{"pct":100}}},{"number":8,"usageStatus":"ok","usage":{"fiveHour":{"pct":0},"sevenDay":{"pct":0}}}]}'
+SH
+chmod +x "$TMP_ROOT/pin-bin/cswap"
+printf '%s\n' "$TMP_ROOT/login2" > "$HOME_DIR/config/secondmate-accounts/andrew-pm/claude-account"
+printf 'window=fake:andrew-pm\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/andrew-pm\nagent_session_id=sess-andrew-pm\n' > "$STATE/andrew-pm.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" andrew-pm --state idle --source claude-hook --event test)
+printf 'busy_gen=%s\n' "$gen" >> "$STATE/andrew-pm.meta"
+write_claude_stop() {  # <sid> <timestamp> <text>
+  jq -nc --arg ts "$2" --arg t "$3" '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",apiErrorStatus:429,timestamp:$ts,message:{content:[{type:"text",text:$t}]}}' \
+    > "$claude_root/.claude/projects/-wt/$1.jsonl"
+}
+: > "$HOME_DIR/control.log"
+: > "$FM_EXHAUSTED_LOGINS"
+write_claude_stop sess-andrew-pm 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail "a pinned seat must emit exactly one report line: $out"
+case "$out" in
+  *"andrew-pm ran out of usage on cswap:2 (wait until 2026-12-13T20:50Z)"*"$HOME_DIR/config/secondmate-accounts/andrew-pm/claude-account"*"not moving"*) ;;
+  *) fail "a pinned seat must report quota exhaustion and pin without moving: $out" ;;
+esac
+case "$out" in *"moving it to another login"*) fail "a pinned seat report must not claim a move: $out" ;; esac
+[ ! -e "$STATE/andrew-pm.exhaust-switch.log" ] || fail "a pinned seat must never queue action_move: $(cat "$STATE/andrew-pm.exhaust-switch.log")"
+[ ! -s "$HOME_DIR/control.log" ] || fail "a pinned seat must never invoke control: $(cat "$HOME_DIR/control.log")"
+awk '$1 == "cswap:2" && $2 == 1797195000 { found = 1 } END { exit !found }' "$FM_EXHAUSTED_LOGINS" \
+  || fail "a pinned seat on cswap:2 should still record cswap:2 exhausted for other launches: $(cat "$FM_EXHAUSTED_LOGINS")"
+# Repeat check on the same stop and a later stop before reset stay silent.
+out=$(FM_TEST_EXHAUST_NOW=1797191100 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ -z "$out" ] || fail "a pinned seat must be reported only once for the same stop: $out"
+write_claude_stop sess-andrew-pm 2026-12-13T19:57:40.000Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797191900 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ -z "$out" ] || fail "a repeat stop on a pinned seat before reset must stay silent: $out"
+[ ! -s "$HOME_DIR/control.log" ] || fail "repeat stops on a pinned seat must never invoke control: $(cat "$HOME_DIR/control.log")"
+# After reset passes, a new stop reports once again and still does not move.
+write_claude_stop sess-andrew-pm 2026-12-13T20:51:00.000Z "You've hit your 5-hour limit · resets 10:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797195100 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail "a post-reset stop on a pinned seat must report once: $out"
+case "$out" in *"andrew-pm ran out of usage on cswap:2 (wait until 2026-12-13T22:50Z)"*"not moving"*) ;; *) fail "post-reset pinned report mismatch: $out" ;; esac
+out=$(FM_TEST_EXHAUST_NOW=1797195200 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ -z "$out" ] || fail "post-reset pinned report must not repeat: $out"
+[ ! -s "$HOME_DIR/control.log" ] || fail "post-reset stop on a pinned seat must never invoke control: $(cat "$HOME_DIR/control.log")"
+
+# A pinned seat whose task record stores the pin directory path (as fm-spawn writes)
+# reports that path once without blaming cswap's unrelated active account.
+mkdir -p "$HOME_DIR/config/secondmate-accounts/andrew-assistant" "$TMP_ROOT/login2/projects/-wt"
+printf '%s\n' "$TMP_ROOT/login2" > "$HOME_DIR/config/secondmate-accounts/andrew-assistant/claude-account"
+printf 'window=fake:andrew-assistant\nharness=claude\nkind=secondmate\naccount=%s\naccount_root=%s\nproject=/x/andrew-assistant\nagent_session_id=sess-andrew-assistant\n' \
+  "$TMP_ROOT/login2" "$TMP_ROOT/login2" > "$STATE/andrew-assistant.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" andrew-assistant --state idle --source claude-hook --event test)
+printf 'busy_gen=%s\n' "$gen" >> "$STATE/andrew-assistant.meta"
+: > "$FM_EXHAUSTED_LOGINS"
+jq -nc --arg ts 2026-12-13T19:42:00.512Z --arg t "You've hit your 5-hour limit · resets 8:50pm (Europe/London)" \
+  '{type:"assistant",isApiErrorMessage:true,error:"rate_limit",apiErrorStatus:429,timestamp:$ts,message:{content:[{type:"text",text:$t}]}}' \
+  > "$TMP_ROOT/login2/projects/-wt/sess-andrew-assistant.jsonl"
+out=$(FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail "a path-pinned seat must emit exactly one report: $out"
+case "$out" in *"andrew-assistant ran out of usage on $TMP_ROOT/login2 (wait until 2026-12-13T20:50Z)"*"$HOME_DIR/config/secondmate-accounts/andrew-assistant/claude-account"*"not moving"*) ;; *) fail "path-pinned report mismatch: $out" ;; esac
+grep -q 'cswap:1' "$FM_EXHAUSTED_LOGINS" && fail "a path-pinned seat must not record cswap's unrelated active login as exhausted: $(cat "$FM_EXHAUSTED_LOGINS")"
+[ ! -s "$HOME_DIR/control.log" ] || fail "a path-pinned seat must never invoke control: $(cat "$HOME_DIR/control.log")"
+[ -z "$(FM_TEST_EXHAUST_NOW=1797191100 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)" ] \
+  || fail "a path-pinned seat must not report twice"
+
+# An unpinned secondmate on spent login 2 with free login 8 still moves to login 8.
+printf 'window=fake:free-mate\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/free-mate\nagent_session_id=sess-free-mate\n' > "$STATE/free-mate.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" free-mate --state idle --source claude-hook --event test)
+printf 'busy_gen=%s\n' "$gen" >> "$STATE/free-mate.meta"
+write_claude_stop sess-free-mate 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"free-mate ran out of usage on cswap:2"*"moving it to another login"*) ;; *) fail "an unpinned secondmate must still start a move: $out" ;; esac
+HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" wait_record free-mate "done" \
+  || fail "an unpinned secondmate move must finish: $(cat "$STATE/free-mate.exhaust-switch.log" 2>/dev/null)"
+grep -qx "free-mate account 8" "$HOME_DIR/control.log" || fail "an unpinned secondmate must move to login 8: $(cat "$HOME_DIR/control.log")"
+HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check >/dev/null
+
+# A home-wide config/claude-account pin protects a ship; removing the pin restores moving.
+: > "$HOME_DIR/control.log"
+printf '%s\n' "$TMP_ROOT/login2" > "$HOME_DIR/config/claude-account"
+printf 'window=fake:home-pinned\nharness=claude\nkind=ship\naccount=cswap:2\nproject=/x/proj\nagent_session_id=sess-home-pinned\n' > "$STATE/home-pinned.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" home-pinned --state idle --source claude-hook --event test)
+printf 'busy_gen=%s\n' "$gen" >> "$STATE/home-pinned.meta"
+write_claude_stop sess-home-pinned 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"home-pinned ran out of usage on cswap:2"*"$HOME_DIR/config/claude-account"*"not moving"*) ;; *) fail "a home-wide pin must block moves and report once: $out" ;; esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "a home-wide pin must prevent control calls: $(cat "$HOME_DIR/control.log")"
+rm -f "$HOME_DIR/config/claude-account"
+write_claude_stop sess-home-pinned 2026-12-13T19:45:00.000Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+out=$(FM_TEST_EXHAUST_NOW=1797191200 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+case "$out" in *"home-pinned ran out of usage on cswap:2"*"moving it to another login"*) ;; *) fail "removing the pin must restore moving: $out" ;; esac
+HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" wait_record home-pinned "done" \
+  || fail "the unpinned move must finish: $(cat "$STATE/home-pinned.exhaust-switch.log" 2>/dev/null)"
+grep -qx "home-pinned account 8" "$HOME_DIR/control.log" || fail "the unpinned seat must move to login 8: $(cat "$HOME_DIR/control.log")"
+HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check >/dev/null
+pass "exhaust switch: pinned Claude seats report once without moving while unpinned seats keep moving"
+
+# Direct move of a pinned seat is refused (per-secondmate, home-wide, malformed),
+# including the pin/race case where a pin lands between queueing and action_move.
+run_move() {  # <id> <login>
+  FM_BACKEND=tmux bash "$ROOT/bin/fm-exhaust-switch.sh" move "$1" "$2" 2>&1
+}
+: > "$HOME_DIR/control.log"
+if out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move andrew-pm cswap:2); then
+  fail "a direct move of a pinned secondmate must refuse: $out"
+fi
+case "$out" in
+  *"error:"*"$HOME_DIR/config/secondmate-accounts/andrew-pm/claude-account"*) ;;
+  *) fail "direct pinned move refusal must name the pin file: $out" ;;
+esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "a refused direct move must not invoke control: $(cat "$HOME_DIR/control.log")"
+
+printf '%s\n' "$TMP_ROOT/login2" > "$HOME_DIR/config/claude-account"
+if out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move home-pinned cswap:2); then
+  fail "a direct move of a home-pinned ship must refuse: $out"
+fi
+case "$out" in
+  *"error:"*"$HOME_DIR/config/claude-account"*) ;;
+  *) fail "direct home-pinned move refusal must name config/claude-account: $out" ;;
+esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "a home-pinned direct move must not invoke control: $(cat "$HOME_DIR/control.log")"
+rm -f "$HOME_DIR/config/claude-account"
+
+mkdir -p "$HOME_DIR/config/secondmate-accounts/bad-pin"
+printf 'relative/bad\n' > "$HOME_DIR/config/secondmate-accounts/bad-pin/claude-account"
+printf 'window=fake:bad-pin\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/bad-pin\nagent_session_id=sess-bad-pin\n' > "$STATE/bad-pin.meta"
+if out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move bad-pin cswap:2); then
+  fail "a direct move with a malformed pin must still refuse: $out"
+fi
+case "$out" in
+  *"error:"*"$HOME_DIR/config/secondmate-accounts/bad-pin/claude-account"*) ;;
+  *) fail "malformed-pin move refusal must name the pin file: $out" ;;
+esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "a malformed-pin direct move must not invoke control: $(cat "$HOME_DIR/control.log")"
+# Drain the direct-move refusal records above so the pin/race check asserts only race-pm.
+HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check >/dev/null
+
+# Pin/race: check_seat queued a move while unpinned, then a pin appeared before
+# action_move ran. action_move must refuse without invoking control, and check
+# must report the refusal once and stay quiet until reset.
+printf 'window=fake:race-pm\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/race-pm\nagent_session_id=sess-race-pm\n' > "$STATE/race-pm.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" race-pm --state idle --source claude-hook --event test)
+printf 'busy_gen=%s\n' "$gen" >> "$STATE/race-pm.meta"
+write_claude_stop sess-race-pm 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+printf 'key=2026-12-13T19:42:00.512Z\nlogin=cswap:2\nuntil=1797195000\nstatus=moving\nat=1797191000\nreported=1\n' > "$STATE/race-pm.exhaust-switch"
+mkdir -p "$HOME_DIR/config/secondmate-accounts/race-pm"
+printf '%s\n' "$TMP_ROOT/login2" > "$HOME_DIR/config/secondmate-accounts/race-pm/claude-account"
+if out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move race-pm cswap:2); then
+  fail "pin/race action_move must refuse once the pin exists: $out"
+fi
+case "$out" in
+  *"error:"*"$HOME_DIR/config/secondmate-accounts/race-pm/claude-account"*) ;;
+  *) fail "pin/race action_move refusal must name the pin file: $out" ;;
+esac
+[ ! -s "$HOME_DIR/control.log" ] || fail "pin/race action_move must not invoke control: $(cat "$HOME_DIR/control.log")"
+out=$(FM_TEST_EXHAUST_NOW=1797191100 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail "pin/race refusal must emit exactly one report line: $out"
+case "$out" in
+  *"race-pm could not be moved off cswap:2:"*"$HOME_DIR/config/secondmate-accounts/race-pm/claude-account"*) ;;
+  *) fail "pin/race refusal must be reported once on the next check: $out" ;;
+esac
+[ -z "$(FM_TEST_EXHAUST_NOW=1797191200 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)" ] \
+  || fail "pin/race refusal must not be reported twice"
+write_claude_stop sess-race-pm 2026-12-13T19:57:40.000Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+[ -z "$(FM_TEST_EXHAUST_NOW=1797191900 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)" ] \
+  || fail "a repeat stop before reset after a pin/race refusal must stay silent"
+[ ! -s "$HOME_DIR/control.log" ] || fail "a repeat stop after pin/race must never invoke control: $(cat "$HOME_DIR/control.log")"
+
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$HOME_DIR/config/secondmate-accounts/locked-pm"
+  printf 'window=fake:locked-pm\nharness=claude\nkind=secondmate\naccount=cswap:2\nproject=/x/locked-pm\nagent_session_id=sess-locked-pm\n' > "$STATE/locked-pm.meta"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$STATE" locked-pm --state idle --source claude-hook --event test)
+  printf 'busy_gen=%s\n' "$gen" >> "$STATE/locked-pm.meta"
+  write_claude_stop sess-locked-pm 2026-12-13T19:42:00.512Z "You've hit your 5-hour limit · resets 8:50pm (Europe/London)"
+  chmod 000 "$HOME_DIR/config/secondmate-accounts/locked-pm"
+  out=$(FM_TEST_EXHAUST_NOW=1797191000 HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check)
+  rc_move=0
+  move_out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move locked-pm cswap:2) || rc_move=$?
+  chmod 700 "$HOME_DIR/config/secondmate-accounts/locked-pm"
+  case "$out" in *"locked-pm ran out of usage on cswap:2"*"cannot verify worker account pin, so not moving it"*) ;; *) fail "uninspectable pin dir must fail closed in check_seat: $out" ;; esac
+  [ "$rc_move" -ne 0 ] || fail "uninspectable pin dir must fail closed in action_move: $move_out"
+  case "$move_out" in *"cannot verify worker account pin for locked-pm"*) ;; *) fail "uninspectable pin dir refusal mismatch: $move_out" ;; esac
+  [ ! -s "$HOME_DIR/control.log" ] || fail "uninspectable pin dir must never invoke control: $(cat "$HOME_DIR/control.log")"
+  HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_check >/dev/null
+fi
+
+# An unpinned direct move still delegates to control.
+out=$(HOME=$claude_root PATH="$TMP_ROOT/pin-bin:$TMP_ROOT/bin:$PATH" run_move free-mate cswap:2) \
+  || fail "an unpinned direct move must still succeed: $out"
+grep -qx "free-mate account 8" "$HOME_DIR/control.log" || fail "an unpinned direct move must invoke control for login 8: $(cat "$HOME_DIR/control.log")"
+pass "exhaust switch: direct move of a pinned seat is refused, including the pin/race case"

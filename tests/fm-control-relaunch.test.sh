@@ -4443,6 +4443,58 @@ SH
 
 test_orca_account_move_passes_the_backend_gate
 
+test_account_move_refuses_pinned_claude_seat_before_stop() {
+  local dir id=andrew-pm out rc pin sid=8c7ad320-1111-4222-8333-444455557777
+  dir=$(new_case account-pinned-mate "$id")
+  add_ship_task "$dir" "$id" claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 2:100:100 8:0:0
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" \
+    "$dir/home/config/secondmate-accounts/$id" "$dir/login2"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  pin="$dir/home/config/secondmate-accounts/$id/claude-account"
+  printf '%s\n' "$dir/login2" > "$pin"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\n'
+    printf 'agent_session_id=%s\naccount=%s\naccount_root=%s\n' "$sid" "$dir/login2" "$dir/login2"
+  } > "$dir/home/state/$id.meta"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" account 8); rc=$?
+  expect_code 1 "$rc" "fm-control account must refuse a per-secondmate pinned Claude seat: $out"
+  assert_contains "$out" "$pin" "the refusal must name the per-secondmate pin"
+  assert_equals claude "$(cat "$dir/fake/command")" "a pinned account refusal must not stop the live agent"
+  assert_not_contains "$(cat "$dir/fake/literal")" '/exit' "a pinned account refusal must send no exit command"
+  assert_absent "$dir/home/state/$id.control-relaunch" "a pinned account refusal must not start a relaunch journal"
+  assert_absent "$dir/cswap-runs" "a pinned account refusal must not prepare a cswap profile"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "a pinned account refusal must leave task metadata untouched"
+
+  # Home-wide config/claude-account pin refuses an ordinary ship move too.
+  dir=$(new_case account-pinned-ship pinned-ship)
+  add_ship_task "$dir" pinned-ship claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 2:100:100 8:0:0
+  mkdir -p "$dir/home/config" "$dir/login2"
+  printf '%s\n' "$dir/login2" > "$dir/home/config/claude-account"
+  printf 'agent_session_id=%s\naccount=%s\naccount_root=%s\n' "$sid" "$dir/login2" "$dir/login2" >> "$dir/home/state/pinned-ship.meta"
+  cp "$dir/home/state/pinned-ship.meta" "$dir/meta-before"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" pinned-ship account 8); rc=$?
+  expect_code 1 "$rc" "fm-control account must refuse a home-pinned Claude ship: $out"
+  assert_contains "$out" "$dir/home/config/claude-account" "the refusal must name config/claude-account"
+  assert_equals claude "$(cat "$dir/fake/command")" "a home-pinned refusal must not stop the live agent"
+  assert_not_contains "$(cat "$dir/fake/literal")" '/exit' "a home-pinned refusal must send no exit command"
+  assert_absent "$dir/cswap-runs" "a home-pinned refusal must not prepare a cswap profile"
+  cmp -s "$dir/meta-before" "$dir/home/state/pinned-ship.meta" || fail "a home-pinned refusal must leave task metadata untouched"
+  pass "fm-control account: pinned Claude seats refuse before stopping the live agent"
+}
+
+test_account_move_refuses_pinned_claude_seat_before_stop
+
 # A fake Orca for a secondmate home entry that already holds a FOREIGN terminal
 # (term-audit) beside the seat's own. A launch sent into term-seat starts a
 # real fixture agent process carrying the resumed session on that handle, so

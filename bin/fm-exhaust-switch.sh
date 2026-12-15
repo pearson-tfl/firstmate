@@ -40,7 +40,11 @@
 # and each outcome prints one line, which the watcher turns into a wake,
 # except a failure on a login the seat has already left.
 # Remote secondmates and raw-command seats are skipped: the control plane
-# cannot move them.
+# cannot move them. A Claude seat pinned by a worker-account pin file
+# (config/secondmate-accounts/<id>/claude-account or config/claude-account,
+# read via bin/fm-worker-account-lib.sh fm_worker_account_pin) is never moved:
+# check reports exhaustion once until the login's reset (status=pinned) with
+# no control call, and move refuses it (including if a pin lands after check).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -183,8 +187,16 @@ seat_login() {
   esac
 }
 
+# seat_pin <meta> <id> <harness>: prints the worker-account pin path when the
+# seat is pinned (return 0), returns 3 when unpinned, or 1 when unreadable.
+seat_pin() {
+  local mate=''
+  [ "$(fm_meta_get "$1" kind)" != secondmate ] || mate=$2
+  fm_worker_account_pin "$3" "$CONFIG" "$mate"
+}
+
 check_seat() {  # <meta>
-  local meta=$1 id harness file found key until login verdict
+  local meta=$1 id harness file found key until login verdict pin_path pin_rc meta_account pin_token
   id=$(basename "$meta" .meta)
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
   harness=$(fm_meta_get "$meta" harness)
@@ -205,6 +217,45 @@ check_seat() {  # <meta>
   [ "$(record_get "$id" key)" != "$key" ] || return 0
   verdict=$(fm_busy_classify_meta "$meta" "$id" "$STATE")
   case "$verdict" in idle*) ;; *) return 0 ;; esac
+  pin_rc=0
+  pin_path=$(seat_pin "$meta" "$id" "$harness") || pin_rc=$?
+  if [ "$pin_rc" -ne 3 ]; then
+    meta_account=$(fm_meta_get "$meta" account)
+    if [ -n "$meta_account" ]; then
+      login=$meta_account
+    else
+      pin_token=
+      [ "$pin_rc" -ne 0 ] || pin_token=$(fm_worker_account_read "$harness" "$pin_path" 2>/dev/null) || pin_token=
+      login=${pin_token%%$'\t'*}
+      [ -n "$login" ] || login=$(seat_login "$meta")
+      [ -n "$login" ] || login=${pin_path:-unknown}
+    fi
+    case "$(record_get "$id" status)" in
+      pinned|failed)
+        if [ "$(record_get "$id" login)" = "$login" ] \
+          && [ "$(now_epoch)" -lt "$(record_get "$id" until)" ] 2>/dev/null; then
+          return 0
+        fi
+        ;;
+    esac
+    case "$login" in
+      cswap:*)
+        fm_login_exhausted_record "$login" "$until" "fm-exhaust-switch:$id" \
+          || echo "warning: could not record $login as exhausted in $(fm_login_exhausted_file)" >&2
+        ;;
+    esac
+    : > "$STATE/$id.exhaust-switch"
+    if [ "$pin_rc" -eq 0 ]; then
+      record_set "$id" "key=$key" "login=$login" "until=$until" "status=pinned" "at=$(date +%s)" "reported=1"
+      printf 'exhaust-switch: %s ran out of usage on %s (wait until %s); seat is pinned by %s, so not moving it\n' \
+        "$id" "$login" "$(iso_minute "$until")" "$pin_path"
+    else
+      record_set "$id" "key=$key" "login=$login" "until=$until" "status=failed" "detail=cannot verify worker account pin" "at=$(date +%s)" "reported=1"
+      printf 'exhaust-switch: %s ran out of usage on %s (wait until %s); cannot verify worker account pin, so not moving it\n' \
+        "$id" "$login" "$(iso_minute "$until")"
+    fi
+    return 0
+  fi
   login=$(seat_login "$meta")
   [ -n "$login" ] || { record_set "$id" "key=$key" "status=failed" "detail=no cswap account is known for this Claude seat" "reported=0"; return 0; }
   # A move that failed to leave this login is not retried, or re-reported,
@@ -262,40 +313,51 @@ action_check() {
 }
 
 action_move() {  # <id> <login>
-  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list mate
-  case "$(fm_meta_get "$meta" harness)" in
-    omp)
-      list=$(fm_omp_cswap_list 2>/dev/null)
-      if [ -z "$(fm_omp_profile_logins "$list")" ]; then
-        # Without a named profile the resume would land on the same login.
-        out="error: no omp profile under $(fm_omp_root)/profiles has a login to move to"
-        rc=1
-      else
-        out=$("$CONTROL_BIN" "$id" resume \
-          --note "Firstmate moved this seat to another login because $login ran out of usage; carry on with your task." 2>&1)
-        rc=$?
-        to="omp:$(fm_meta_get "$meta" omp_profile)"
-        if [ "$rc" -eq 0 ] && [ "$(fm_omp_profile_login "$(fm_meta_get "$meta" omp_profile)" "$list")" = "$login" ]; then
-          out="error: the resumed seat is still on $login"
+  local id=$1 login=$2 meta="$STATE/$1.meta" out rc target to project list mate harness pin_path pin_rc
+  harness=$(fm_meta_get "$meta" harness)
+  pin_rc=0
+  pin_path=$(seat_pin "$meta" "$id" "$harness") || pin_rc=$?
+  if [ "$pin_rc" -eq 0 ]; then
+    out="error: $pin_path pins $id; refusing to move it off $login"
+    rc=1
+  elif [ "$pin_rc" -ne 3 ]; then
+    out="error: cannot verify worker account pin for $id; refusing to move it off $login"
+    rc=1
+  else
+    case "$harness" in
+      omp)
+        list=$(fm_omp_cswap_list 2>/dev/null)
+        if [ -z "$(fm_omp_profile_logins "$list")" ]; then
+          # Without a named profile the resume would land on the same login.
+          out="error: no omp profile under $(fm_omp_root)/profiles has a login to move to"
+          rc=1
+        else
+          out=$("$CONTROL_BIN" "$id" resume \
+            --note "Firstmate moved this seat to another login because $login ran out of usage; carry on with your task." 2>&1)
+          rc=$?
+          to="omp:$(fm_meta_get "$meta" omp_profile)"
+          if [ "$rc" -eq 0 ] && [ "$(fm_omp_profile_login "$(fm_meta_get "$meta" omp_profile)" "$list")" = "$login" ]; then
+            out="error: the resumed seat is still on $login"
+            rc=1
+          fi
+        fi
+        ;;
+      claude)
+        project=$(fm_worker_account_project "$(fm_meta_get "$meta" project)")
+        mate=
+        [ "$(fm_meta_get "$meta" kind)" != secondmate ] || mate=$id
+        if target=$(fm_account_rules_pick "$CONFIG" "$project" "${login#cswap:}" "$mate" 2>&1); then
+          out=$("$CONTROL_BIN" "$id" account "$target" 2>&1)
+          rc=$?
+          to="cswap:$target"
+        else
+          out=$target
           rc=1
         fi
-      fi
-      ;;
-    claude)
-      project=$(fm_worker_account_project "$(fm_meta_get "$meta" project)")
-      mate=
-      [ "$(fm_meta_get "$meta" kind)" != secondmate ] || mate=$id
-      if target=$(fm_account_rules_pick "$CONFIG" "$project" "${login#cswap:}" "$mate" 2>&1); then
-        out=$("$CONTROL_BIN" "$id" account "$target" 2>&1)
-        rc=$?
-        to="cswap:$target"
-      else
-        out=$target
-        rc=1
-      fi
-      ;;
-    *) out="unsupported harness"; rc=1 ;;
-  esac
+        ;;
+      *) out="unsupported harness"; rc=1 ;;
+    esac
+  fi
   printf '%s\n' "$out"
   if [ "$rc" -eq 0 ]; then
     record_set "$id" "status=done" "to=$to" "reported=0"

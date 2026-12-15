@@ -1637,7 +1637,7 @@ An empty, malformed, unreadable, or unusable per-secondmate pin refuses with its
 
 For example, `config/secondmate-accounts/work/claude-account` containing `/home/me/.claude-work` selects that existing Claude login for the local secondmate named `work`.
 Removing that file restores the primary home's account selection on the next launch.
-Every spawn, control-plane relaunch, and automatic recovery reads the durable setting again, except that an explicit [in-place Claude account move](agent-control.md#claude-subscription-account-moves) persists a lane-specific override in its task record.
+Every spawn, control-plane relaunch, and automatic recovery reads the durable setting again, and an explicit [in-place Claude account move](agent-control.md#claude-subscription-account-moves) refuses while a Claude pin file applies to the seat.
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
 The relaunch checks the selected pin before stopping the current agent.
 
@@ -1743,6 +1743,7 @@ A usage stop on a login the seat has moved to by other means is handled as usual
 An omp seat is resumed on its own session file under the profile the [omp profile choice](#omp-profile-choice) now picks; a Claude seat is moved with `fm-control.sh <id> account <num>` to the cswap account the account rules rank best, leaving out the one it ran out on.
 The move appears in `data/account-switches.log` like any other account choice, and the check prints one line when a move starts and one when it ends (unless it failed and the seat is already on another login), which the watcher delivers as a notification.
 Remote secondmates and raw-command seats are not moved.
+A Claude seat pinned by a [worker account pin](#worker-account-pin-configclaude-account-configpi-account) or [per-secondmate account pin](#per-secondmate-account-pins) is never moved: the switch reports its quota exhaustion once until that login's wait ends and makes no control call, and a direct move refuses it as well.
 
 Exhausted logins are recorded machine-wide in `${FM_EXHAUSTED_LOGINS:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/exhausted-logins}`, one line per record: the login (`cswap:<num>`, or `login:<digest>` or `omp:<profile>` for an omp login cswap does not list, `omp:default` for omp's unnamed default profile when it holds no Anthropic login), the Unix time its wait ends, the time it was recorded, and the seat that hit it.
 An omp login's wait ends when the 429 said; a Claude login's wait ends at the reset its usage stop names ("resets 8:50pm (Europe/London)" or "resets Dec 15, 2pm (Europe/Berlin)", read in that zone), or after `FM_EXHAUST_CLAUDE_HOLD_SECONDS` (default 18000) when the stop names no reset that is still ahead.

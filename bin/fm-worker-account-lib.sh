@@ -238,6 +238,29 @@ fm_worker_account_config() {
   esac
 }
 
+# fm_worker_account_pin <harness> <config-dir> [<secondmate-id>]
+# Checks whether a worker-account pin file applies to this harness/seat
+# (per-secondmate pin if present, else home-wide pin). Prints the pin path and
+# returns 0 whenever a pin file is present (including unreadable or malformed
+# files, so callers fail closed). Returns 3 when no pin applies (absent or
+# non-pinnable runner), and 1 when a pin location cannot be inspected (one
+# error already printed).
+fm_worker_account_pin() {
+  local harness=$1 config=$2 mate=${3:-} file selected_config rc
+  file=$(fm_worker_account_file "$harness") || return 3
+  selected_config=$(fm_worker_account_config "$harness" "$config" "$mate") || return 1
+  rc=0
+  fm_worker_account_read "$harness" "$selected_config/$file" >/dev/null || rc=$?
+  case "$rc" in
+  3) return 3 ;;
+  4) return 1 ;;
+  *)
+    printf '%s\n' "$selected_config/$file"
+    return 0
+    ;;
+  esac
+}
+
 # fm_worker_account_resolve <harness> <config-dir> <setting>
 # Prints "declared<TAB>root<TAB>providers" for a valid pin, where root is the
 # directory the launch selects (empty for ordinary Claude, meaning
@@ -353,11 +376,13 @@ fm_worker_account_check() {
   return 0
 }
 
-# fm_worker_account_select <harness> <config-dir> <model> <executable> [<raw-command>] [<secondmate-id>] [<project-name>]
-# The whole launch-time decision. A Claude launch from a home with
-# config/account-rules chooses through cswap (fm_account_rules_resolve) and
-# then passes the same raw-command guard and sign-in check as a pin.
-# Prints nothing for an unpinned runner, so
+# fm_worker_account_select <harness> <config-dir> <model> <executable> [<raw-command>] [<secondmate-id>] [<project-name>] [<account>]
+# The whole launch-time decision. An explicit Claude lane account (`cswap:<num>`)
+# refuses whenever a per-secondmate or home-wide Claude pin file applies, and
+# otherwise passes the forbidden-account and sign-in checks. A Claude launch
+# from a home with config/account-rules chooses through cswap
+# (fm_account_rules_resolve) and then passes the same raw-command guard and
+# sign-in check as a pin. Prints nothing for an unpinned runner, so
 # the caller keeps today's launch unchanged. For a pinned one prints
 # "declared<TAB>root<TAB>provider", where provider is the Pi launch model's
 # own (empty for Claude), after the model guard and the sign-in check pass. On
@@ -366,7 +391,7 @@ fm_worker_account_check() {
 # agent.
 fm_worker_account_select() {
   local harness=$1 config=$2 model=$3 executable=$4 raw=${5:-} mate=${6:-} project=${7:-} account=${8:-}
-  local selection declared root providers word provider='' selected_config setting
+  local selection declared root providers word provider='' selected_config setting pin_path pin_rc
   selected_config=$(fm_worker_account_config "$harness" "$config" "$mate") || return 1
   setting="config/$(fm_worker_account_file "$harness")"
   [ "$selected_config" = "$config" ] || setting="$selected_config/$(fm_worker_account_file "$harness")"
@@ -377,6 +402,14 @@ fm_worker_account_select() {
         ;;
       *) echo "error: malformed lane account $account" >&2; return 1 ;;
     esac
+    pin_rc=0
+    pin_path=$(fm_worker_account_pin "$harness" "$config" "$mate") || pin_rc=$?
+    if [ "$pin_rc" -eq 0 ]; then
+      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+      return 1
+    elif [ "$pin_rc" -ne 3 ]; then
+      return 1
+    fi
     root=$(fm_account_rules_allowed_profile "$config" "${account#cswap:}" "$executable") || return 1
     selection=$(printf '%s\t%s\t' "$account" "$root")
     setting="lane account $account"
