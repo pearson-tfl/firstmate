@@ -345,6 +345,20 @@ test_queued_wake_warning_stays_independent() {
   pass "fm-guard stale banner: queued-wake warning remains independent"
 }
 
+test_queue_only_midturn_warns_to_drain_without_watcher_down_banner() {
+  local dir home out
+  dir=$(make_guard_case queue-only-midturn)
+  home=$(case_home "$dir")
+  rm -f "$home/state"/*.meta
+  printf '1700000000\t1\tcheck\tinbox:1\tcheck: captain inbox note 1 - handover\n' > "$home/state/.wake-queue"
+  out=$(run_guard_case "$dir")
+  assert_contains "$out" "queued wakes pending" \
+    "mid-turn guard must still warn about pending queued wakes when 0 tasks are in flight"
+  assert_not_contains "$out" "WATCHER DOWN - SUPERVISION IS OFF" \
+    "a 0-task home with only a newly arrived wake must not raise a false WATCHER DOWN alarm mid-turn"
+  pass "fm-guard: queue-only home warns to drain mid-turn without a false WATCHER DOWN banner"
+}
+
 test_read_only_before_writable_does_not_consume_full_banner() {
   local dir home marker lock out_ro out_rw
   dir=$(make_guard_case read-only-before-writable)
@@ -1023,6 +1037,7 @@ test_healthy_recovery_rearms_next_stale_episode
 test_concurrent_same_episode_prints_one_full_banner
 test_home_isolation
 test_queued_wake_warning_stays_independent
+test_queue_only_midturn_warns_to_drain_without_watcher_down_banner
 test_read_only_before_writable_does_not_consume_full_banner
 test_read_only_during_episode_observes_without_mutating_marker
 test_healthy_read_only_does_not_clear_marker

@@ -151,6 +151,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 OWNER_LOCK="$STATE/.claude-autoarm.lock"
 FAILURE_NOTICE="$STATE/.claude-autoarm-failure-notified"
 FAILURE_ALARM="$STATE/.claude-autoarm-failure-alarmed"
+HOST_LEFT_RECORD="$STATE/.supervision-host-left"
+SUCCESSOR_LEFT_RECORD="$STATE/.claude-autoarm-successor-left"
 # Only this invocation's commit must survive an interruption as a final rewake.
 AUTOARM_COMMITTED_ALARM=0
 # The guard's attended-block budget (bin/fm-turnend-guard.sh --claude owns the
@@ -250,7 +252,79 @@ fi
 need_supervision() {
   fm_supervision_needed "$STATE" "$GRACE"
 }
-need_supervision || exit 0
+
+record_left_handling_successor() {  # <arm-pid>
+  local pid=$1 identity tmp=''
+  [ -n "$pid" ] || return 0
+  identity=$(_fm_engine_identity "$pid" 2>/dev/null || true)
+  [ -n "$identity" ] || return 0
+  tmp=$(mktemp "$SUCCESSOR_LEFT_RECORD.tmp.XXXXXX" 2>/dev/null) || return 0
+  if printf '%s\t%s\n' "$pid" "$identity" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$SUCCESSOR_LEFT_RECORD" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+}
+
+# Stop a detached handling-successor arm left over from a previous wake once
+# supervision is no longer needed (for example, a 0-worker seat finished
+# draining a queued inbox note). Without this retirement, the unowned successor
+# watcher would hold state/.watch.lock with a fresh beacon after Stop returned
+# clean, suppressing future unwatched-seat doorbells while no Stop hook waited
+# on it. Fails closed on malformed or unreadable records: only a parsed numeric
+# pid whose current identity matches the recorded identity is signaled, and
+# fm-watch-arm.sh's own signal handler stops its child watcher before exiting.
+retire_recorded_successor_file() {  # <record-file> <clean-host-out:0|1>
+  local rec=$1 clean_out=${2:-0} raw_line='' extra_line='' pid='' identity='' i=0
+  [ -f "$rec" ] && [ ! -L "$rec" ] && [ -r "$rec" ] || return 1
+  {
+    IFS= read -r raw_line || return 1
+    if IFS= read -r extra_line || [ -n "$extra_line" ]; then
+      return 1
+    fi
+  } < "$rec"
+  case "$raw_line" in
+    *$'\t'*$'\t'*) return 1 ;;
+    *$'\t'*) ;;
+    *) return 1 ;;
+  esac
+  pid=${raw_line%%$'\t'*}
+  identity=${raw_line#*$'\t'}
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$identity" ] || return 1
+  # Byte-exact round-trip rejects embedded or trailing NUL bytes that bash read drops.
+  printf '%s\t%s\n' "$pid" "$identity" | cmp -s - "$rec" || return 1
+  if fm_pid_alive "$pid" \
+    && [ "$(_fm_engine_identity "$pid" 2>/dev/null || true)" = "$identity" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if fm_pid_alive "$pid" && [ "$(_fm_engine_identity "$pid" 2>/dev/null || true)" = "$identity" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$rec" 2>/dev/null || true
+  if [ "$clean_out" -eq 1 ]; then
+    rm -f "$STATE/.supervision-host-left.$pid.out" 2>/dev/null || true
+  fi
+  return 0
+}
+
+retire_left_handling_successor() {
+  retire_recorded_successor_file "$HOST_LEFT_RECORD" 1 || true
+  retire_recorded_successor_file "$SUCCESSOR_LEFT_RECORD" 0 || true
+}
+
+if ! need_supervision; then
+  if [ "$RECOVER_SESSION_LOCK" -eq 0 ] && ! fm_autoarm_claim_open "$STATE" "$GRACE"; then
+    retire_left_handling_successor
+  fi
+  # Re-check after stopping any detached successor so a wake appended while
+  # that watcher was dying cannot slip between watcher exit and clean Stop.
+  need_supervision || exit 0
+fi
 
 # --- stale session-lock recovery ---------------------------------------------
 # Delegate the claim to fm-lock.sh so its live-owner refusal and write semantics
@@ -382,8 +456,10 @@ autoarm_alarm_banner() {
     need_desc="$FM_SUP_SOURCES process-event source(s) registered"
   elif [ "${FM_SUP_CHECKS:-0}" -gt 0 ]; then
     need_desc="$FM_SUP_CHECKS registered custom check(s)"
-  else
+  elif [ -f "$STATE/x-watch.check.sh" ]; then
     need_desc="X-mode relay polling active"
+  else
+    need_desc="unread wake(s) pending in state/.wake-queue"
   fi
   {
     printf 'FIRSTMATE SUPERVISION IS GENUINELY DOWN: %s - the Stop-owned auto-arm exhausted its bounded retries and one failure notice, no live watcher or automatic continuation exists, and this session block budget is exhausted.\n' "$need_desc"
@@ -533,6 +609,7 @@ start_handling_successor() {  # <closed-arm-pid>
   deadline=$(( $(date +%s) + budget + 2 ))
   while :; do
     if grep -Eq '^watcher: (started|attached) pid=[0-9]+' "$out" 2>/dev/null; then
+      record_left_handling_successor "$pid"
       rm -f "$out" 2>/dev/null || true
       return 0
     fi
@@ -625,12 +702,22 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   OUT=
 done
 
-# The need may have vanished mid-cycle (fleet torn down, X opted out): nothing
-# left to supervise, so close quietly instead of waking the model.
+# The need may have vanished mid-cycle (fleet torn down, X opted out, queue
+# drained): retire any detached handling successor and close quietly unless a
+# fresh wake arrived while retiring it.
 if ! need_supervision; then
-  autoarm_record clean
-  [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-  exit 0
+  retire_left_handling_successor
+  if ! need_supervision; then
+    autoarm_record clean
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    exit 0
+  fi
+  if [ "$ACTIONABLE" -eq 0 ]; then
+    HEALTHY=0
+    if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+      HEALTHY=1
+    fi
+  fi
 fi
 
 if [ "$HEALTHY" -eq 1 ]; then

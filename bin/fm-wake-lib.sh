@@ -250,15 +250,19 @@ fm_watcher_lock_matches_pid() {
 
 FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
-fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir beat pid identity age
+_fm_watcher_healthy_common() {  # <mode:exact|home> <state> <path-or-root> <grace> <home>
+  local mode=$1 state=$2 path_or_root=$3 grace=$4 home=$5 lockdir beat pid identity age
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
   lockdir="$state/.watch.lock"
   beat="$state/.last-watcher-beat"
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
-  fm_watcher_lock_matches_pid "$state" "$watch_path" "$pid" "$home" || return 1
+  if [ "$mode" = home ]; then
+    fm_watcher_lock_matches_home "$state" "$pid" "$home" "$path_or_root" || return 1
+  else
+    fm_watcher_lock_matches_pid "$state" "$path_or_root" "$pid" "$home" || return 1
+  fi
   identity=$FM_WATCHER_MATCHED_IDENTITY
   age=$(fm_path_age "$beat")
   [ "$age" -lt "$grace" ] || return 1
@@ -267,6 +271,59 @@ fm_watcher_healthy() {
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_IDENTITY=$identity
   return 0
+}
+
+fm_watcher_healthy() {
+  _fm_watcher_healthy_common exact "$1" "$2" "${3:-${FM_GUARD_GRACE:-300}}" "${4:-$FM_HOME}"
+}
+
+# fm_watcher_lock_matches_home <state> <pid> [home] [root]
+# True when <pid> holds <state>/.watch.lock for <home> with a watcher script
+# under either <home>/bin or <root>/bin. Remote invocations such as fm-on.sh
+# run from a shared code root while the home's own watcher runs from <home>/bin.
+fm_watcher_lock_matches_home() {
+  local state=$1 pid=$2 home=${3:-$FM_HOME} root=${4:-$FM_ROOT} home_bin root_bin
+  fm_watcher_lock_matches_pid "$state" "$home/bin/fm-watch.sh" "$pid" "$home" && return 0
+  home_bin=$(cd "$home/bin" 2>/dev/null && pwd || true)
+  if [ -n "$home_bin" ] && [ "$home_bin/fm-watch.sh" != "$home/bin/fm-watch.sh" ]; then
+    fm_watcher_lock_matches_pid "$state" "$home_bin/fm-watch.sh" "$pid" "$home" && return 0
+  fi
+  if [ -n "$root" ] && [ "$root" != "$home" ]; then
+    fm_watcher_lock_matches_pid "$state" "$root/bin/fm-watch.sh" "$pid" "$home" && return 0
+    root_bin=$(cd "$root/bin" 2>/dev/null && pwd || true)
+    if [ -n "$root_bin" ] && [ "$root_bin/fm-watch.sh" != "$root/bin/fm-watch.sh" ]; then
+      fm_watcher_lock_matches_pid "$state" "$root_bin/fm-watch.sh" "$pid" "$home" && return 0
+    fi
+  fi
+  return 1
+}
+
+# fm_watcher_healthy_home <state> [grace] [home] [root]
+# Home-aware twin of fm_watcher_healthy for external callers (such as
+# bin/fm-inbox.sh) that may execute from a shared code root rather than
+# <home>/bin.
+fm_watcher_healthy_home() {
+  _fm_watcher_healthy_common home "$1" "${4:-$FM_ROOT}" "${2:-${FM_GUARD_GRACE:-300}}" "${3:-$FM_HOME}"
+}
+
+# fm_watcher_notify_wake <state> [home] [root]
+# Best-effort nudge for a live watcher sleeping on this home's poll or event
+# wait after a durable wake row is appended. Sends SIGUSR1 only when the live
+# lock holder matches this home's watcher identity AND advertised
+# wake-signal=USR1 after installing its trap, so a pre-upgrade watcher (whose
+# default SIGUSR1 disposition would terminate it) or a recycled pid is never
+# signaled. Never signals the calling process itself.
+fm_watcher_notify_wake() {
+  local state=$1 home=${2:-$FM_HOME} root=${3:-$FM_ROOT} lockdir pid sig self_pid=''
+  lockdir="$state/.watch.lock"
+  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  fm_pid_alive "$pid" || return 1
+  fm_current_pid self_pid || self_pid=$$
+  [ "$pid" != "$self_pid" ] || return 1
+  sig=$(cat "$lockdir/wake-signal" 2>/dev/null || true)
+  [ "$sig" = USR1 ] || return 1
+  fm_watcher_lock_matches_home "$state" "$pid" "$home" "$root" || return 1
+  kill -USR1 "$pid" 2>/dev/null
 }
 
 # fm_watcher_healthy above is the PID-STRICT primitive: true only when a live,
@@ -555,6 +612,7 @@ fm_lock_clean_known_files() {
     "$lockdir/pid-identity" \
     "$lockdir/pid-start" \
     "$lockdir/role" \
+    "$lockdir/wake-signal" \
     "$lockdir/watcher-path" \
     2>/dev/null || true
 }
@@ -2643,6 +2701,9 @@ fm_wake_append() {
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
   fm_wake_append_locked "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  if [ "$status" -eq 0 ]; then
+    fm_watcher_notify_wake "$STATE" "$FM_HOME" "$FM_ROOT" || true
+  fi
   return "$status"
 }
 

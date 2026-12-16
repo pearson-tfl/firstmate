@@ -83,7 +83,9 @@ test_predicate_queue_pending_flag() {
   printf 'record\n' > "$state/.wake-queue"
   fm_supervision_status "$state" 300
   [ "$FM_SUP_QUEUE_PENDING" = true ] || fail "a non-empty wake queue must read as pending"
-  pass "fm_supervision_status: FM_SUP_QUEUE_PENDING tracks state/.wake-queue"
+  [ "$FM_SUP_NEEDED" = true ] || fail "a non-empty wake queue must set FM_SUP_NEEDED so turn-end hooks wake the seat"
+  fm_supervision_needed "$state" 300 || fail "fm_supervision_needed must return 0 when state/.wake-queue has unread rows"
+  pass "fm_supervision_status: FM_SUP_QUEUE_PENDING tracks state/.wake-queue and requires supervision"
 }
 
 test_predicate_x_mode_needs_supervision() {
@@ -492,6 +494,17 @@ test_hook_registered_check_only_blocks_with_check_banner() {
   assert_contains "$out" "1 registered custom check(s), but no live watcher" "check-only blind stop must identify its supervision need"
   assert_not_contains "$out" "X-mode relay polling needs supervision" "check-only blind stop must not be misreported as relay polling"
   pass "fm-turnend-guard: registered-check-only supervision is named in the block banner"
+}
+
+test_hook_queue_only_blocks_with_queue_banner() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-queue-only")
+  printf '1700000000\t1\tcheck\tinbox:1\tcheck: captain inbox note 1 - handover\n' > "$dir/state/.wake-queue"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 2 "$status" "default hook mode must block a turn ending with unread queued wakes"
+  assert_contains "$out" "unread wake(s) pending" "queue-only blind stop must identify unread queued wakes"
+  assert_not_contains "$out" "X-mode relay polling needs supervision" "queue-only blind stop must not be misreported as relay polling"
+  pass "fm-turnend-guard: unread queued wakes block turn end with a queue-specific banner"
 }
 
 test_hook_ignores_repo_state_when_fm_home_set() {
@@ -2657,6 +2670,7 @@ test_hook_blocks_from_fm_home_state
 test_hook_x_mode_reason_sources_cadence
 test_hook_x_mode_only_blocks_in_default_mode
 test_hook_registered_check_only_blocks_with_check_banner
+test_hook_queue_only_blocks_with_queue_banner
 test_hook_ignores_repo_state_when_fm_home_set
 test_hook_uses_state_override
 test_hook_loop_guard_allows_retry

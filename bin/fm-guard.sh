@@ -181,6 +181,11 @@ sources=$FM_SUP_SOURCES
 checks=$FM_SUP_CHECKS
 needed=$FM_SUP_NEEDED
 beacon_desc=$FM_SUP_BEACON_DESC
+ongoing_need=false
+if [ "$in_flight" -gt 0 ] || [ "$sources" -gt 0 ] || [ "$checks" -gt 0 ] \
+  || [ -f "$STATE/x-watch.check.sh" ]; then
+  ongoing_need=true
+fi
 fm_watcher_supervision_verdict "$STATE" "$WATCH" "$GRACE" "$FM_HOME" "$FM_ROOT"
 watcher_healthy=$FM_WATCHER_VERDICT_OK
 watcher_down_reason=$FM_WATCHER_VERDICT_REASON
@@ -211,6 +216,11 @@ fi
 # actor neither sees nor advances an episode (header).
 if [ "$GUARD_ACTOR" = branch ]; then
   :
+elif [ "$ongoing_need" = false ]; then
+  # Only unread queued wakes are pending (no in-flight task, source, check, or
+  # X-mode poll requires an ongoing watcher): keep the queued-wake drain warning
+  # below without raising a false WATCHER DOWN alarm mid-turn.
+  [ "$READ_ONLY" -eq 1 ] || fm_guard_clear_stale_banner
 elif [ "$watcher_healthy" = false ]; then
   episode_key=$(fm_guard_stale_episode_key "$watcher_down_reason")
   episode_key=${episode_key%$'\n'}

@@ -5,8 +5,10 @@
 # are not the same problem:
 #
 #   note    Queue an idea for firstmate while firstmate is mid-turn and cannot
-#           answer. Writes a durable record and appends ONE `check` wake, so the
-#           note survives a crash and is presented at firstmate's next drain.
+#           answer. Writes a durable record, appends ONE `check` wake so the
+#           note survives a crash and is presented at firstmate's next drain,
+#           and best-effort nudges a live watcher (or rings an unwatched idle
+#           remote secondmate's host-local doorbell) so the seat wakes promptly.
 #           `announce` may append that same wake for an already-saved note.
 #           These two are the only subcommands that touch firstmate's wake queue.
 #   say     Same as `note`, but the body comes from spoken audio on stdin.
@@ -384,6 +386,96 @@ sys.stdout.write("\n")
 PY
 }
 
+ring_unwatched_remote_secondmate() {  # <seat-id> <control-state> <meta>
+  local seat_id=$1 control_state=$2 meta=$3
+  (
+    set +eu
+    set +o pipefail
+    # Canonical lint roots: keep as analysis boundaries so ShellCheck does not
+    # expand the full backend graph inside every fm-inbox.sh lint pass.
+    # shellcheck source=/dev/null
+    . "$FM_ROOT/bin/fm-backend.sh" || exit 0
+    # shellcheck source=/dev/null
+    . "$FM_ROOT/bin/fm-busy-lib.sh" || exit 0
+    # shellcheck source=/dev/null
+    . "$FM_ROOT/bin/fm-task-inbox-lib.sh" || exit 0
+    local meta_lock backend target herdr_session harness f existing_rec='' delivery_id rec drain_text
+    drain_text="Drain pending rows in this home's wake queue, then resume idle supervision."
+    meta_lock=$(fm_meta_lock_path "$meta") || exit 0
+    FM_TASK_INBOX_LOCK_WAIT_SECS=2 fm_task_inbox_lock_acquire "$meta_lock" || exit 0
+    if ! fm_backend_validate_task_endpoint "$meta" "$seat_id" 2>/dev/null; then
+      fm_lock_release "$meta_lock"
+      exit 0
+    fi
+    backend=$FM_BACKEND_VALIDATED_BACKEND
+    target=$FM_BACKEND_VALIDATED_TARGET
+    if [ "$backend" = herdr ]; then
+      herdr_session=$(fm_backend_meta_exact_value "$meta" herdr_session 2>/dev/null || true)
+      case "$herdr_session:$target" in
+        fm-remote:fm-remote:?*) ;;
+        *)
+          fm_lock_release "$meta_lock"
+          exit 0
+          ;;
+      esac
+    elif [ "$backend" != orca ]; then
+      fm_lock_release "$meta_lock"
+      exit 0
+    fi
+    harness=$(fm_meta_get "$meta" harness)
+    if fm_busy_is_busy "$backend" "$target" "$harness" "$seat_id" "$control_state"; then
+      fm_lock_release "$meta_lock"
+      exit 0
+    fi
+    for f in "$control_state/$seat_id.inbox"/*.msg; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      if grep -qx 'delivery=fire-and-forget' "$f" 2>/dev/null \
+        && grep -Fq "$drain_text" "$f" 2>/dev/null; then
+        existing_rec=$f
+        break
+      fi
+    done
+    if [ -n "$existing_rec" ]; then
+      rec=$existing_rec
+    else
+      delivery_id=$(LC_ALL=C od -An -v -tx1 -N 8 /dev/urandom 2>/dev/null | tr -d ' \n')
+      case "$delivery_id" in ''|*[!0-9a-f]*) fm_lock_release "$meta_lock"; exit 0 ;; esac
+      [ "${#delivery_id}" -eq 16 ] || { fm_lock_release "$meta_lock"; exit 0; }
+      rec=$(fm_task_inbox_write "$control_state" "$seat_id" \
+        "${FM_FROMFIRST_MARK}delivery=${delivery_id} ${drain_text}" fire-and-forget) || {
+        fm_lock_release "$meta_lock"
+        exit 0
+      }
+    fi
+    fm_lock_release "$meta_lock"
+    fm_task_inbox_ring "$backend" "$target" "$rec" "fm-$seat_id" || true
+  ) </dev/null >/dev/null 2>&1 || true
+}
+
+wake_home_after_announce() {
+  local grace had_healthy_watcher=0 marker seat_id control_state meta
+  grace=${FM_GUARD_GRACE:-$(fm_poll_derived_grace 2>/dev/null || printf '300')}
+  # Check healthy watcher ownership BEFORE nudging it so a watcher that wakes
+  # and releases its lock within milliseconds does not trigger a duplicate
+  # terminal doorbell.
+  if fm_watcher_healthy_home "$STATE" "$grace" "$FM_HOME" "$FM_ROOT"; then
+    had_healthy_watcher=1
+  fi
+  fm_watcher_notify_wake "$STATE" "$FM_HOME" "$FM_ROOT" || true
+  [ "$had_healthy_watcher" -eq 0 ] || return 0
+  if fm_afk_daemon_owns_supervision "$STATE"; then
+    return 0
+  fi
+  marker="$FM_HOME/.fm-secondmate-home"
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 0
+  seat_id=$(cat "$marker" 2>/dev/null || true)
+  case "$seat_id" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
+  control_state="$STATE/parent-route"
+  meta="$control_state/$seat_id.meta"
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  ring_unwatched_remote_secondmate "$seat_id" "$control_state" "$meta"
+}
+
 # Append exactly one wake so firstmate picks the note up at its next drain.
 # Failure to wake is NOT allowed to lose the note: the record is already on
 # disk, so we report the wake failure and still exit non-zero loudly.
@@ -426,6 +518,9 @@ announce_note() {  # <id> <summary>
     status=1
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  if [ "$status" -eq 0 ]; then
+    wake_home_after_announce
+  fi
   return "$status"
 }
 
@@ -603,6 +698,13 @@ cmd_announce() {
   fi
   case "$state" in
     true)
+      # Keep wake-queue idempotency (no duplicate row), while still re-nudging
+      # a live watcher or re-ringing an unwatched idle remote seat if the note
+      # is still pending (for example, to recover from a transient doorbell
+      # failure without creating a second note).
+      if [ -f "$INBOX/$id.note" ] && load_wake_lib; then
+        wake_home_after_announce
+      fi
       if [ "$json" -eq 1 ]; then
         emit_note_json replay "$id" "" 1 1 "$path"
       else

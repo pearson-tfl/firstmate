@@ -783,3 +783,379 @@ run_inbox "$home" drain --ack "$did" >/dev/null || fail "drain --ack failed"
 assert_absent "$home/state/inbox/$did.note" "acked note leaves pending"
 assert_present "$home/state/inbox/handled/$did.note" "acked note is in handled"
 pass "drain --ack still moves the note to handled"
+
+# --- live watcher wake nudge (SIGUSR1, rolling-upgrade safe) ----------------
+
+home=$(make_home wake-sleeping-watcher)
+watch_out="$home/watch.out"
+FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$home/state" \
+  FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+  FM_POLL=15 FM_POLL_IDLE_MAX=60 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 \
+  bash "$ROOT/bin/fm-watch.sh" >"$watch_out" 2>&1 &
+watch_pid=$!
+cleanup_watch_pid() {
+  kill "$watch_pid" 2>/dev/null || true
+  wait "$watch_pid" 2>/dev/null || true
+}
+trap 'cleanup_watch_pid; fm_test_cleanup' EXIT
+for _ in $(seq 1 50); do
+  [ -f "$home/state/.last-watcher-beat" ] && [ -f "$home/state/.watch.lock/pid" ] && break
+  sleep 0.1
+done
+assert_present "$home/state/.watch.lock/pid" "watcher claimed its lock before note"
+sleep 0.4
+
+t0=$(date +%s)
+run_inbox "$home" note "wake sleeping watcher now" >/dev/null || fail "note failed while watcher slept"
+woke=0
+for _ in $(seq 1 40); do
+  if ! kill -0 "$watch_pid" 2>/dev/null; then
+    woke=1
+    break
+  fi
+  sleep 0.1
+done
+t1=$(date +%s)
+cleanup_watch_pid
+trap fm_test_cleanup EXIT
+[ "$woke" -eq 1 ] || fail "sleeping watcher did not wake within 4s after note (elapsed=$((t1 - t0))s, out=$(cat "$watch_out"))"
+assert_contains "$(cat "$watch_out")" "check: rearm-resurface" \
+  "woken watcher must surface the announced note via rearm-resurface"
+pass "note wakes a sleeping watcher immediately instead of waiting out the poll sleep"
+
+# A note arriving while fm-watch.sh is inside its SIGNAL_GRACE status-coalescing
+# sleep (default 30s) must also wake immediately without losing the worker status.
+home=$(make_home wake-during-signal-grace)
+mkdir -p "$home/w1"
+printf 'paused: awaiting external\n' > "$home/state/w1.status"
+watch_out="$home/watch.out"
+FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$home/state" \
+  FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+  FM_POLL=15 FM_POLL_IDLE_MAX=60 FM_SIGNAL_GRACE=30 \
+  FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 \
+  bash "$ROOT/bin/fm-watch.sh" >"$watch_out" 2>&1 &
+watch_pid=$!
+trap 'cleanup_watch_pid; fm_test_cleanup' EXIT
+for _ in $(seq 1 50); do
+  [ -f "$home/state/.watch.lock/wake-signal" ] && [ -f "$home/state/.last-watcher-beat" ] && break
+  sleep 0.1
+done
+sleep 0.5
+t0=$(date +%s)
+run_inbox "$home" note "wake during signal grace" >/dev/null \
+  || fail "note failed while watcher was inside SIGNAL_GRACE"
+woke=0
+for _ in $(seq 1 40); do
+  if ! kill -0 "$watch_pid" 2>/dev/null; then
+    woke=1
+    break
+  fi
+  sleep 0.1
+done
+t1=$(date +%s)
+cleanup_watch_pid
+trap fm_test_cleanup EXIT
+[ "$woke" -eq 1 ] || fail "watcher stayed stuck in SIGNAL_GRACE after note (elapsed=$((t1 - t0))s, out=$(cat "$watch_out"))"
+assert_contains "$(cat "$watch_out")" "check: rearm-resurface" \
+  "watcher woken during SIGNAL_GRACE must surface the announced note"
+pass "note wakes a watcher out of SIGNAL_GRACE immediately"
+
+# Pre-upgrade watcher safety: a live lock holder without wake-signal=USR1 must
+# never be sent SIGUSR1 (whose default disposition terminates the process).
+home=$(make_home wake-preupgrade-watcher)
+mkdir -p "$home/state/.watch.lock"
+sleep 30 &
+pre_pid=$!
+cleanup_pre_pid() {
+  kill "$pre_pid" 2>/dev/null || true
+  wait "$pre_pid" 2>/dev/null || true
+}
+trap 'cleanup_pre_pid; fm_test_cleanup' EXIT
+printf '%s\n' "$pre_pid" > "$home/state/.watch.lock/pid"
+printf '%s\n' "$home" > "$home/state/.watch.lock/fm-home"
+printf '%s\n' "$ROOT/bin/fm-watch.sh" > "$home/state/.watch.lock/watcher-path"
+# Record the exact identity that fm_pid_identity produces for pre_pid.
+pre_ident=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh" && fm_pid_identity "$2"' _ "$ROOT" "$pre_pid")
+printf '%s\n' "$pre_ident" > "$home/state/.watch.lock/pid-identity"
+touch "$home/state/.last-watcher-beat"
+run_inbox "$home" note "do not kill pre-upgrade watcher" >/dev/null \
+  || fail "note failed against pre-upgrade watcher lock"
+sleep 0.2
+kill -0 "$pre_pid" 2>/dev/null || fail "pre-upgrade watcher without wake-signal=USR1 was killed by SIGUSR1"
+cleanup_pre_pid
+trap fm_test_cleanup EXIT
+pass "pre-upgrade watcher without wake-signal=USR1 is never signaled"
+
+# --- unwatched remote secondmate doorbell (Orca and Herdr) ------------------
+
+make_fake_orca_for_inbox() {  # <dir> <home> <agent-state> <draft> [send-fail:0|1]
+  local dir=$1 home=$2 astate=$3 draft=$4 sfail=${5:-0}
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/orca" <<SH
+#!/usr/bin/env bash
+set -u
+DIR='$dir'
+HOME_DIR='$home'
+ASTATE='$astate'
+DRAFT='$draft'
+SFAIL='$sfail'
+SH
+  cat >> "$dir/bin/orca" <<'SH'
+printf 'orca' >> "$DIR/orca.log"
+for a in "$@"; do printf ' %s' "$a" >> "$DIR/orca.log"; done
+printf '\n' >> "$DIR/orca.log"
+case "${1:-}:${2:-}" in
+  status:*)
+    printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  terminal:list)
+    printf '{"ok":true,"result":{"terminals":[{"handle":"term_rseat","title":"fm-rseat","connected":true,"writable":true,"tabId":"tab1","leafId":"leaf1","worktreeId":"repo1::%s","worktreePath":"%s","preview":"prompt"}],"truncated":false}}\n' "$HOME_DIR" "$HOME_DIR" ;;
+  terminal:show)
+    printf '{"ok":true,"result":{"terminal":{"handle":"term_rseat","title":"fm-rseat","connected":true,"writable":true,"status":"running","tabId":"tab1","leafId":"leaf1","worktreeId":"repo1::%s","worktreePath":"%s","preview":"prompt"}}}\n' "$HOME_DIR" "$HOME_DIR" ;;
+  terminal:read)
+    printf '{"ok":true,"result":{"terminal":{"handle":"term_rseat","status":"running","connected":true,"writable":true,"draft":"%s"},"screen":"❯","content":"❯","lines":["❯"]}}\n' "$DRAFT" ;;
+  terminal:send)
+    [ "$SFAIL" -eq 0 ] || exit 1
+    printf '{"ok":true,"result":{"sent":true}}\n' ;;
+  agent:list)
+    printf '{"ok":true,"result":{"agents":[{"kind":"terminal","agent":"claude","state":"%s","paneKey":"tab1:leaf1","title":"fm-rseat","worktreeId":"repo1::%s","worktreePath":"%s"}]}}\n' "$ASTATE" "$HOME_DIR" "$HOME_DIR" ;;
+  *)
+    printf '{"ok":true,"result":{}}\n' ;;
+esac
+SH
+  chmod +x "$dir/bin/orca"
+  ln -sf orca "$dir/bin/orca-ide"
+  : > "$dir/orca.log"
+}
+
+seed_remote_orca_seat() {  # <home> <id> [busy-state:idle|busy|none]
+  local home=$1 id=$2 bstate=${3:-none}
+  mkdir -p "$home/state/parent-route" "$home/config" "$home/data"
+  printf '%s\n' "$id" > "$home/.fm-secondmate-home"
+  cat > "$home/state/parent-route/$id.meta" <<EOF
+window=fm-$id
+endpoint_task_id=$id
+worktree=$home
+project=$home
+harness=claude
+kind=secondmate
+mode=secondmate
+backend=orca
+orca_worktree_id=repo1::$home
+terminal=term_rseat
+home=$home
+EOF
+  if [ "$bstate" != none ]; then
+    printf 'busy_gen=g1\n' >> "$home/state/parent-route/$id.meta"
+    printf 'g1\n' > "$home/state/parent-route/$id.busy-gen"
+    printf 'v1 gen=g1 seq=1 state=%s source=claude-hook event=stop ts=%s\n' "$bstate" "$(date +%s)" \
+      > "$home/state/parent-route/$id.busy-state"
+  fi
+}
+
+# 1. Idle unwatched remote Orca seat receives a fire-and-forget drain steer and
+# doorbell even when `orca agent list` still reports working while claude-hook
+# busy-state proves idle (exact Hetzner vcpr state).
+home=$(make_home remote-orca-idle)
+orca_dir="$TMP_ROOT/orca-idle"
+seed_remote_orca_seat "$home" rseat idle
+make_fake_orca_for_inbox "$orca_dir" "$home" working "" 0
+out_json=$(PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note --json "wake idle remote orca seat") \
+  || fail "note --json failed on unwatched remote orca seat"
+assert_equals "True" "$(printf '%s' "$out_json" | json_get announced)" \
+  "note on unwatched remote orca seat must still report announced=true"
+assert_equals "1" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "unwatched idle remote orca seat must receive one terminal send doorbell"
+assert_equals "1" "$(find "$home/state/parent-route/rseat.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')" \
+  "unwatched idle remote orca seat must get one drain steer record"
+assert_contains "$(cat "$home/state/parent-route/rseat.inbox/001.msg")" "delivery=fire-and-forget" \
+  "drain steer must be fire-and-forget"
+assert_contains "$(cat "$home/state/parent-route/rseat.inbox/001.msg")" "Drain pending rows in this home's wake queue" \
+  "drain steer must instruct the seat to drain its wake queue"
+
+# 2. A second note while 001.msg is still unhandled reuses 001.msg instead of
+# piling up duplicate drain records; once handled, a third note creates 002.msg.
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note "second note while first steer pending" >/dev/null \
+  || fail "second note failed"
+assert_equals "1" "$(find "$home/state/parent-route/rseat.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')" \
+  "second note must reuse the existing unhandled drain steer"
+mv "$home/state/parent-route/rseat.inbox/001.msg" "$home/state/parent-route/rseat.inbox/handled/001.msg"
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note "third note after steer handled" >/dev/null \
+  || fail "third note failed"
+assert_present "$home/state/parent-route/rseat.inbox/002.msg" \
+  "after 001.msg is handled, a new note must enqueue 002.msg"
+pass "unwatched idle remote Orca seat receives deduplicated drain doorbell even when orca agent list reports working"
+
+# 3. A busy remote Orca seat is not interrupted mid-turn by a doorbell.
+home=$(make_home remote-orca-busy)
+orca_dir="$TMP_ROOT/orca-busy"
+seed_remote_orca_seat "$home" rseat busy
+make_fake_orca_for_inbox "$orca_dir" "$home" working "" 0
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note "mid-turn note for busy seat" >/dev/null \
+  || fail "note failed on busy remote orca seat"
+assert_equals "0" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "busy remote orca seat must not be rung mid-turn"
+assert_equals "0" "$(find "$home/state/parent-route/rseat.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')" \
+  "busy remote orca seat must not get a drain steer written mid-turn"
+pass "busy remote Orca seat is not interrupted mid-turn"
+
+# 4. A watched remote Orca seat wakes its watcher via SIGUSR1 and is NOT
+# double-rung via terminal send.
+home=$(make_home remote-orca-watched)
+orca_dir="$TMP_ROOT/orca-watched"
+seed_remote_orca_seat "$home" rseat idle
+make_fake_orca_for_inbox "$orca_dir" "$home" idle "" 0
+watch_out="$home/watch.out"
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$home/state" \
+  FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+  FM_POLL=15 FM_POLL_IDLE_MAX=60 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 \
+  bash "$ROOT/bin/fm-watch.sh" >"$watch_out" 2>&1 &
+watch_pid=$!
+trap 'cleanup_watch_pid; fm_test_cleanup' EXIT
+for _ in $(seq 1 50); do
+  [ -f "$home/state/.last-watcher-beat" ] && [ -f "$home/state/.watch.lock/wake-signal" ] && break
+  sleep 0.1
+done
+sleep 0.3
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note "note for watched remote orca seat" >/dev/null \
+  || fail "note failed on watched remote orca seat"
+woke=0
+for _ in $(seq 1 40); do
+  if ! kill -0 "$watch_pid" 2>/dev/null; then woke=1; break; fi
+  sleep 0.1
+done
+cleanup_watch_pid
+trap fm_test_cleanup EXIT
+[ "$woke" -eq 1 ] || fail "watched remote orca seat watcher did not wake"
+assert_equals "0" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "watched remote orca seat must not double-ring via terminal send"
+pass "watched remote Orca seat wakes its watcher without double-ringing the terminal"
+
+# 5. An AFK-daemon-owned remote Orca seat is not rung via terminal send.
+home=$(make_home remote-orca-afk)
+orca_dir="$TMP_ROOT/orca-afk"
+seed_remote_orca_seat "$home" rseat idle
+make_fake_orca_for_inbox "$orca_dir" "$home" idle "" 0
+: > "$home/state/.afk"
+mkdir -p "$home/state/.supervise-daemon.lock"
+sleep 30 &
+daemon_pid=$!
+cleanup_daemon_pid() {
+  kill "$daemon_pid" 2>/dev/null || true
+  wait "$daemon_pid" 2>/dev/null || true
+}
+trap 'cleanup_daemon_pid; fm_test_cleanup' EXIT
+printf '%s\n' "$daemon_pid" > "$home/state/.supervise-daemon.lock/pid"
+daemon_ident=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh" && fm_pid_identity "$2"' _ "$ROOT" "$daemon_pid")
+printf '%s\n' "$daemon_ident" > "$home/state/.supervise-daemon.lock/pid-identity"
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note "note while afk daemon active" >/dev/null \
+  || fail "note failed while afk daemon active"
+cleanup_daemon_pid
+trap fm_test_cleanup EXIT
+assert_equals "0" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "afk-daemon-owned remote seat must not be rung via terminal send"
+pass "AFK-daemon-owned remote Orca seat skips terminal doorbell"
+
+# 6. Backend ring failure or pending composer stays best-effort: note --json
+# still exits 0 with clean stderr and valid JSON. Calling `announce` again once
+# Orca recovers re-rings the existing drain steer without duplicating wake rows.
+home=$(make_home remote-orca-ring-fail)
+orca_dir="$TMP_ROOT/orca-ring-fail"
+seed_remote_orca_seat "$home" rseat idle
+make_fake_orca_for_inbox "$orca_dir" "$home" idle "" 1
+err_file="$TMP_ROOT/orca-ring-fail.err"
+out_json=$(PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" note --json "note despite orca send failure" 2>"$err_file") \
+  || fail "best-effort doorbell failure must not fail fm-inbox note"
+fail_id=$(printf '%s' "$out_json" | json_get id)
+assert_equals "True" "$(printf '%s' "$out_json" | json_get announced)" \
+  "announced must remain true even when doorbell send fails"
+assert_equals "" "$(cat "$err_file")" "best-effort doorbell failure must not pollute stderr"
+assert_equals "1" "$(count_wakes "$home")" "first note must append one wake row"
+# Restore Orca send and retry via `announce <id>` on the still-pending note.
+make_fake_orca_for_inbox "$orca_dir" "$home" idle "" 0
+retry_out=$(PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" announce "$fail_id") \
+  || fail "announce retry after transient doorbell failure must succeed"
+assert_contains "$retry_out" "already-announced $fail_id" \
+  "announce retry on an announced note must keep the already-announced contract"
+assert_equals "1" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "announce retry on an already-announced pending note must re-ring the doorbell"
+assert_equals "1" "$(count_wakes "$home")" \
+  "announce retry must not duplicate the wake-queue row"
+assert_equals "1" "$(find "$home/state/parent-route/rseat.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')" \
+  "announce retry must reuse the existing unhandled drain steer"
+# Once acknowledged, announce must not re-ring.
+run_inbox "$home" drain --ack "$fail_id" >/dev/null || fail "ack failed"
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" announce "$fail_id" >/dev/null || fail "announce on handled note failed"
+assert_equals "1" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "announce on an already-acknowledged note must not ring again"
+pass "doorbell failure stays best-effort, preserves JSON output, and announce retries pending delivery"
+
+# 7. Saved-but-unannounced note repaired via `announce` also rings unwatched
+# remote Orca seat.
+home=$(make_home remote-orca-announce)
+orca_dir="$TMP_ROOT/orca-announce"
+seed_remote_orca_seat "$home" rseat idle
+make_fake_orca_for_inbox "$orca_dir" "$home" idle "" 0
+mkdir -p "$home/state/inbox"
+cat > "$home/state/inbox/1700000001-AbCdEf.note" <<'EOF'
+id=1700000001-AbCdEf
+at=2026-12-16T00:00:00Z
+source=text
+announce_marker=1
+--
+repaired note body
+EOF
+PATH="$orca_dir/bin:$PATH" FM_ORCA_BIN="$orca_dir/bin/orca" \
+  run_inbox "$home" announce 1700000001-AbCdEf >/dev/null \
+  || fail "announce failed on unwatched remote orca seat"
+assert_equals "1" "$(grep -c 'terminal send' "$orca_dir/orca.log" || true)" \
+  "announce on unwatched remote orca seat must ring the doorbell"
+pass "announce rings unwatched remote Orca seat"
+
+# 8. Unwatched idle remote Herdr seat also receives a drain doorbell.
+# shellcheck source=tests/remote-herdr-fixture.sh
+. "$ROOT/tests/remote-herdr-fixture.sh"
+home=$(make_home remote-herdr-idle)
+herdr_dir="$TMP_ROOT/herdr-idle"
+mkdir -p "$herdr_dir" "$home/state/parent-route"
+install_remote_herdr_fixture "$herdr_dir" "$herdr_dir/state.json" "$herdr_dir/herdr.log" "$herdr_dir/send.fail" "$herdr_dir/herdr.sock"
+cat > "$herdr_dir/state.json" <<EOF
+{"next":3,"workspaces":[{"workspace_id":"w1","label":"fm-rherdr","cwd":"$home"}],"tabs":[{"tab_id":"w1:t2","label":"1","workspace_id":"w1","pane_id":"w1:p2","cwd":"$home"}],"typed":{"w1:p2":true},"working":{}}
+EOF
+printf 'rherdr\n' > "$home/.fm-secondmate-home"
+cat > "$home/state/parent-route/rherdr.meta" <<EOF
+window=fm-remote:w1:p2
+endpoint_task_id=rherdr
+worktree=$home
+project=$home
+harness=claude
+kind=secondmate
+mode=secondmate
+backend=herdr
+herdr_session=fm-remote
+herdr_workspace_id=w1
+herdr_tab_id=w1:t2
+herdr_pane_id=w1:p2
+home=$home
+busy_gen=g1
+EOF
+printf 'g1\n' > "$home/state/parent-route/rherdr.busy-gen"
+printf 'v1 gen=g1 seq=1 state=idle source=claude-hook event=stop ts=%s\n' "$(date +%s)" \
+  > "$home/state/parent-route/rherdr.busy-state"
+PATH="$herdr_dir/bin:$PATH" FM_HERDR_BIN="$herdr_dir/bin/herdr" \
+  run_inbox "$home" note "wake idle remote herdr seat" >/dev/null \
+  || fail "note failed on unwatched remote herdr seat"
+assert_contains "$(cat "$herdr_dir/herdr.log")" "pane send-text" \
+  "unwatched idle remote herdr seat must receive a pane send-text doorbell"
+assert_present "$home/state/parent-route/rherdr.inbox/001.msg" \
+  "unwatched idle remote herdr seat must receive a drain steer record"
+pass "unwatched idle remote Herdr seat receives drain doorbell"

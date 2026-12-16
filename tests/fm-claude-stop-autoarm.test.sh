@@ -761,6 +761,104 @@ test_arms_for_registered_custom_check_without_inflight() {
   pass "auto-arm: a registered custom check arms the cycle even with no tasks in flight"
 }
 
+test_arms_for_pending_wake_queue_and_retires_successor_when_drained() {
+  local dir out status succ_pid host_pid host_ident i
+  dir=$(make_primary_dir "$TMP_ROOT/queue-need-and-retire")
+  printf '1700000000\t1\tcheck\tinbox:1\tcheck: captain inbox note 1 - handover\n' > "$dir/state/.wake-queue"
+  : > "$dir/state/successor-park"
+  write_arm_fixture "$dir" actionable
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "a pending wake-queue row must arm and rewake even with zero tasks in flight"
+  [ -e "$dir/state/arm-ran" ] || fail "hook did not arm for the pending wake-queue row"
+  assert_present "$dir/state/.claude-autoarm-successor-left" \
+    "handling successor must be recorded so the next idle Stop can retire it"
+  succ_pid=$(cut -f1 "$dir/state/.claude-autoarm-successor-left")
+  kill -0 "$succ_pid" 2>/dev/null || fail "parked handling successor $succ_pid should still be alive before drain"
+
+  # After the handling turn drains and acks the wake queue, supervision need
+  # returns to false; the next Stop must retire the detached handling successor
+  # instead of leaving an unowned watcher behind.
+  : > "$dir/state/.wake-queue"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "next Stop after queue drain must exit 0 cleanly"
+  for i in $(seq 1 30); do
+    kill -0 "$succ_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -0 "$succ_pid" 2>/dev/null; then
+    kill -KILL "$succ_pid" 2>/dev/null || true
+    fail "leftover handling successor pid=$succ_pid survived idle Stop after queue drain"
+  fi
+  assert_absent "$dir/state/.claude-autoarm-successor-left" \
+    "successor record must be removed after retirement"
+
+  # Also verify retirement of a supervision-host left successor (.supervision-host-left).
+  sleep 30 &
+  host_pid=$!
+  host_ident=$(FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-supervision-engine-lib.sh" && _fm_engine_identity "$2"' _ "$ROOT" "$host_pid")
+  printf '%s\t%s\n' "$host_pid" "$host_ident" > "$dir/state/.supervision-host-left"
+  printf 'left-output\n' > "$dir/state/.supervision-host-left.$host_pid.out"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "idle Stop must exit 0 after retiring .supervision-host-left"
+  for i in $(seq 1 30); do
+    kill -0 "$host_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -0 "$host_pid" 2>/dev/null; then
+    kill -KILL "$host_pid" 2>/dev/null || true
+    fail "supervision-host left successor pid=$host_pid survived idle Stop"
+  fi
+  assert_absent "$dir/state/.supervision-host-left" \
+    ".supervision-host-left must be removed after retirement"
+  assert_absent "$dir/state/.supervision-host-left.$host_pid.out" \
+    "left successor output capture must be cleaned up"
+
+  # Malformed or empty left-successor records (including trailing empty fields
+  # or extra lines) must fail closed and never kill a live recorded or unrelated
+  # process.
+  mkdir -p "$dir/state/.watch.lock"
+  sleep 30 &
+  local watch_pid=$!
+  local watch_ident watch_eng_ident
+  watch_ident=$(FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1/bin/fm-wake-lib.sh" && fm_pid_identity "$2"' _ "$ROOT" "$watch_pid")
+  watch_eng_ident=$(FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-supervision-engine-lib.sh" && _fm_engine_identity "$2"' _ "$ROOT" "$watch_pid")
+  printf '%s\n' "$watch_pid" > "$dir/state/.watch.lock/pid"
+  printf '%s\n' "$dir" > "$dir/state/.watch.lock/fm-home"
+  printf '%s\n' "$dir/bin/fm-watch.sh" > "$dir/state/.watch.lock/watcher-path"
+  printf '%s\n' "$watch_ident" > "$dir/state/.watch.lock/pid-identity"
+  touch "$dir/state/.last-watcher-beat"
+  : > "$dir/state/.claude-autoarm-successor-left"
+  printf 'not-a-pid\tgarbage\n' > "$dir/state/.supervision-host-left"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "idle Stop with empty/nonnumeric left records must still exit 0"
+  kill -0 "$watch_pid" 2>/dev/null \
+    || fail "empty/nonnumeric left-successor records must never kill an unrelated live watcher"
+  # Trailing empty tab and extra trailing lines must also be refused even when
+  # pid and identity match a live process.
+  printf '%s\t%s\t\n' "$watch_pid" "$watch_eng_ident" > "$dir/state/.claude-autoarm-successor-left"
+  printf '%s\t%s\ngarbage\n' "$watch_pid" "$watch_eng_ident" > "$dir/state/.supervision-host-left"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "idle Stop with trailing-tab or multi-line left records must still exit 0"
+  kill -0 "$watch_pid" 2>/dev/null \
+    || fail "trailing-tab or multi-line left-successor records must never signal the recorded pid"
+  assert_present "$dir/state/.claude-autoarm-successor-left" \
+    "malformed trailing-tab record must stay refused rather than removed"
+  assert_present "$dir/state/.supervision-host-left" \
+    "malformed multi-line record must stay refused rather than removed"
+  # Trailing NUL bytes dropped by bash read must also be refused.
+  printf '%s\t%s\n\0' "$watch_pid" "$watch_eng_ident" > "$dir/state/.claude-autoarm-successor-left"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "idle Stop with NUL-tailed left record must still exit 0"
+  kill -0 "$watch_pid" 2>/dev/null \
+    || fail "NUL-tailed left-successor record must never signal the recorded pid"
+  assert_present "$dir/state/.claude-autoarm-successor-left" \
+    "malformed NUL-tailed record must stay refused rather than removed"
+  kill "$watch_pid" 2>/dev/null || true
+  wait "$watch_pid" 2>/dev/null || true
+  rm -rf "$dir/state/.watch.lock" "$dir/state/.claude-autoarm-successor-left" "$dir/state/.supervision-host-left"
+  pass "auto-arm: pending wake queue arms with zero tasks and next idle Stop retires any left handling successor"
+}
+
 test_single_flight_admits_exactly_one_owner() {
   local dir rc1 rc2 count
   dir=$(make_primary_dir "$TMP_ROOT/single-flight")
@@ -1923,6 +2021,7 @@ test_positive_recovery_budget_contention_preserves_episode
 test_owner_mutex_contention_preserves_failure_episode_reset
 test_arms_for_x_mode_poll_need_without_inflight
 test_arms_for_registered_custom_check_without_inflight
+test_arms_for_pending_wake_queue_and_retires_successor_when_drained
 test_single_flight_admits_exactly_one_owner
 test_term_mid_arm_commits_failure_and_rewakes
 test_abandoned_owner_claim_is_reclaimed_and_rearms

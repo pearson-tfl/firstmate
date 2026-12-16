@@ -35,7 +35,7 @@ The turn-end guard closes the remaining gap at the primary's own turn boundary.
 
 The guard acts at that boundary when both of these hold:
 
-- Work, a process-event source, a registered custom check, or Relay polling needs supervision.
+- Work, a process-event source, a registered custom check, Relay polling, or unread rows in `state/.wake-queue` need supervision.
 - No identity-matched watcher has a fresh beacon.
 
 The beacon is `state/.last-watcher-beat`, which `bin/fm-watch.sh` touches every cycle, as [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) describes.
@@ -79,6 +79,7 @@ These sources also count toward supervision need:
 - Registered `state/procevent/*.source` records require supervision even though they have no task metadata.
 - Every mode treats `state/x-watch.check.sh` as supervision need, so Relay polling remains guarded without an in-flight task.
 - A custom check registered with `bin/fm-check-register.sh` counts the same way, so an operator's home-level poll keeps running after the last task is torn down.
+- Unread rows in `state/.wake-queue` also count as supervision need at the turn boundary so a note or check appended mid-turn wakes a zero-task seat instead of stranding until a later turn; the mid-turn pull guard (`bin/fm-guard.sh`) still warns to drain those rows without raising a `WATCHER DOWN` banner when no ongoing task, source, custom check, or Relay poll needs a watcher.
 
 The default cross-harness mode exits silently with no supervision need.
 
@@ -228,12 +229,15 @@ A fixed 300-second grace default stops correctly bounding staleness once a home'
 A perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition.
 That is exactly what a long-poll home (`FM_POLL=300`) hit against the Claude Stop-hook auto-arm (`bin/fm-claude-stop-autoarm.sh`).
 
-Two readers derive their default grace from the configured poll instead of a bare constant:
+Five direct readers derive their default grace from the configured poll instead of a bare constant:
 
-- That hook.
+- That hook (`bin/fm-claude-stop-autoarm.sh`).
 - `bin/fm-watch.sh`'s own pre-acquisition staleness check (the "lock held by live pid but heartbeat is stale" refusal).
+- `bin/fm-supervision-host.sh`'s watcher-health checks.
+- `bin/fm-supervision-handoff.sh`'s acknowledged hand-back watcher-health checks.
+- `bin/fm-inbox.sh`'s post-announce watcher-health check (`wake_home_after_announce`, which decides whether a live watcher already owns the wake before falling back to a remote secondmate's host-local doorbell).
 
-Both use `max(300, FM_POLL + 60)`.
+All five use `max(300, FM_POLL + 60)`.
 The default never drops below the historical 300-second floor for the common short-poll case, but grows with the poll cadence once that cadence would otherwise outrun it.
 `fm_poll_derived_grace` in `bin/fm-wake-lib.sh` is the single owner of that formula.
 

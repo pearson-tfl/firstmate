@@ -4095,6 +4095,41 @@ watcher_stop_signals() {
   trap 'exit 1' INT
 }
 
+WATCHER_WAKE_SIGNAL=0
+WATCHER_WAKE_INTERRUPTIBLE=0
+FM_SLEEP_PID=
+
+# Wake-queue writers (fm-inbox.sh, fm_wake_append) send SIGUSR1 only after this
+# watcher publishes wake-signal=USR1 under its lock. Keep the trap handler
+# registered by a single function name (no quotes or subshells in the trap
+# string) so bash 5.2's pending-trap parser bug cannot drop it.
+# shellcheck disable=SC2329 # Invoked indirectly by the USR1 signal trap.
+watcher_on_usr1() {
+  WATCHER_WAKE_SIGNAL=1
+  if [ "${WATCHER_WAKE_INTERRUPTIBLE:-0}" -eq 1 ] && [ -n "${FM_SLEEP_PID:-}" ]; then
+    kill -TERM "$FM_SLEEP_PID" 2>/dev/null || true
+  fi
+}
+
+watcher_sleep_interruptible() {  # <seconds>
+  local secs=$1
+  [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 0 ] || return 0
+  WATCHER_WAKE_INTERRUPTIBLE=1
+  { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
+  FM_SLEEP_PID=$!
+  if [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 0 ]; then
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+  fi
+  WATCHER_WAKE_INTERRUPTIBLE=0
+  if [ -n "${FM_SLEEP_PID:-}" ]; then
+    if kill -0 "$FM_SLEEP_PID" 2>/dev/null; then
+      kill -TERM "$FM_SLEEP_PID" 2>/dev/null || true
+      wait "$FM_SLEEP_PID" 2>/dev/null || true
+    fi
+    FM_SLEEP_PID=
+  fi
+}
+
 run_check_capture() {
   local pgid
   fm_check_output_cleanup
@@ -4119,7 +4154,11 @@ run_check_capture() {
     fm_check_output_cleanup
     return 1
   fi
-  wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || true
+  while :; do
+    wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || true
+    kill -0 "$FM_ACTIVE_CHECK_PID" 2>/dev/null || break
+    [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ] || break
+  done
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || return 1
   FM_CHECK_RESULT=$(cat "$FM_CHECK_OUTPUT" 2>/dev/null || true)
@@ -4165,8 +4204,24 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "${WATCHER_WAKE_INTERRUPTIBLE:-0}" -eq 1 ] && [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ]; then
+    fm_active_check_stop 2>/dev/null || { fm_capture_output_cleanup; return 2; }
+    fm_capture_output_cleanup
+    return 1
+  fi
+  while :; do
+    rc=0
+    wait "$FM_ACTIVE_CHECK_PID" || rc=$?
+    if [ "${WATCHER_WAKE_INTERRUPTIBLE:-0}" -eq 1 ] && [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ]; then
+      fm_active_check_stop 2>/dev/null || { fm_capture_output_cleanup; return 2; }
+      fm_capture_output_cleanup
+      return 1
+    fi
+    if [ "$rc" -gt 128 ] && [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ] && kill -0 "$FM_ACTIVE_CHECK_PID" 2>/dev/null; then
+      continue
+    fi
+    break
+  done
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
   WATCHER_CAPTURE=$(cat "$FM_CAPTURE_OUTPUT" 2>/dev/null || true)
@@ -4400,7 +4455,7 @@ event_wait_or_sleep() {
 
   if [ "${#windows[@]}" -eq 0 ]; then
     watch_poll_wait_next
-    sleep "$WATCH_POLL_WAIT"
+    watcher_sleep_interruptible "$WATCH_POLL_WAIT"
     return
   fi
 
@@ -4416,19 +4471,26 @@ event_wait_or_sleep() {
     _event_cap_fails=0
   fi
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    watcher_sleep_interruptible "$POLL"
     return
   fi
 
+  [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 0 ] || return
   # Waited, never $(...): this blocks up to POLL, and bash 3.2 would hold a stop
   # signal for all of it (watcher_waited).
   fm_wait_tmp_cleanup
   WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
+  WATCHER_WAKE_INTERRUPTIBLE=1
   TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
     fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
   rc=$?
+  WATCHER_WAKE_INTERRUPTIBLE=0
   rec=$WATCHER_CAPTURE
   fm_wait_tmp_cleanup
+  if [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ]; then
+    _event_cap_fails=0
+    return
+  fi
   case "$rc" in
     0)
       _event_cap_fails=0
@@ -4440,7 +4502,7 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      watcher_sleep_interruptible "$POLL"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4669,6 +4731,12 @@ pr_poll_publish_release() {
 
 watcher_cleanup() {
   local cleanup_status=0 owns_lock=0 transition=release-lock
+  trap - USR1
+  if [ -n "${FM_SLEEP_PID:-}" ]; then
+    kill -TERM "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+  fi
   pr_poll_publish_release || cleanup_status=1
   pr_poll_control_release || cleanup_status=1
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
@@ -4696,6 +4764,7 @@ watcher_cleanup() {
 }
 trap watcher_cleanup EXIT
 watcher_stop_signals
+trap watcher_on_usr1 USR1
 # This watcher's own pid, as recorded in the lock by fm_lock_claim (which writes
 # ${BASHPID:-$$} from this same main shell). Read directly, never via a command
 # substitution, so it matches the stored holder pid for the self-eviction check.
@@ -4706,6 +4775,7 @@ printf '%s\n' "$WATCH_PATH" > "$WATCH_LOCK/watcher-path" || true
 FM_WATCH_DELIVERY_PID=$WATCHER_PID
 FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
 printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null || true
+printf 'USR1\n' > "$WATCH_LOCK/wake-signal" 2>/dev/null || true
 
 [ -e "$STATE/.last-heartbeat" ] || touch "$STATE/.last-heartbeat"
 
@@ -5126,7 +5196,14 @@ EOF
   pending=${SCAN_SIGNALS_OUT%$'\n'}
   if [ -n "$pending" ]; then
     WATCH_POLL_CHANGED=1
-    sleep "$SIGNAL_GRACE"
+    WATCHER_WAKE_SIGNAL=0
+    procevent_surface_queued
+    resurface_after_downtime
+    watcher_sleep_interruptible "$SIGNAL_GRACE"
+    if [ "${WATCHER_WAKE_SIGNAL:-0}" -eq 1 ]; then
+      procevent_surface_queued
+      resurface_after_downtime
+    fi
     scan_signals_to
     [ -z "$SCAN_SIGNALS_OUT" ] || pending=$pending$'\n'${SCAN_SIGNALS_OUT%$'\n'}
     # The final coalesced signal set is the watcher-carried status-change
@@ -5589,7 +5666,14 @@ EOF
     fi
   fi
 
+  # Recheck durable wake arrivals from mid-poll right before entering the
+  # interruptible terminal wait, clearing the wake flag first so a SIGUSR1
+  # arriving after the check still breaks out of the wait immediately.
+  WATCHER_WAKE_SIGNAL=0
+  procevent_surface_queued
+  resurface_after_downtime
+
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr, rex),
-  # else the blind poll sleep. See event_wait_or_sleep.
+  # else the interruptible poll sleep. See event_wait_or_sleep.
   event_wait_or_sleep
 done
