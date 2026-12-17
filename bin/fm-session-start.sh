@@ -853,8 +853,8 @@ print_meta_summary() {
   printf '\n'
 }
 
-# fm_session_start_endpoint_read <backend> <target> [expected-label]: ONE
-# bounded, crash-isolated endpoint-liveness read. The read runs in its own
+# fm_session_start_endpoint_read <backend> <target> [expected-label] [remote-id]:
+# ONE bounded, crash-isolated endpoint-liveness read. The read runs in its own
 # bash under fm_run_timed's bound instead of in this digest process, because
 # a per-task backend liveness read that dies mid-read would otherwise take
 # every later stage with it. Isolation turns any death, hang, or nonzero
@@ -864,20 +864,39 @@ print_meta_summary() {
 # A remote secondmate (its meta records remote_host=) is read on its own host
 # through fm_backend_remote_endpoint_state instead: exit 0 alive, 1 when the
 # host itself says dead or missing, 2 when the host or endpoint gave no verdict.
+# For a remote read, fm_backend_remote_endpoint_state owns the per-call timeout
+# (clamped to ENDPOINT_TIMEOUT) so it reaps its ssh process group cleanly before
+# returning, while the outer fm_run_timed stays above its KILL grace as a
+# crash/hang backstop for the child bash.
 fm_session_start_endpoint_read() {  # <backend> <target> [expected-label] [remote-id]
-  local backend=$1 target=$2 label=${3:-} remote_id=${4:-}
-  # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
-  fm_run_timed "$ENDPOINT_TIMEOUT" env FM_HOME="$FM_HOME" bash -c '
-    . "$1"
-    if [ -n "$5" ]; then
-      case "$(fm_backend_remote_endpoint_state "$5")" in
+  local backend=$1 target=$2 label=${3:-} remote_id=${4:-} remote_bound
+  if [ -n "$remote_id" ]; then
+    remote_bound=$ENDPOINT_TIMEOUT
+    case "${FM_BACKEND_REMOTE_STATE_TIMEOUT:-}" in
+      ''|0*|*[!0-9]*) ;;
+      *)
+        if [ "$FM_BACKEND_REMOTE_STATE_TIMEOUT" -lt "$remote_bound" ] 2>/dev/null; then
+          remote_bound=$FM_BACKEND_REMOTE_STATE_TIMEOUT
+        fi
+        ;;
+    esac
+    # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
+    fm_run_timed "$((remote_bound + 3))" env FM_HOME="$FM_HOME" \
+      FM_BACKEND_REMOTE_STATE_TIMEOUT="$remote_bound" bash -c '
+      . "$1"
+      case "$(fm_backend_remote_endpoint_state "$2")" in
         alive) exit 0 ;;
         dead|missing) exit 1 ;;
         *) exit 2 ;;
       esac
-    fi
+    ' _ "$SCRIPT_DIR/fm-backend.sh" "$remote_id"
+    return $?
+  fi
+  # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
+  fm_run_timed "$ENDPOINT_TIMEOUT" env FM_HOME="$FM_HOME" bash -c '
+    . "$1"
     fm_backend_target_exists "$2" "$3" "$4"
-  ' _ "$SCRIPT_DIR/fm-backend.sh" "$backend" "$target" "$label" "$remote_id"
+  ' _ "$SCRIPT_DIR/fm-backend.sh" "$backend" "$target" "$label"
 }
 
 hash_file_sha256() {

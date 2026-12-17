@@ -1381,15 +1381,34 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 # fm_backend_remote_endpoint_state <id>: print a remote secondmate's endpoint
 # state as its own host reports it (the last line of
 # fm-remote-secondmate-control.sh state over bin/fm-on.sh, e.g. alive, dead, or
-# missing), or nothing when the host is unreachable or the read failed. A
-# remote mate's recorded window names a pane on that host, so
-# fm_backend_target_exists can never see it locally. Empty output is NOT proof
-# of death: only the host's own dead/missing verdict says the endpoint is gone.
-# fm-crew-state.sh and the session-start digest both read remote liveness here.
+# missing), or nothing when the host is unreachable, the read times out, or the
+# read fails. Bounded by FM_BACKEND_REMOTE_STATE_TIMEOUT seconds (default 15s;
+# positive integer, non-positive or invalid values fall back to 15s) through
+# fm_run_timed (bin/fm-timeout-lib.sh), which kills the ssh process group on
+# timeout so a stalled remote state call cannot hang the caller or leave a
+# stray ssh process behind. A remote mate's recorded window names a pane on
+# that host, so fm_backend_target_exists can never see it locally. Empty output
+# is NOT proof of death: only the host's own dead/missing verdict says the
+# endpoint is gone. fm-crew-state.sh and the session-start digest both read
+# remote liveness here.
 fm_backend_remote_endpoint_state() {  # <id>
-  local out
-  out=$(FM_HOME="$FM_HOME" "$FM_BACKEND_LIB_DIR/fm-on.sh" "$1" \
-    fm-remote-secondmate-control.sh state "$1" < /dev/null 2>/dev/null) || out=
+  local out bound=${FM_BACKEND_REMOTE_STATE_TIMEOUT:-15} nounset=off
+  case "$bound" in ''|0*|*[!0-9]*) bound=15 ;; esac
+  [ "$bound" -gt 0 ] 2>/dev/null || bound=15
+  if ! declare -F fm_run_timed >/dev/null 2>&1; then
+    case $- in *u*) nounset=on ;; esac
+    # shellcheck source=bin/fm-timeout-lib.sh
+    if ! . "$FM_BACKEND_LIB_DIR/fm-timeout-lib.sh" 2>/dev/null; then
+      [ "$nounset" = on ] || set +u
+      return 0
+    fi
+    [ "$nounset" = on ] || set +u
+  fi
+  out=$(
+    export FM_HOME
+    fm_run_timed "$bound" "$FM_BACKEND_LIB_DIR/fm-on.sh" "$1" \
+      fm-remote-secondmate-control.sh state "$1" < /dev/null 2>/dev/null
+  ) || out=
   printf '%s\n' "$out" | tail -1
 }
 

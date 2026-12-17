@@ -51,6 +51,8 @@ set -u
 . "$ROOT/bin/fm-classify-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-pr-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 CREW_STATE="$ROOT/bin/fm-crew-state.sh"
 TMP_ROOT=$(fm_test_tmproot fm-crew-state)
@@ -3620,6 +3622,159 @@ test_remote_dead_reports_remote_verdict() {
   pass "fm-crew-state remote: the remote host's own dead verdict is reported truthfully"
 }
 
+assert_pid_gone() {  # <pid> <label>
+  local pid=$1 label=$2 i=0
+  [ -n "$pid" ] || fail "$label: expected recorded pid"
+  while [ "$i" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+    fail "$label: stray process pid=$pid still alive after timeout"
+  fi
+}
+
+write_stalling_fake_ssh() {  # <fake-ssh-path> <pid-file> <child-pid-file> <stall-secs> [partial-stdout]
+  local path=$1 pid_file=$2 child_pid_file=$3 stall_secs=$4 partial=${5:-}
+  cat > "$path" <<SH
+#!/usr/bin/env bash
+trap '' TERM
+printf '%s\n' "\$\$" > "$pid_file"
+${partial:+printf '%s\n' "$partial"}
+sleep "$stall_secs" &
+printf '%s\n' "\$!" > "$child_pid_file"
+wait
+SH
+  chmod +x "$path"
+}
+
+test_remote_stall_is_bounded_unknown_remote_no_stray_ssh() {
+  reset_fakes
+  local d out rc start elapsed ssh_pid child_pid
+  d=$(setup_remote_case remote-stall)
+  make_fakebin "$d" >/dev/null
+  printf 'working: refactoring the quota adapter\n' > "$d/state/rsm.status"
+  write_stalling_fake_ssh "$d/fakebin/fake-ssh" "$d/ssh.pid" "$d/ssh-child.pid" 30 alive
+
+  start=$SECONDS
+  rc=0
+  out=$(fm_run_timed 10 env \
+    PATH="$d/fakebin:$PATH" \
+    FM_HOME="$d" \
+    FM_STATE_OVERRIDE="$d/state" \
+    FM_SSH_BIN="$d/fakebin/fake-ssh" \
+    FM_BACKEND_REMOTE_STATE_TIMEOUT=2 \
+    "$CREW_STATE" rsm) || rc=$?
+  elapsed=$((SECONDS - start))
+
+  ssh_pid=$(cat "$d/ssh.pid" 2>/dev/null || true)
+  child_pid=$(cat "$d/ssh-child.pid" 2>/dev/null || true)
+  if [ "$rc" -ne 0 ]; then
+    [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true
+    [ -z "$ssh_pid" ] || kill -9 "$ssh_pid" 2>/dev/null || true
+    fail "stalled remote state read did not return within bound (rc=$rc elapsed=${elapsed}s out=$out)"
+  fi
+  [ "$elapsed" -lt 9 ] || fail "stalled remote state read exceeded configured bound (elapsed=${elapsed}s)"
+  assert_contains "$out" "state: unknown" "timed-out remote read reports unknown state"
+  assert_contains "$out" "source: remote-endpoint" "timed-out remote read keeps remote-endpoint source"
+  assert_contains "$out" "unknown-remote" "timed-out remote read uses existing unknown-remote vocabulary"
+  assert_contains "$out" "not proof of death" "timed-out remote read must not read as dead"
+  assert_not_contains "$out" "remote endpoint dead" "timed-out remote read must never claim dead"
+  assert_not_contains "$out" "remote endpoint alive" "partial stdout before stall must not read alive"
+  assert_not_contains "$out" "state: working" "partial stdout before stall must not fall through to status-log"
+  assert_pid_gone "$ssh_pid" "stalling ssh wrapper"
+  assert_pid_gone "$child_pid" "stalling ssh child"
+  pass "fm-crew-state remote: stalled read times out to unknown-remote, drops partial output, and reaps ssh"
+}
+
+test_remote_stall_bash_fallback_reaps_ssh() {
+  reset_fakes
+  local d out rc ssh_pid child_pid
+  d=$(setup_remote_case remote-stall-bash)
+  make_fakebin "$d" >/dev/null
+  write_stalling_fake_ssh "$d/fakebin/fake-ssh" "$d/ssh.pid" "$d/ssh-child.pid" 30
+
+  rc=0
+  out=$(fm_run_timed 10 env \
+    PATH="$d/fakebin:$PATH" \
+    FM_HOME="$d" \
+    FM_STATE_OVERRIDE="$d/state" \
+    FM_SSH_BIN="$d/fakebin/fake-ssh" \
+    FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
+    FM_BACKEND_REMOTE_STATE_TIMEOUT=2 \
+    "$CREW_STATE" rsm) || rc=$?
+
+  ssh_pid=$(cat "$d/ssh.pid" 2>/dev/null || true)
+  child_pid=$(cat "$d/ssh-child.pid" 2>/dev/null || true)
+  if [ "$rc" -ne 0 ]; then
+    [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true
+    [ -z "$ssh_pid" ] || kill -9 "$ssh_pid" 2>/dev/null || true
+    fail "bash-fallback remote state read did not return within bound (rc=$rc out=$out)"
+  fi
+  assert_contains "$out" "state: unknown" "bash fallback reports unknown state"
+  assert_contains "$out" "unknown-remote" "bash fallback reports unknown-remote"
+  assert_pid_gone "$ssh_pid" "bash fallback ssh wrapper"
+  assert_pid_gone "$child_pid" "bash fallback ssh child"
+  pass "fm-crew-state remote: bash timeout fallback bounds stalled read and reaps ssh"
+}
+
+test_remote_invalid_timeout_falls_back_to_default_bound() {
+  reset_fakes
+  local d out rc start elapsed ssh_pid child_pid
+  d=$(setup_remote_case remote-invalid-timeout)
+  make_fakebin "$d" >/dev/null
+  write_stalling_fake_ssh "$d/fakebin/fake-ssh" "$d/ssh.pid" "$d/ssh-child.pid" 45
+
+  start=$SECONDS
+  rc=0
+  out=$(fm_run_timed 25 env \
+    PATH="$d/fakebin:$PATH" \
+    FM_HOME="$d" \
+    FM_STATE_OVERRIDE="$d/state" \
+    FM_SSH_BIN="$d/fakebin/fake-ssh" \
+    FM_BACKEND_REMOTE_STATE_TIMEOUT=00 \
+    "$CREW_STATE" rsm) || rc=$?
+  elapsed=$((SECONDS - start))
+
+  ssh_pid=$(cat "$d/ssh.pid" 2>/dev/null || true)
+  child_pid=$(cat "$d/ssh-child.pid" 2>/dev/null || true)
+  if [ "$rc" -ne 0 ]; then
+    [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true
+    [ -z "$ssh_pid" ] || kill -9 "$ssh_pid" 2>/dev/null || true
+    fail "padded-zero remote timeout disabled the default bound (rc=$rc elapsed=${elapsed}s out=$out)"
+  fi
+  [ "$elapsed" -ge 10 ] || fail "padded-zero remote timeout did not fall back to the 15s default (elapsed=${elapsed}s)"
+  [ "$elapsed" -lt 23 ] || fail "default remote timeout took too long (elapsed=${elapsed}s)"
+  assert_contains "$out" "state: unknown" "default bound timeout reports unknown state"
+  assert_contains "$out" "unknown-remote" "default bound timeout reports unknown-remote"
+  assert_pid_gone "$ssh_pid" "default bound ssh wrapper"
+  assert_pid_gone "$child_pid" "default bound ssh child"
+  pass "fm-crew-state remote: padded-zero timeout falls back to the 15s default bound and reaps ssh"
+}
+
+test_remote_slow_within_bound_still_reads_real_state() {
+  reset_fakes
+  local d out rc
+  d=$(setup_remote_case remote-slow-ok)
+  make_fakebin "$d" >/dev/null
+  printf 'working: steady progress\n' > "$d/state/rsm.status"
+  cat > "$d/fakebin/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+sleep 1
+printf 'alive\n'
+SH
+  chmod +x "$d/fakebin/fake-ssh"
+
+  rc=0
+  out=$(FM_BACKEND_REMOTE_STATE_TIMEOUT=5 run_remote_crew_state "$d" rsm) || rc=$?
+  expect_code 0 "$rc" "slow healthy remote read within bound exits 0"
+  assert_contains "$out" "state: working" "slow healthy remote read within bound reports working"
+  assert_contains "$out" "remote endpoint alive on remote-mac" "slow healthy remote read preserves alive verdict"
+  pass "fm-crew-state remote: slow healthy read within bound returns real state"
+}
+
 test_missing_meta() {
   reset_fakes
   local d; d=$(new_case nometa)
@@ -6303,6 +6458,10 @@ test_remote_alive_with_log_uses_status_log
 test_remote_alive_idle_is_healthy_not_gone
 test_remote_unreachable_is_unknown_remote_not_dead
 test_remote_dead_reports_remote_verdict
+test_remote_stall_is_bounded_unknown_remote_no_stray_ssh
+test_remote_stall_bash_fallback_reaps_ssh
+test_remote_invalid_timeout_falls_back_to_default_bound
+test_remote_slow_within_bound_still_reads_real_state
 test_missing_meta
 test_mismatched_state_override_is_ignored
 test_matched_state_override_is_honoured

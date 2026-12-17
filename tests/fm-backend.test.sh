@@ -1402,6 +1402,68 @@ test_spawn_autodetect_nesting_resolves_tmux_silently() {
   pass "fm-spawn.sh: auto-detect resolves nested tmux-in-herdr to tmux and stays silent end to end"
 }
 
+test_remote_endpoint_state_lazy_loads_timeout_and_reaps_ssh() {
+  local dir out rc ssh_pid child_pid i=0
+  dir="$TMP_ROOT/remote-endpoint-state-bound"
+  mkdir -p "$dir/data" "$dir/fakebin"
+  printf -- '- rsm - remote test (host: remote-mac; root: /remote/root; home: /remote/home; scope: test; projects: alpha; added 2026-12-17)\n' \
+    > "$dir/data/secondmates.md"
+  cat > "$dir/fakebin/fake-ssh" <<SH
+#!/usr/bin/env bash
+case "\${FM_FAKE_MODE:-stall}" in
+  stall)
+    trap '' TERM
+    printf '%s\n' "\$\$" > "$dir/ssh.pid"
+    sleep 30 &
+    printf '%s\n' "\$!" > "$dir/ssh-child.pid"
+    wait
+    ;;
+  alive)
+    cat > /dev/null
+    printf 'preamble\nalive\n'
+    ;;
+esac
+SH
+  chmod +x "$dir/fakebin/fake-ssh"
+
+  # Source ONLY bin/fm-backend.sh with set +u active: fm_backend_remote_endpoint_state
+  # must lazily load fm-timeout-lib.sh without imposing set -u on the caller.
+  rc=0
+  out=$(bash -c '
+    set +u
+    . "$1/bin/fm-backend.sh"
+    FM_HOME=$2
+    FM_SSH_BIN=$3
+    FM_BACKEND_REMOTE_STATE_TIMEOUT=2
+    export FM_SSH_BIN FM_BACKEND_REMOTE_STATE_TIMEOUT
+    res=$(fm_backend_remote_endpoint_state rsm)
+    res_rc=$?
+    case $- in *u*) printf "NOUNSET_LEAKED\n"; exit 9 ;; esac
+    printf "rc=%s|res=%s\n" "$res_rc" "$res"
+  ' _ "$ROOT" "$dir" "$dir/fakebin/fake-ssh") || rc=$?
+  expect_code 0 "$rc" "direct fm_backend_remote_endpoint_state call should succeed with set +u preserved (out=$out)"
+  [ "$out" = "rc=0|res=" ] || fail "timed-out fm_backend_remote_endpoint_state should return empty output with rc=0, got '$out'"
+
+  ssh_pid=$(cat "$dir/ssh.pid" 2>/dev/null || true)
+  child_pid=$(cat "$dir/ssh-child.pid" 2>/dev/null || true)
+  [ -n "$ssh_pid" ] || fail "expected fake-ssh pid to be recorded"
+  while [ "$i" -lt 10 ] && { kill -0 "$ssh_pid" 2>/dev/null || { [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; }; }; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if kill -0 "$ssh_pid" 2>/dev/null || { [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; }; then
+    [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true
+    kill -9 "$ssh_pid" 2>/dev/null || true
+    fail "direct fm_backend_remote_endpoint_state timeout left a stray ssh process (ssh=$ssh_pid child=$child_pid)"
+  fi
+
+  out=$(FM_HOME="$dir" FM_SSH_BIN="$dir/fakebin/fake-ssh" FM_FAKE_MODE=alive \
+    FM_BACKEND_REMOTE_STATE_TIMEOUT=5 fm_backend_remote_endpoint_state rsm)
+  [ "$out" = alive ] || fail "healthy fm_backend_remote_endpoint_state should still print the last line 'alive', got '$out'"
+
+  pass "fm_backend_remote_endpoint_state lazily loads fm-timeout-lib, preserves set +u, bounds stalls, and reaps ssh"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_STOCK_BASH=1 to run just the adapter
 # precheck pair. Adding another stock-bash case means adding it to this list,
 # not to ci.yml.
@@ -1452,3 +1514,4 @@ test_spawn_refuses_unknown_fm_backend_env
 test_spawn_default_backend_writes_no_meta_field
 test_spawn_explicit_backend_flag_beats_autodetect_herdr_env
 test_spawn_autodetect_nesting_resolves_tmux_silently
+test_remote_endpoint_state_lazy_loads_timeout_and_reaps_ssh

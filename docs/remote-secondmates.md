@@ -516,7 +516,8 @@ A fire-and-forget record, such as a reconcile ask, gets its single retry ring on
 ### Remote reads
 
 `fm-peek.sh` and `fm-crew-state.sh` route remote-secondmate reads to the endpoint's host instead of consulting local worktree or backend state.
-An unreachable or unreadable remote read is unknown, not evidence that the endpoint is dead.
+`fm_backend_remote_endpoint_state` in [`bin/fm-backend.sh`](../bin/fm-backend.sh) owns the caller timeout on remote state reads so a stalled probe cannot hang callers or leave a stray SSH process behind.
+An unreachable, timed-out, or unreadable remote read is unknown, not evidence that the endpoint is dead.
 
 ### Replies and the parent channel
 
