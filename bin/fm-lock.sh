@@ -379,28 +379,22 @@ publish_lock_receipt() {
 # candidate's kernel-read comm/argv/exe through the single owner
 # fm_harness_process_matches in bin/fm-session-lock-lib.sh with zero extra ps
 # calls.
-fm_unreadable_argv_ambiguous_comm() {  # <comm> [exe]
-  local comm=$1 exe=${2:-} base exe_base
-  [ -n "$comm" ] || return 0
-  base=$(basename -- "$comm")
+fm_unreadable_argv_ambiguous_base() {  # <name-or-path>
+  local base
+  base=$(basename -- "$1")
   base=${base#-}
   case "$base" in
     *[Nn][Oo][Dd][Ee]*|*[Pp][Yy][Tt][Hh][Oo][Nn]*|*[Bb][Uu][Nn]*|[Aa][Gg][Ee][Nn][Tt]|[Mm]ain[Tt]hread)
       return 0 ;;
   esac
-  if [[ "$base" =~ ^[vV]?[0-9]+\.[0-9]+ ]]; then
-    return 0
-  fi
-  if [ -n "$exe" ]; then
-    exe_base=$(basename -- "$exe")
-    case "$exe_base" in
-      *[Nn][Oo][Dd][Ee]*|*[Pp][Yy][Tt][Hh][Oo][Nn]*|*[Bb][Uu][Nn]*|[Aa][Gg][Ee][Nn][Tt]|[Mm]ain[Tt]hread)
-        return 0 ;;
-    esac
-    if [[ "$exe_base" =~ ^[vV]?[0-9]+\.[0-9]+ ]]; then
-      return 0
-    fi
-  fi
+  [[ "$base" =~ ^[vV]?[0-9]+\.[0-9]+ ]]
+}
+
+fm_unreadable_argv_ambiguous_comm() {  # <comm> [exe]
+  local comm=$1 exe=${2:-}
+  [ -n "$comm" ] || return 0
+  fm_unreadable_argv_ambiguous_base "$comm" && return 0
+  [ -n "$exe" ] && fm_unreadable_argv_ambiguous_base "$exe" && return 0
   return 1
 }
 
@@ -605,21 +599,6 @@ def is_helper_subprocess(comm, argv):
     return False
 
 
-def state_for(pid, env):
-    if env.get('FM_STATE_OVERRIDE'):
-        return env['FM_STATE_OVERRIDE']
-    if env.get('FM_HOME'):
-        return os.path.join(env['FM_HOME'], 'state')
-    if env.get('FM_ROOT_OVERRIDE'):
-        return os.path.join(env['FM_ROOT_OVERRIDE'], 'state')
-    try:
-        return os.path.join(processes.cwd(pid), 'state')
-    except OSError:
-        if processes.kernel(pid) is None:
-            return ''
-        return None
-
-
 def cwd_matches_target(pid):
     if sys.platform != 'linux':
         return False
@@ -669,6 +648,20 @@ try:
         except OSError:
             return False
 
+    def state_for(pid, env):
+        if env.get('FM_STATE_OVERRIDE'):
+            return env['FM_STATE_OVERRIDE']
+        if env.get('FM_HOME'):
+            return os.path.join(env['FM_HOME'], 'state')
+        if env.get('FM_ROOT_OVERRIDE'):
+            return os.path.join(env['FM_ROOT_OVERRIDE'], 'state')
+        try:
+            return os.path.join(processes.cwd(pid), 'state')
+        except OSError:
+            if safe_kernel(pid) is None:
+                return ''
+            return None
+
     def read_proc_fields(pid, k):
         if sys.platform == 'linux':
             proc = Path('/proc') / str(pid)
@@ -691,10 +684,7 @@ try:
                     env = parse_linux_env(raw_env)
                 comm = kernel_comm(pid, '')
                 exe = kernel_exe(pid)
-                try:
-                    after = safe_kernel(pid)
-                except OSError:
-                    after = None
+                after = safe_kernel(pid)
                 if not after or not processes.same(k, after):
                     return None
                 # On Linux, a process in do_exit() after exit_mm() or mid-execve
@@ -716,10 +706,7 @@ try:
                     return None
                 return argv, env, exe, comm
             except OSError as err:
-                try:
-                    after = safe_kernel(pid)
-                except OSError:
-                    after = None
+                after = safe_kernel(pid)
                 if not after or not processes.same(k, after):
                     return None
                 if err.errno in (errno.EPERM, errno.EACCES):
@@ -730,10 +717,7 @@ try:
                     time.sleep(0.05)
         comm = kernel_comm(pid, '')
         exe = kernel_exe(pid)
-        try:
-            after = safe_kernel(pid)
-        except OSError:
-            after = None
+        after = safe_kernel(pid)
         if not after or not processes.same(k, after):
             return None
         return [], None, exe, comm
@@ -761,6 +745,9 @@ try:
         return env
 
     def ancestor_fm_env(pid, k):
+        # Positive-only same-session ancestor attribution: can confirm an
+        # uninspectable harness belongs to target_state (to report its PID),
+        # never exonerate one (a child may unset FM_TASK_ID or change FM_HOME).
         cur_anc = k['ppid']
         seen_anc = {pid}
         hops = 0
@@ -785,10 +772,7 @@ try:
 
     def emit(tag, pid, k, argv, exe, comm, has_argv, cwd_in_home=False):
         if tag == 'UNATTRIBUTED':
-            try:
-                after = safe_kernel(pid)
-            except OSError:
-                after = None
+            after = safe_kernel(pid)
             if not after or not processes.same(k, after):
                 return
         comm_val = comm or (argv[0] if has_argv else exe)
@@ -844,11 +828,17 @@ try:
             if has_argv and is_helper_subprocess(comm_val, argv):
                 continue
             anc_env = ancestor_fm_env(pid, k)
-            if anc_env is None:
-                emit('UNATTRIBUTED', pid, k, argv, exe, comm, has_argv,
-                     cwd_in_home=(not has_argv and cwd_matches_target(pid)))
-                continue
-            env = anc_env
+            if anc_env and anc_env.get('FM_LOCK_HOLDER') and not anc_env.get('FM_TASK_ID'):
+                anc_state = state_for(pid, anc_env)
+                if anc_state == '':
+                    continue
+                if anc_state and same_folder(anc_state, target_state):
+                    emit('ITEM', pid, k, argv, exe, comm, has_argv,
+                         cwd_in_home=(not has_argv and cwd_matches_target(pid)))
+                    continue
+            emit('UNATTRIBUTED', pid, k, argv, exe, comm, has_argv,
+                 cwd_in_home=(not has_argv and cwd_matches_target(pid)))
+            continue
         if not env.get('FM_LOCK_HOLDER') or env.get('FM_TASK_ID'):
             continue
         state_path = state_for(pid, env)

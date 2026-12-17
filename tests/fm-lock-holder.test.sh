@@ -1369,6 +1369,56 @@ PY
       assert_contains "$out" "another live main pid" "ancestor-attributed ${mode} live harness must report live main pid on re-adoption"
       assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against attributed ${mode} harness changes nothing"
       fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} attributed harness"
+      # 5c. Same-session parent carries FM_TASK_ID while child harness clears it
+      #     and targets this home: ancestor FM_TASK_ID must NOT exonerate the
+      #     uninspectable harness.
+      env -u FM_LOCK_RECEIPT FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock FM_TASK_ID=worker-parent \
+        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-taskparent.ready" <<'PY' >/dev/null 2>&1 &
+import os, subprocess, sys
+os.setsid()
+child_env = dict(os.environ)
+child_env.pop("FM_TASK_ID", None)
+p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]], env=child_env)
+p.wait()
+PY
+      pid=$!
+      OWNER_PIDS+=("$pid")
+      wait_ready "$home/h-${mode}-taskparent.ready"
+      before=$(snapshot "$home")
+      out=$(claim "$home" pocock)
+      assert_contains "$out" "rc=1" "task-parent ${mode} live harness clearing FM_TASK_ID must refuse receipt-less acquire"
+      assert_contains "$out" "cannot verify no other live main exists" "task-parent ${mode} live harness must fail closed"
+      assert_equals "$before" "$(snapshot "$home")" "refused acquire against task-parent ${mode} harness changes nothing"
+      out=$(in_py_claude_session "$home" "rcpt-${mode}-tp" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+      assert_contains "$out" "rc=74" "task-parent ${mode} live harness clearing FM_TASK_ID must refuse receipt re-adoption"
+      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against task-parent ${mode} harness changes nothing"
+      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} task-parent harness"
+
+      # 5d. Same-session parent names another home while child harness overrides
+      #     FM_HOME to target home: ancestor other-home must NOT exonerate the
+      #     uninspectable harness.
+      local other_home
+      other_home=$(new_home "uninspectable-other-${mode}")
+      env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$other_home" FM_STATE_OVERRIDE="$other_home/state" FM_LOCK_HOLDER=other \
+        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-otherparent.ready" "$home" <<'PY' >/dev/null 2>&1 &
+import os, subprocess, sys
+os.setsid()
+child_env = dict(os.environ, FM_HOME=sys.argv[4], FM_STATE_OVERRIDE=os.path.join(sys.argv[4], "state"), FM_LOCK_HOLDER="pocock")
+p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]], env=child_env)
+p.wait()
+PY
+      pid=$!
+      OWNER_PIDS+=("$pid")
+      wait_ready "$home/h-${mode}-otherparent.ready"
+      before=$(snapshot "$home")
+      out=$(claim "$home" pocock)
+      assert_contains "$out" "rc=1" "other-home-parent ${mode} live harness targeting this home must refuse receipt-less acquire"
+      assert_contains "$out" "cannot verify no other live main exists" "other-home-parent ${mode} live harness must fail closed"
+      assert_equals "$before" "$(snapshot "$home")" "refused acquire against other-home-parent ${mode} harness changes nothing"
+      out=$(in_py_claude_session "$home" "rcpt-${mode}-op" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+      assert_contains "$out" "rc=74" "other-home-parent ${mode} live harness targeting this home must refuse receipt re-adoption"
+      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against other-home-parent ${mode} harness changes nothing"
+      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} other-home-parent harness"
     done
 
     # 6. Ambiguous empty-argv PR_SET_DUMPABLE=0 process (e.g., version-named
@@ -1399,6 +1449,51 @@ PY
     assert_contains "$out" "rc=1" "ambiguous version-named empty-argv nondumpable process must fail closed"
     assert_contains "$out" "cannot verify no other live main exists" "ambiguous refusal must report fail-closed verification"
     assert_equals "$before" "$(snapshot "$home")" "ambiguous refusal must change nothing"
+
+    # 7. An OSError during kernel identity recheck of a live main must fail
+    #    closed rather than treating the unreadable recheck as process exit.
+    local pysite="$home/fault-pysite"
+    mkdir -p "$pysite"
+    cat > "$pysite/sitecustomize.py" <<'PY'
+import os, sys
+bin_dir = os.environ.get('FM_FAULT_BIN_DIR')
+target_pid = int(os.environ.get('FM_FAULT_TARGET_PID', '0'))
+hit_file = os.environ.get('FM_FAULT_HIT_FILE')
+if bin_dir and target_pid:
+    sys.path.insert(0, bin_dir)
+    import fm_helm_process as _p
+    _orig = _p.kernel
+    _seen = [0]
+    def _wrapped(pid):
+        if int(pid) == target_pid:
+            _seen[0] += 1
+            if _seen[0] >= 2:
+                if hit_file:
+                    with open(hit_file, 'a') as fh:
+                        fh.write('hit\n')
+                raise OSError('injected unreadable kernel recheck')
+        return _orig(pid)
+    _p.kernel = _wrapped
+PY
+    main_pid=$(start_live_main "$home" "$home/recheck-fault.ready" -- FM_LOCK_HOLDER=pocock)
+    printf 'recheck-fault-session\n' > "$home/state/.lock-session"
+    before=$(snapshot "$home")
+    rm -f "$home/fault.hit"
+    out=$(in_home "$home" '"$LOCK_SH"; printf "rc=%s\n" "$?"' \
+      FM_LOCK_HOLDER=pocock PYTHONPATH="$pysite" FM_FAULT_BIN_DIR="$ROOT/bin" \
+      FM_FAULT_TARGET_PID="$main_pid" FM_FAULT_HIT_FILE="$home/fault.hit" 2>&1)
+    assert_present "$home/fault.hit" "kernel recheck fault hook must actually fire"
+    assert_contains "$out" "rc=1" "unreadable kernel recheck on live main must fail closed on receipt-less acquire"
+    assert_contains "$out" "cannot verify no other live main exists" "recheck fault must report fail-closed verification"
+    assert_equals "$before" "$(snapshot "$home")" "recheck fault refusal must leave lock and session unchanged"
+    rm -f "$home/fault.hit"
+    out=$(in_py_claude_session "$home" rcpt-fault '"$LOCK_SH"' \
+      FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" PYTHONPATH="$pysite" \
+      FM_FAULT_BIN_DIR="$ROOT/bin" FM_FAULT_TARGET_PID="$main_pid" FM_FAULT_HIT_FILE="$home/fault.hit" 2>&1)
+    fm_stop_fixture_pid "$main_pid"
+    assert_present "$home/fault.hit" "kernel recheck fault hook must fire on receipt re-adoption"
+    assert_contains "$out" "rc=74" "unreadable kernel recheck on live main must fail closed on receipt re-adoption"
+    assert_equals "$before" "$(snapshot "$home")" "recheck fault receipt refusal must leave lock and session unchanged"
 
     # Once all conflicting processes exit, acquire succeeds cleanly.
     out=$(claim "$home" pocock)
