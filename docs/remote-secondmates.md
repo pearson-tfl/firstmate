@@ -617,7 +617,7 @@ A line written before that position was recorded does not match, so the next bre
 ### SSH exit 255 and unavailable homes
 
 An SSH exit status of 255 always means transport failure or unknown remote completion.
-The underlying `fm-on` transport never retries automatically, but `fm-send` retries its correlation-preserving steering-inbox leg exactly once.
+The underlying `fm-on` transport never retries automatically, but `fm-send` retries its correlation-preserving steering-inbox leg exactly once, and read-only remote liveness and doctor probes retry once after 1 s on exit 255 (`bin/fm-remote-readiness-lib.sh`, `bin/fm-secondmate-liveness-lib.sh`) so a single transient transport drop does not raise a false outage while a down host still alerts on the same pass.
 Semantic callers preserve the route or pending request:
 
 - An operation that is not idempotent requires same-host reconciliation rather than a blind resend.

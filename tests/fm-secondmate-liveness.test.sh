@@ -1427,8 +1427,9 @@ test_remote_poll_probe_unreachable_preserves_route() {
 }
 
 # Nine homes on one down host used to cost nine connect timeouts in a row and
-# held the watcher past its beat grace. Within one pass, the first transport
-# failure answers for every other mate on that host; another host is still asked.
+# held the watcher past its beat grace. Within one pass, one confirmed
+# transport failure (initial attempt + 1 retry) answers for every other mate on
+# that host; another host is still asked.
 test_remote_probe_asks_a_down_host_once_per_pass() {
   local w out
   w=$(make_remote_probe_world probe-down-host-once)
@@ -1448,13 +1449,255 @@ EOF
         printf "%s|%s|%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_REASON"
       done
     ' "$ROOT" "$w/home/state")
-  [ "$(grep -c 'lab-host' "$w/ssh.log")" -eq 1 ] \
-    || fail "a down host must be asked once per pass, got: $(cat "$w/ssh.log")"
-  [ "$(grep -c 'other-host' "$w/ssh.log")" -eq 1 ] \
-    || fail "a different host must still be asked, got: $(cat "$w/ssh.log")"
+  [ "$(grep -c 'lab-host' "$w/ssh.log")" -eq 2 ] \
+    || fail "a down host must be asked at most twice (initial + 1 retry) per pass, not per mate, got: $(cat "$w/ssh.log")"
+  [ "$(grep -c 'other-host' "$w/ssh.log")" -eq 2 ] \
+    || fail "a different down host must still be asked (initial + 1 retry), got: $(cat "$w/ssh.log")"
   printf '%s\n' "$out" | grep -Fx 'rsm2|skipped|remote host unavailable earlier in this pass; route preserved on lab-host' >/dev/null \
     || fail "the second mate on a down host must be skipped with its route preserved, got: $out"
-  pass "probe: a down host is asked once per pass, not once per mate"
+  pass "probe: a down host is bounded to initial + 1 retry per pass, not once per mate"
+}
+
+test_remote_probe_retries_once_on_transient_255_and_alerts_on_persistent_255() {
+  local w spec tp out wakes calls fail_mode
+
+  # 1. Poll mode: a single transient rc 255 (with noisy attempt-1 output)
+  # recovers on its one retry without raising a wake or short-circuiting rsm2.
+  w=$(make_remote_probe_world probe-transient-poll)
+  sed 's/rsm1/rsm2/g' "$w/home/state/rsm1.meta" > "$w/home/state/rsm2.meta"
+  cat >> "$w/home/data/secondmates.md" <<EOF
+- rsm2 - Remote mate 2 (host: lab-host; root: /remote/root; home: /remote/rsm2-home; scope: remote work; projects: alpha; added 2026-01-01)
+EOF
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+count=$(cat "${FM_FAKE_COUNT:?}" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_FAKE_COUNT"
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+if [ "$count" -eq "${FM_FAKE_FAIL_CALL:-0}" ]; then
+  printf 'partial-garbage-from-dropped-attempt\n'
+  printf 'Shared connection to lab-host closed.\n' >&2
+  exit 255
+fi
+printf '%s\n' "${FM_FAKE_REMOTE_REPLY:-alive}"
+exit 0
+SH
+  chmod +x "$w/fakebin/ssh"
+
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_COUNT="$w/count" \
+    FM_FAKE_FAIL_CALL=1 FM_FAKE_REMOTE_REPLY=alive \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      FM_SM_LIVE_DOWN_HOSTS=
+      for id in rsm1 rsm2; do
+        fm_secondmate_liveness_probe "$1/$id.meta" "$id" poll
+        printf "%s|%s|%s|%s|%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" \
+          "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_REACHABLE_HOST"
+        [ -z "$FM_SM_LIVE_REACHABLE_HOST" ] || fm_secondmate_liveness_observe_host || exit 1
+        [ "$FM_SM_LIVE_STATUS" != skipped ] || fm_secondmate_liveness_alert "$id" "$FM_SM_LIVE_REASON" || exit 1
+      done
+    ' "$ROOT" "$w/home/state") || fail "poll transient 255 probe exited nonzero: $out"
+  assert_contains "$out" 'rsm1|alive|alive||lab-host' \
+    "single transient rc 255 on poll state must recover to alive, got: $out"
+  assert_contains "$out" 'rsm2|alive|alive||lab-host' \
+    "rsm2 must still be probed normally after rsm1 recovers, got: $out"
+  [ ! -s "$w/home/state/.wake-queue" ] \
+    || fail "single transient rc 255 must not queue a machine-unreachable wake: $(cat "$w/home/state/.wake-queue")"
+  calls=$(cat "$w/count")
+  [ "$calls" -eq 3 ] || fail "expected 2 calls for rsm1 + 1 for rsm2 = 3, got $calls"
+
+  # Transient rc 255 followed by dead must still surface dead for recovery.
+  rm -f "$w/count" "$w/ssh.log"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_COUNT="$w/count" \
+    FM_FAKE_FAIL_CALL=1 FM_FAKE_REMOTE_REPLY=dead \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_probe "$1/rsm1.meta" rsm1 poll
+      printf "%s|%s|%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" "$FM_SM_LIVE_UNREACHABLE_HOST"
+    ' "$ROOT" "$w/home/state")
+  [ "$out" = 'relaunchable|dead|' ] \
+    || fail "transient rc 255 followed by dead must still authorize relaunch, got: $out"
+
+  # 2. Full mode: single transient rc 255 on pre-fix doctor, post-fix doctor,
+  # state, and route (Herdr and Orca) each recover cleanly with 0 wakes;
+  # mutating doctor --fix returning 255 is NEVER retried; persistent route 255
+  # marks FM_SM_LIVE_DOWN_HOSTS and alerts on the same pass.
+  for fail_mode in doctor-initial doctor-postfix state route-herdr route-orca; do
+    w=$(make_remote_probe_world "probe-transient-$fail_mode")
+    if [ "$fail_mode" = route-orca ]; then
+      cat > "$w/home/state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=orca
+remote_orca_environment=lab-host
+remote_orca_agent=orca_session_id:deadbeef-0000-0000-0000-000000000001
+remote_target=orca_session_id:deadbeef-0000-0000-0000-000000000001
+home=/remote/rsm1-home
+EOF
+    fi
+    cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+count=$(cat "${FM_FAKE_COUNT:?}" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_FAKE_COUNT"
+argv_b64="${@: -1}"
+decoded=$(printf '%s' "$argv_b64" | { base64 --decode 2>/dev/null || base64 -D 2>/dev/null; } | tr '\0' ' ')
+printf '%d %s\n' "$count" "$decoded" >> "${FM_FAKE_SSH_LOG:?}"
+case "${FM_FAKE_MODE:?}" in
+  doctor-initial)
+    if [ "$count" -eq 1 ]; then printf 'error: stale attempt\n' >&2; exit 255; fi ;;
+  doctor-postfix)
+    case "$decoded" in
+      *"fm-remote-doctor.sh --fix"*) printf 'fix applied\n'; exit 0 ;;
+      *"fm-remote-doctor.sh"*)
+        if [ "$count" -eq 1 ]; then printf 'check herdr-server=fixable: down\n'; exit 1; fi
+        if [ "$count" -eq 3 ]; then printf 'error: dropped after fix\n' >&2; exit 255; fi ;;
+    esac ;;
+  state)
+    if [ "$count" -eq 2 ]; then printf 'partial\n'; printf 'Shared connection closed.\n' >&2; exit 255; fi ;;
+  route-herdr|route-orca)
+    if [ "$count" -eq 3 ]; then printf 'backend=wrong\n'; printf 'Shared connection closed.\n' >&2; exit 255; fi ;;
+esac
+case "$decoded" in
+  *"fm-remote-doctor.sh"*) printf 'ok: ready\n'; exit 0 ;;
+  *"fm-remote-secondmate-control.sh state "*) printf 'alive\n'; exit 0 ;;
+  *"fm-remote-secondmate-control.sh route "*)
+    printf 'schema=fm-remote-secondmate-control.v1\nbackend=%s\ntarget=t1\nharness=claude\n' \
+      "${FM_FAKE_ROUTE_BACKEND:-herdr}"
+    exit 0 ;;
+esac
+exit 0
+SH
+    chmod +x "$w/fakebin/ssh"
+    # shellcheck disable=SC2016 # positional params expand in the child shell.
+    out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+      FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" FM_FAKE_COUNT="$w/count" \
+      FM_FAKE_MODE="$fail_mode" FM_FAKE_ROUTE_BACKEND="$( [ "$fail_mode" = route-orca ] && printf orca || printf herdr )" \
+      bash -c '
+        . "$0/bin/fm-secondmate-liveness-lib.sh"
+        fm_secondmate_liveness_probe "$1/rsm1.meta" rsm1 full
+        printf "%s|%s|%s|%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" \
+          "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_REACHABLE_HOST"
+        [ "$FM_SM_LIVE_STATUS" != skipped ] || fm_secondmate_liveness_alert rsm1 "$FM_SM_LIVE_REASON" || exit 1
+      ' "$ROOT" "$w/home/state")
+    [ "$out" = 'alive|alive||lab-host' ] \
+      || fail "full-mode transient rc 255 ($fail_mode) must recover to alive, got: $out (log: $(cat "$w/ssh.log"))"
+    [ ! -s "$w/home/state/.wake-queue" ] \
+      || fail "full-mode transient rc 255 ($fail_mode) must not queue a wake"
+  done
+
+  # Mutating doctor --fix returning 255 must NOT be retried (completion unknown).
+  w=$(make_remote_probe_world probe-doctor-fix-no-retry)
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+argv_b64="${@: -1}"
+decoded=$(printf '%s' "$argv_b64" | { base64 --decode 2>/dev/null || base64 -D 2>/dev/null; } | tr '\0' ' ')
+printf '%s\n' "$decoded" >> "${FM_FAKE_SSH_LOG:?}"
+case "$decoded" in
+  *"fm-remote-doctor.sh --fix"*) exit 255 ;;
+  *"fm-remote-doctor.sh"*) printf 'check herdr-server=fixable: down\n'; exit 1 ;;
+esac
+exit 0
+SH
+  chmod +x "$w/fakebin/ssh"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_probe "$1/rsm1.meta" rsm1 full
+      printf "%s|%s|%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_DOWN_HOSTS"
+    ' "$ROOT" "$w/home/state")
+  [ "$(grep -c 'fm-remote-doctor.sh --fix' "$w/ssh.log")" -eq 1 ] \
+    || fail "mutating doctor --fix must never be retried on rc 255: $(cat "$w/ssh.log")"
+  assert_contains "$out" 'skipped|lab-host| lab-host' \
+    "doctor --fix rc 255 must mark the host unavailable without retrying --fix, got: $out"
+
+  # Persistent rc 255 on route in full mode must mark FM_SM_LIVE_DOWN_HOSTS
+  # (skipping rsm2 with 0 calls) and raise the grouped wake on the same pass.
+  w=$(make_remote_probe_world probe-route-persistent-255)
+  sed 's/rsm1/rsm2/g' "$w/home/state/rsm1.meta" > "$w/home/state/rsm2.meta"
+  cat >> "$w/home/data/secondmates.md" <<EOF
+- rsm2 - Remote mate 2 (host: lab-host; root: /remote/root; home: /remote/rsm2-home; scope: remote work; projects: alpha; added 2026-01-01)
+EOF
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+argv_b64="${@: -1}"
+decoded=$(printf '%s' "$argv_b64" | { base64 --decode 2>/dev/null || base64 -D 2>/dev/null; } | tr '\0' ' ')
+printf '%s\n' "$decoded" >> "${FM_FAKE_SSH_LOG:?}"
+case "$decoded" in
+  *"fm-remote-doctor.sh"*) printf 'ok: ready\n'; exit 0 ;;
+  *"fm-remote-secondmate-control.sh state "*) printf 'alive\n'; exit 0 ;;
+  *"fm-remote-secondmate-control.sh route "*) exit 255 ;;
+esac
+exit 0
+SH
+  chmod +x "$w/fakebin/ssh"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env STATE="$w/home/state" FM_HOME="$w/home" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_LOG="$w/ssh.log" \
+    bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      FM_SM_LIVE_DOWN_HOSTS=
+      for id in rsm1 rsm2; do
+        fm_secondmate_liveness_probe "$1/$id.meta" "$id" full
+        printf "%s|%s|%s|%s\n" "$id" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_UNREACHABLE_HOST" "$FM_SM_LIVE_REASON"
+        [ "$FM_SM_LIVE_STATUS" != skipped ] || fm_secondmate_liveness_alert "$id" "$FM_SM_LIVE_REASON" || exit 1
+      done
+    ' "$ROOT" "$w/home/state")
+  assert_contains "$out" 'rsm2|skipped|lab-host|remote host unavailable earlier in this pass; route preserved on lab-host' \
+    "persistent route rc 255 must short-circuit remaining seats on the same host, got: $out"
+  [ "$(grep -c 'fm-remote-secondmate-control.sh route ' "$w/ssh.log")" -eq 2 ] \
+    || fail "persistent route rc 255 should attempt route exactly twice (initial + 1 retry), got: $(cat "$w/ssh.log")"
+  [ "$(grep -c 'rsm2' "$w/ssh.log" || true)" -eq 0 ] \
+    || fail "rsm2 must not be probed after persistent route rc 255 marked lab-host down: $(cat "$w/ssh.log")"
+  wakes=$(grep -cF 'secondmate machine lab-host unreachable; seats: rsm1, rsm2' "$w/home/state/.wake-queue" || true)
+  [ "$wakes" -eq 1 ] || fail "persistent route rc 255 must queue one grouped wake on the same pass, got $wakes"
+
+  # 3. End-to-end bootstrap sweep: single transient rc 255 stays quiet;
+  # persistent rc 255 still alerts on the same pass.
+  spec=$(make_remote_sweep_world remote-bootstrap-transient-255)
+  w=${spec%%|*}; tp=${spec#*|}
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+count=$(cat "${FM_FAKE_COUNT:?}" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_FAKE_COUNT"
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+if [ "$count" -eq 1 ]; then
+  printf 'Shared connection to lab-host closed.\n' >&2
+  exit 255
+fi
+argv_b64="${@: -1}"
+decoded=$(printf '%s' "$argv_b64" | { base64 --decode 2>/dev/null || base64 -D 2>/dev/null; } | tr '\0' ' ')
+case "$decoded" in
+  *"fm-remote-doctor.sh"*) printf 'ok: remote second-mate readiness confirmed on this host\n'; exit 0 ;;
+  *"fm-remote-secondmate-control.sh route "*)
+    printf 'schema=fm-remote-secondmate-control.v1\nbackend=herdr\ntarget=fm-remote:w1:p1\nherdr_session=fm-remote\nharness=claude\n'
+    exit 0 ;;
+  *"fm-remote-secondmate-control.sh state "*) printf 'alive\n'; exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$w/fakebin/ssh"
+  out=$(run_remote_bootstrap "$w" "$tp" FM_FAKE_COUNT="$w/count")
+  assert_not_contains "$out" 'secondmate machine lab-host unreachable' \
+    "single transient rc 255 during bootstrap sweep must not report the machine unreachable: $out"
+  [ ! -s "$w/home/state/.wake-queue" ] \
+    || fail "single transient rc 255 during bootstrap sweep must not queue a wake: $(cat "$w/home/state/.wake-queue")"
+
+  pass "probe and sweep: single transient rc 255 retries once and recovers; doctor --fix never retries; persistent rc 255 alerts same pass"
 }
 
 test_unreachable_machine_groups_all_seats_until_contact_recovers() {
@@ -1850,6 +2093,7 @@ test_remote_orca_poll_never_relaunches_onto_herdr
 test_remote_orca_full_probe_accepts_orca_route
 test_remote_poll_probe_unreachable_preserves_route
 test_remote_probe_asks_a_down_host_once_per_pass
+test_remote_probe_retries_once_on_transient_255_and_alerts_on_persistent_255
 test_orca_missing_seat_relaunches_only_when_proven_gone
 test_remote_unreadable_defers_first_and_alerts_on_second_consecutive_sweep
 

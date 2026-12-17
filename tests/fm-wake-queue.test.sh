@@ -4164,19 +4164,23 @@ SH
   run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
   wait_for_exit "$pid" 100 || { kill_liveness_leg "$pid"; fail "an unreachable remote did not alert main"; }
   assert_grep 'recovery unavailable: remote host unavailable' "$dir/watch-unreachable.out" "transport refusal must alert"
+  local calls_after_first
+  calls_after_first=$(wc -l < "$dir/ssh.log" | tr -d ' ')
+  [ "$calls_after_first" -eq 2 ] \
+    || fail "a down host must take initial + 1 retry on its first pass, got $calls_after_first: $(cat "$dir/ssh.log")"
   drain_liveness_wakes "$dir"
   rm -f "$state/.secondmate-liveness-tick"
   run_liveness_leg "$dir" unreachable-again FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
-  # A down host is asked once per pass; each later pass must ask it again.
+  # A down host is bounded to initial + 1 retry per pass; each later pass must ask it again.
   local waited=0
-  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 2 ] && [ "$waited" -lt 100 ]; do
+  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt "$((calls_after_first + 2))" ] && [ "$waited" -lt 100 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
   is_live_non_zombie "$pid" \
     || fail "the watcher exited against an unreachable remote secondmate: $(cat "$dir/watch-unreachable.out" "$dir/watch-unreachable.err")"
   kill_liveness_leg "$pid"
-  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -ge 2 ] \
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -ge "$((calls_after_first + 2))" ] \
     || fail "a later liveness pass did not ask the down host again: $(cat "$dir/ssh.log")"
   cmp -s "$dir/rsm1.meta.before" "$state/rsm1.meta" \
     || fail "an unreachable remote probe changed the route metadata"
@@ -4186,6 +4190,63 @@ SH
     || fail "an unreachable remote probe ledgered a relaunch attempt"
   [ ! -s "$dir/tmux.log" ] || fail "an unreachable remote probe touched a local endpoint"
   pass "watch liveness: an unreachable remote secondmate is probed each pass, preserved, and never failed over"
+}
+
+test_secondmate_liveness_tick_recovers_single_transient_255() {
+  local dir state pid waited
+  dir=$(make_secondmate_liveness_case liveness-remote-transient-255)
+  state="$dir/state"
+  rm -f "$state/sm1.meta"
+  cat > "$state/rsm1.meta" <<EOF
+window=remote:rsm1
+kind=secondmate
+harness=claude
+remote_host=lab-host
+remote_backend=herdr
+remote_herdr_session=fm-remote
+remote_target=fm-remote:w1:p1
+home=/remote/rsm1-home
+EOF
+  sed 's/rsm1/rsm2/g' "$state/rsm1.meta" > "$state/rsm2.meta"
+  cat > "$dir/data/secondmates.md" <<EOF
+- rsm1 - Remote mate 1 (host: lab-host; root: /remote/root; home: /remote/rsm1-home; scope: remote work; projects: alpha; added 2026-01-01)
+- rsm2 - Remote mate 2 (host: lab-host; root: /remote/root; home: /remote/rsm2-home; scope: remote work; projects: alpha; added 2026-01-01)
+EOF
+  cat > "$dir/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+count=$(cat "${FM_FAKE_COUNT:?}" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_FAKE_COUNT"
+printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
+if [ "$count" -eq 1 ]; then
+  printf 'Shared connection to lab-host closed.\n' >&2
+  exit 255
+fi
+printf 'alive\n'
+exit 0
+SH
+  chmod +x "$dir/fakebin/ssh"
+  : > "$dir/ssh.log"
+
+  run_liveness_leg "$dir" transient-255 FM_SSH_BIN="$dir/fakebin/ssh" \
+    FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_COUNT="$dir/count" FM_TEST_BOT_LOG="$dir/bot.log"
+  pid=$LIVENESS_PID
+  waited=0
+  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 3 ] && [ "$waited" -lt 120 ] && is_live_non_zombie "$pid"; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  sleep 0.5
+  is_live_non_zombie "$pid" \
+    || fail "a single transient rc 255 woke the watcher: $(cat "$dir/watch-transient-255.out" "$dir/watch-transient-255.err")"
+  kill_liveness_leg "$pid"
+  [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -ge 3 ] \
+    || fail "transient rc 255 did not retry rsm1 and continue probing rsm2: $(cat "$dir/ssh.log")"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "a single transient rc 255 queued a machine-unreachable wake: $(cat "$state/.wake-queue")"
+  [ ! -e "$dir/bot.log" ] || fail "a single transient rc 255 sent bot mail"
+  pass "watch liveness: a single transient rc 255 retries once and recovers without waking main"
 }
 
 test_secondmate_liveness_tick_defers_single_remote_unreadable_and_alerts_on_second() {
@@ -4535,4 +4596,5 @@ test_secondmate_liveness_tick_bounds_lifecycle_hold stale
 test_secondmate_liveness_tick_bounds_lifecycle_hold unreadable
 test_secondmate_liveness_tick_never_drains_recovery_mail_to_bot
 test_secondmate_liveness_tick_preserves_unreachable_remote
+test_secondmate_liveness_tick_recovers_single_transient_255
 test_secondmate_liveness_tick_defers_single_remote_unreadable_and_alerts_on_second

@@ -53,11 +53,15 @@
 # Modes:
 #   full - session-start sweep: remote routes run the full readiness repair
 #          sequence before probing, and an alive remote route is revalidated
-#          (route readable, backend herdr) so the sweep reports drift.
+#          (route readable, expected backend) so the sweep reports drift.
 #   poll - watcher tick: remote routes take one read-only state probe per
-#          check, except that a host whose probe already failed in transport
-#          (exit 255) this pass is not asked again until the next pass; repair still happens, but inside fm-spawn's launch gate only
-#          when a relaunch is actually authorized.
+#          check (with one 1s-delayed confirmation retry on SSH exit 255 via
+#          fm_remote_readiness_run_readonly); a host whose probe still fails
+#          with exit 255 is marked down in FM_SM_LIVE_DOWN_HOSTS and not asked
+#          again until the next pass, bounding a down host to 2 SSH attempts
+#          (2 * ConnectTimeout + 1s) per pass regardless of seat count. Repair
+#          still happens inside fm-spawn's launch gate only when a relaunch is
+#          actually authorized.
 #
 # Concurrency: fm_secondmate_liveness_lock serializes probe+kill+relaunch per
 # task across the bootstrap sweep and the watcher tick, so a concurrent
@@ -389,19 +393,47 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #
 # The caller must hold fm_secondmate_liveness_lock for <id> whenever a
 # relaunchable verdict could be acted on.
+# Verify an alive remote endpoint's recorded backend in full mode. Retries once
+# on SSH exit 255 via fm_remote_readiness_run_readonly; on persistent exit 255,
+# clears FM_SM_LIVE_REACHABLE_HOST, marks the host down for the rest of this
+# pass, and sets FM_SM_LIVE_UNREACHABLE_HOST/FM_SM_LIVE_REASON.
+fm_sm_live_check_remote_route() {  # <id> <remote-host> <expected-backend>
+  local id=$1 remote_host=$2 expected_backend=$3 remote_rc=0 route_out actual_backend
+  fm_remote_readiness_run_readonly "$FM_SM_LIVE_LIB_DIR" "$id" \
+    fm-remote-secondmate-control.sh route "$id" || remote_rc=$?
+  route_out=$FM_REMOTE_READINESS_PROBE_OUT
+  if [ "$remote_rc" -eq 255 ]; then
+    FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
+    FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
+    FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
+    return 1
+  fi
+  if [ "$remote_rc" -ne 0 ]; then
+    FM_SM_LIVE_REASON="alive remote endpoint route is unreadable on $remote_host; inspect and migrate or retire it explicitly"
+    return 1
+  fi
+  actual_backend=$(printf '%s\n' "$route_out" | sed -n 's/^backend=//p' | tail -1)
+  if [ "$actual_backend" != "$expected_backend" ]; then
+    FM_SM_LIVE_REASON="alive remote endpoint is recorded on backend '${actual_backend:-missing}'; migrate or retire it explicitly"
+    return 1
+  fi
+  return 0
+}
+
 fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
   FM_SM_LIVE_UNREACHABLE_HOST='' FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREADABLE_REMOTE=0
-  local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend
+  local window harness remote_host remote_rc out agent_state readiness_reason remote_backend
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] || { FM_SM_LIVE_STATUS=silent; return 0; }
   harness=$(fm_meta_get "$meta" harness)
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
-    # One transport failure answers for every other mate on that host in this
-    # pass, so a down host costs one connect timeout, not one per mate. A
+    # A confirmed transport failure (initial attempt + 1 confirmation retry)
+    # answers for every other mate on that host in this pass, so a down host
+    # costs 2 attempts (2 * ConnectTimeout + 1s), not one per mate. A
     # long-lived caller (the watcher tick) clears FM_SM_LIVE_DOWN_HOSTS per pass.
     case " ${FM_SM_LIVE_DOWN_HOSTS:-} " in
       *" $remote_host "*)
@@ -428,11 +460,10 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         return 0
       fi
     fi
-    if out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh state "$id" < /dev/null 2>/dev/null); then
-      remote_rc=0
-    else
-      remote_rc=$?
-    fi
+    remote_rc=0
+    fm_remote_readiness_run_readonly "$FM_SM_LIVE_LIB_DIR" "$id" \
+      fm-remote-secondmate-control.sh state "$id" || remote_rc=$?
+    out=$FM_REMOTE_READINESS_PROBE_OUT
     if [ "$remote_rc" -eq 255 ]; then
       FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
       FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
@@ -452,25 +483,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       case "$agent_state" in
         alive)
           if [ "$mode" = full ]; then
-            if route_out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh route "$id" < /dev/null 2>/dev/null); then
-              remote_rc=0
-            else
-              remote_rc=$?
-            fi
-            if [ "$remote_rc" -eq 255 ]; then
-              FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
-              FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
-              return 0
-            fi
-            if [ "$remote_rc" -ne 0 ]; then
-              FM_SM_LIVE_REASON="alive remote endpoint route is unreadable on $remote_host; inspect and migrate or retire it explicitly"
-              return 0
-            fi
-            remote_backend=$(printf '%s\n' "$route_out" | sed -n 's/^backend=//p' | tail -1)
-            if [ "$remote_backend" != orca ]; then
-              FM_SM_LIVE_REASON="alive remote endpoint is recorded on backend '${remote_backend:-missing}'; migrate or retire it explicitly"
-              return 0
-            fi
+            fm_sm_live_check_remote_route "$id" "$remote_host" orca || return 0
           fi
           FM_SM_LIVE_STATUS=alive
           FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
@@ -491,25 +504,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     case "$agent_state" in
       alive)
         if [ "$mode" = full ]; then
-          if route_out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh route "$id" < /dev/null 2>/dev/null); then
-            remote_rc=0
-          else
-            remote_rc=$?
-          fi
-          if [ "$remote_rc" -eq 255 ]; then
-            FM_SM_LIVE_REACHABLE_HOST='' FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
-            FM_SM_LIVE_REASON="remote host unavailable or endpoint route unknown; route preserved on $remote_host"
-            return 0
-          fi
-          if [ "$remote_rc" -ne 0 ]; then
-            FM_SM_LIVE_REASON="alive remote endpoint route is unreadable on $remote_host; inspect and migrate or retire it explicitly"
-            return 0
-          fi
-          remote_backend=$(printf '%s\n' "$route_out" | sed -n 's/^backend=//p' | tail -1)
-          if [ "$remote_backend" != herdr ]; then
-            FM_SM_LIVE_REASON="alive remote endpoint is recorded on backend '${remote_backend:-missing}'; migrate or retire it explicitly"
-            return 0
-          fi
+          fm_sm_live_check_remote_route "$id" "$remote_host" herdr || return 0
         fi
         FM_SM_LIVE_STATUS=alive
         FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
