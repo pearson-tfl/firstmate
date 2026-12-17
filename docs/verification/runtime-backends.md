@@ -5234,7 +5234,7 @@ Refresh the per-harness evidence below by running the default-on, token-free liv
 Each harness launches bare in a detached PTY inside a scratch `FM_HOME` with no prompt and zero model tokens, verifies that competing receipt-carrying (`exit 74`) and receipt-less (`exit 1`) acquires are refused while it runs, and verifies receipt re-adoption (`exit 0`) once it exits.
 The macOS `KERN_PROCARGS2` and `proc_pidpath` reader path in `other_live_main_exists` is not live-verified on this Linux host and relies on the macOS CI lane.
 
-Measured on 2026-12-17 on Linux (`hetzner-ax102`, branch `fm/lock-uninspectable-proc`):
+Measured on 2026-12-17 on Linux (`hetzner-ax102`):
 
 | Harness | Version | Competing receipt (`exit 74`) | Competing receipt-less (`exit 1`) | Re-adopt after exit (`exit 0`) | Notes |
 | --- | --- | --- | --- | --- | --- |

@@ -1324,101 +1324,67 @@ PY
     } > "$harness_mangled"
     chmod +x "$harness_mangled"
 
-    local mode
-    for mode in mangle dump0; do
-      # 5a. Detached (no ancestor FM_*): must fail closed.
-      env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
-        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-det.ready" <<'PY' >/dev/null 2>&1 &
-import os, subprocess, sys
-os.setsid()
-p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]])
-p.wait()
-PY
-      pid=$!
-      OWNER_PIDS+=("$pid")
-      wait_ready "$home/h-${mode}-det.ready"
-      before=$(snapshot "$home")
-      out=$(claim "$home" pocock)
-      assert_contains "$out" "rc=1" "unattributed ${mode} live harness must refuse receipt-less acquire"
-      assert_contains "$out" "cannot verify no other live main exists" "unattributed ${mode} live harness must fail closed"
-      assert_equals "$before" "$(snapshot "$home")" "refused acquire against unattributed ${mode} harness changes nothing"
-      out=$(in_py_claude_session "$home" "rcpt-${mode}-det" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
-      assert_contains "$out" "rc=74" "unattributed ${mode} live harness must refuse receipt re-adoption"
-      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against unattributed ${mode} harness changes nothing"
-      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} detached harness"
-
-      # 5b. With same-session parent carrying FM_HOME + FM_LOCK_HOLDER: must be
-      #     attributed and refused as live main pid.
-      env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock \
-        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-anc.ready" <<'PY' >/dev/null 2>&1 &
-import os, subprocess, sys
-os.setsid()
-p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]])
-p.wait()
-PY
-      pid=$!
-      OWNER_PIDS+=("$pid")
-      wait_ready "$home/h-${mode}-anc.ready"
-      before=$(snapshot "$home")
-      out=$(claim "$home" pocock)
-      assert_contains "$out" "rc=1" "ancestor-attributed ${mode} live harness must refuse receipt-less acquire"
-      assert_contains "$out" "live main pid" "ancestor-attributed ${mode} live harness must report live main pid"
-      assert_equals "$before" "$(snapshot "$home")" "refused acquire against attributed ${mode} harness changes nothing"
-      out=$(in_py_claude_session "$home" "rcpt-${mode}-anc" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
-      assert_contains "$out" "rc=74" "ancestor-attributed ${mode} live harness must refuse receipt re-adoption"
-      assert_contains "$out" "another live main pid" "ancestor-attributed ${mode} live harness must report live main pid on re-adoption"
-      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against attributed ${mode} harness changes nothing"
-      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} attributed harness"
-      # 5c. Same-session parent carries FM_TASK_ID while child harness clears it
-      #     and targets this home: ancestor FM_TASK_ID must NOT exonerate the
-      #     uninspectable harness.
-      env -u FM_LOCK_RECEIPT FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock FM_TASK_ID=worker-parent \
-        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-taskparent.ready" <<'PY' >/dev/null 2>&1 &
+    run_uninspectable_harness_case() {  # <label> <mode> <ready> <expected-msg> <child-override> [parent-env...]
+      local label=$1 c_mode=$2 ready=$3 expected_msg=$4 child_override=$5 hpid
+      shift 5
+      env -u FM_LOCK_RECEIPT "$@" \
+        python3 - "$harness_mangled" "$c_mode" "$ready" "$child_override" "$home" <<'PY' >/dev/null 2>&1 &
 import os, subprocess, sys
 os.setsid()
 child_env = dict(os.environ)
-child_env.pop("FM_TASK_ID", None)
-p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]], env=child_env)
-p.wait()
+override = sys.argv[4]
+if override == 'clear-task':
+    child_env.pop("FM_TASK_ID", None)
+elif override == 'target-home':
+    child_env.update(
+        FM_HOME=sys.argv[5],
+        FM_STATE_OVERRIDE=os.path.join(sys.argv[5], "state"),
+        FM_LOCK_HOLDER="pocock",
+    )
+subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]], env=child_env).wait()
 PY
-      pid=$!
-      OWNER_PIDS+=("$pid")
-      wait_ready "$home/h-${mode}-taskparent.ready"
+      hpid=$!
+      OWNER_PIDS+=("$hpid")
+      wait_ready "$ready"
       before=$(snapshot "$home")
       out=$(claim "$home" pocock)
-      assert_contains "$out" "rc=1" "task-parent ${mode} live harness clearing FM_TASK_ID must refuse receipt-less acquire"
-      assert_contains "$out" "cannot verify no other live main exists" "task-parent ${mode} live harness must fail closed"
-      assert_equals "$before" "$(snapshot "$home")" "refused acquire against task-parent ${mode} harness changes nothing"
-      out=$(in_py_claude_session "$home" "rcpt-${mode}-tp" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
-      assert_contains "$out" "rc=74" "task-parent ${mode} live harness clearing FM_TASK_ID must refuse receipt re-adoption"
-      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against task-parent ${mode} harness changes nothing"
-      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} task-parent harness"
+      assert_contains "$out" "rc=1" "$label must refuse receipt-less acquire"
+      assert_contains "$out" "$expected_msg" "$label refusal must report $expected_msg"
+      assert_equals "$before" "$(snapshot "$home")" "refused acquire against $label changes nothing"
+      out=$(in_py_claude_session "$home" "rcpt-$label" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+      assert_contains "$out" "rc=74" "$label must refuse receipt re-adoption"
+      if [ "$expected_msg" = "live main pid" ]; then
+        assert_contains "$out" "another live main pid" "$label must report live main pid on re-adoption"
+      fi
+      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against $label changes nothing"
+      fm_stop_process_group "$hpid" || fail "cleanup failed for $label"
+    }
+
+    local mode other_home
+    for mode in mangle dump0; do
+      # 5a. Detached (no ancestor FM_*): must fail closed.
+      run_uninspectable_harness_case "${mode}-detached" "$mode" "$home/h-${mode}-det.ready" \
+        "cannot verify no other live main exists" none \
+        -u FM_HOME -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_LOCK_HOLDER -u FM_TASK_ID
+
+      # 5b. With same-session parent carrying FM_HOME + FM_LOCK_HOLDER: must be
+      #     attributed and refused as live main pid.
+      run_uninspectable_harness_case "${mode}-attributed" "$mode" "$home/h-${mode}-anc.ready" \
+        "live main pid" none \
+        -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock
+
+      # 5c. Same-session parent carries FM_TASK_ID while child harness clears it
+      #     and targets this home: ancestor FM_TASK_ID must NOT exonerate it.
+      run_uninspectable_harness_case "${mode}-task-parent" "$mode" "$home/h-${mode}-taskparent.ready" \
+        "cannot verify no other live main exists" clear-task \
+        FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock FM_TASK_ID=worker-parent
 
       # 5d. Same-session parent names another home while child harness overrides
-      #     FM_HOME to target home: ancestor other-home must NOT exonerate the
-      #     uninspectable harness.
-      local other_home
+      #     FM_HOME to target home: ancestor other-home must NOT exonerate it.
       other_home=$(new_home "uninspectable-other-${mode}")
-      env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$other_home" FM_STATE_OVERRIDE="$other_home/state" FM_LOCK_HOLDER=other \
-        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-otherparent.ready" "$home" <<'PY' >/dev/null 2>&1 &
-import os, subprocess, sys
-os.setsid()
-child_env = dict(os.environ, FM_HOME=sys.argv[4], FM_STATE_OVERRIDE=os.path.join(sys.argv[4], "state"), FM_LOCK_HOLDER="pocock")
-p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]], env=child_env)
-p.wait()
-PY
-      pid=$!
-      OWNER_PIDS+=("$pid")
-      wait_ready "$home/h-${mode}-otherparent.ready"
-      before=$(snapshot "$home")
-      out=$(claim "$home" pocock)
-      assert_contains "$out" "rc=1" "other-home-parent ${mode} live harness targeting this home must refuse receipt-less acquire"
-      assert_contains "$out" "cannot verify no other live main exists" "other-home-parent ${mode} live harness must fail closed"
-      assert_equals "$before" "$(snapshot "$home")" "refused acquire against other-home-parent ${mode} harness changes nothing"
-      out=$(in_py_claude_session "$home" "rcpt-${mode}-op" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
-      assert_contains "$out" "rc=74" "other-home-parent ${mode} live harness targeting this home must refuse receipt re-adoption"
-      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against other-home-parent ${mode} harness changes nothing"
-      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} other-home-parent harness"
+      run_uninspectable_harness_case "${mode}-other-home-parent" "$mode" "$home/h-${mode}-otherparent.ready" \
+        "cannot verify no other live main exists" target-home \
+        -u FM_TASK_ID FM_HOME="$other_home" FM_STATE_OVERRIDE="$other_home/state" FM_LOCK_HOLDER=other
     done
 
     # 6. Ambiguous empty-argv PR_SET_DUMPABLE=0 process (e.g., version-named
