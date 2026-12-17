@@ -5272,27 +5272,61 @@ mkdir -p "$tmp/state" "$tmp/data"
 printf -- '- ahrdell - read-only check (host: dell; root: /Users/johnp/Code/firstmate-remote; home: /Users/johnp/firstmate-homes/ahrdell; scope: check; projects: ahr; added 2026-12-17)\n' > "$tmp/data/secondmates.md"
 printf 'window=remote:ahrdell\nendpoint_task_id=ahrdell\nworktree=/remote/home/never-local\nharness=claude\nkind=secondmate\nmode=secondmate\nremote_host=dell\n' > "$tmp/state/ahrdell.meta"
 FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" bash bin/fm-crew-state.sh ahrdell
-# exit 0 (2766 ms):
+rm -rf -- "$tmp"
+# exit 0:
 # state: unknown · source: remote-endpoint · alive on dell (an idle secondmate is healthy)
 ```
 
 2. Seeded scratch remote home through `dell`'s live code root (`/Users/johnp/Code/firstmate-remote`, plain `/usr/bin/ssh`, no `state/parent-route/real-missing.meta`):
 
 ```sh
-# Remote home $remote_tmp/real-home seeded with AGENTS.md, bin/, and .fm-secondmate-home=real-missing;
-# local $tmp/data/secondmates.md routes real-missing to host: dell, root: /Users/johnp/Code/firstmate-remote, home: $remote_tmp/real-home.
+tmp=$(mktemp -d /tmp/fm-live-missing.XXXXXX)
+remote_tmp=$(ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell 'mktemp -d /tmp/fm-verify-missing.XXXXXX')
+ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell "mkdir -p '$remote_tmp/real-home/state/parent-route' '$remote_tmp/real-home/data' && cp -a /Users/johnp/Code/firstmate-remote/AGENTS.md /Users/johnp/Code/firstmate-remote/bin '$remote_tmp/real-home/' && printf 'real-missing\n' > '$remote_tmp/real-home/.fm-secondmate-home'"
+mkdir -p "$tmp/state" "$tmp/data"
+printf -- '- real-missing - scratch check (host: dell; root: /Users/johnp/Code/firstmate-remote; home: %s/real-home; scope: check; projects: firstmate; added 2026-12-17)\n' "$remote_tmp" > "$tmp/data/secondmates.md"
+printf 'window=remote:real-missing\nendpoint_task_id=real-missing\nworktree=/remote/home/never-local\nharness=claude\nkind=secondmate\nmode=secondmate\nremote_host=dell\n' > "$tmp/state/real-missing.meta"
 FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" bash bin/fm-crew-state.sh real-missing
-# exit 0 (2057 ms):
+ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell "rm -rf -- '$remote_tmp'"
+rm -rf -- "$tmp"
+# exit 0:
 # state: unknown · source: remote-endpoint · remote endpoint missing on dell
 ```
 
-3. Stalled remote state call under the unmodified 15 s default bound (isolated scratch root + `FM_REMOTE_JOB_STATE_ROOT="$remote_tmp/job-state"` on `dell` whose tracked `bin/fm-remote-secondmate-control.sh` sleeps `45 s` for `state slow-fixed`, invoked over `/usr/bin/ssh` via a thin `FM_SSH_BIN` wrapper that prepends `env FM_REMOTE_JOB_STATE_ROOT="$remote_tmp/job-state" "$remote_tmp/stall-root/bin/fm-remote-entrypoint.sh"` without touching `dell`'s live worker):
+3. Stalled remote state call under the unmodified 15 s default bound (isolated scratch root + `FM_REMOTE_JOB_STATE_ROOT` on `dell` so `dell`'s live job worker stays untouched):
 
 ```sh
-timeout -k 1 25 env FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" FM_SSH_BIN="$tmp/real-ssh-isolated-dell" \
-  bash bin/fm-crew-state.sh slow-fixed
+tmp=$(mktemp -d /tmp/fm-live-stall.XXXXXX)
+remote_tmp=$(ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell 'mktemp -d /tmp/fm-verify-stall.XXXXXX')
+tar -cf - AGENTS.md bin | ssh -o BatchMode=yes -o ConnectTimeout=10 dell "mkdir -p '$remote_tmp/stall-root' '$remote_tmp/job-state' '$remote_tmp/slow-home' && tar -xf - -C '$remote_tmp/stall-root'"
+ssh -o BatchMode=yes -o ConnectTimeout=10 dell "cat > '$remote_tmp/stall-root/bin/fm-remote-secondmate-control.sh'" <<'EOF'
+#!/usr/bin/env bash
+set -u
+[ "${1:-}" = state ] && [ "${2:-}" = slow-fixed ] && sleep 45
+printf 'alive\n'
+EOF
+ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell "chmod +x '$remote_tmp/stall-root/bin/fm-remote-secondmate-control.sh' && git -C '$remote_tmp/stall-root' init -q && git -C '$remote_tmp/stall-root' config user.name test && git -C '$remote_tmp/stall-root' config user.email test@example.invalid && git -C '$remote_tmp/stall-root' add -A && git -C '$remote_tmp/stall-root' commit -q -m stall"
+cat > "$tmp/real-ssh-isolated-dell" <<EOF
+#!/usr/bin/env bash
+args=()
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = "fm-remote-entrypoint.sh" ]; then
+    args+=(env "FM_REMOTE_JOB_STATE_ROOT=$remote_tmp/job-state" "$remote_tmp/stall-root/bin/fm-remote-entrypoint.sh")
+    shift; args+=("\$@"); break
+  fi
+  args+=("\$1"); shift
+done
+exec /usr/bin/ssh "\${args[@]}"
+EOF
+chmod +x "$tmp/real-ssh-isolated-dell"
+mkdir -p "$tmp/state" "$tmp/data"
+printf -- '- slow-fixed - scratch stall (host: dell; root: %s/stall-root; home: %s/slow-home; scope: check; projects: firstmate; added 2026-12-17)\n' "$remote_tmp" "$remote_tmp" > "$tmp/data/secondmates.md"
+printf 'window=remote:slow-fixed\nendpoint_task_id=slow-fixed\nworktree=/remote/home/never-local\nharness=claude\nkind=secondmate\nmode=secondmate\nremote_host=dell\nremote_backend=orca\n' > "$tmp/state/slow-fixed.meta"
+timeout -k 1 25 env FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" FM_SSH_BIN="$tmp/real-ssh-isolated-dell" bash bin/fm-crew-state.sh slow-fixed
 marker_b64=$(printf '%s' "$remote_tmp" | base64 | tr -d '\n' | cut -c1-20)
 pgrep -af "/usr/bin/ssh.*$marker_b64" | wc -l
-# exit 0 (15114 ms), stray_ssh=0:
+ssh -n -o BatchMode=yes -o ConnectTimeout=10 dell "pkill -f '${remote_tmp}/[s]tall-root' 2>/dev/null || true; sleep 0.2; pkill -9 -f '${remote_tmp}/[s]tall-root' 2>/dev/null || true; rm -rf -- '$remote_tmp'"
+rm -rf -- "$tmp"
+# exit 0 (~15 s), stray_ssh=0:
 # state: unknown · source: remote-endpoint · unknown-remote: dell unreachable or endpoint unreadable (not proof of death)
 ```
