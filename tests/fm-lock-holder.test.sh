@@ -20,6 +20,23 @@ LIB="$ROOT/bin/fm-session-lock-lib.sh"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/harness-bin")
 ln -s /bin/bash "$FAKEBIN/claude"
 NAMED_CLAUDE="$FAKEBIN/claude"
+# Python-backed claude stand-in so kernel process environment stays readable on
+# both Linux and macOS (Apple /bin/bash can hide KERN_PROCARGS2 env).
+cat > "$FAKEBIN/claude-py" <<'EOF'
+#!/usr/bin/env python3
+import os, subprocess, sys, time
+if "--hold" in sys.argv[1:]:
+    idx = sys.argv.index("--hold")
+    open(sys.argv[idx + 1], "w").close()
+    while True:
+        time.sleep(1)
+cmd = sys.argv[1]
+env = dict(os.environ, CLAUDE_PID=str(os.getpid()))
+res = subprocess.run(["bash", "-c", cmd], env=env)
+print(f"rc={res.returncode}")
+EOF
+chmod +x "$FAKEBIN/claude-py"
+PY_CLAUDE="$FAKEBIN/claude-py"
 
 OWNER_PIDS=()
 cleanup_owners() {
@@ -379,19 +396,27 @@ hold_claim_mutex() {  # <home> <replace: 0|1> -> sets MUTEX_HOLDER
 }
 
 test_ordinary_claim_invalidates_receipt() {
-  local home receipt op out before
+  local home receipt op out before live_pid
   home=$(new_home receipt-invalidated)
   receipt=$(reserve "$home")
   out=$(claim "$home" pocock)
-  assert_contains "$out" "rc=0" "ordinary same-name claim still succeeds"
+  assert_contains "$out" "rc=0" "ordinary same-name claim with no live holder still succeeds"
   [ ! -e "$home/state/.lock-receipt" ] || fail "ordinary claim retained the receipt"
+  # Release with an invalidated receipt must always refuse, even with no live main.
+  before=$(snapshot "$home")
+  out=$(receipt_env_op "$home" release "$receipt")
+  assert_contains "$out" "rc=74" "a receipt invalidated by an ordinary claim must refuse release"
+  assert_equals "$before" "$(snapshot "$home")" "invalidated receipt release changes nothing"
+  # While another live main holds the ordinary claim, both adoption and release refuse.
+  live_pid=$(start_live_main "$home" "$home/ordinary.ready" -- FM_LOCK_HOLDER=pocock)
   before=$(snapshot "$home")
   for op in '' release; do
     out=$(receipt_env_op "$home" "$op" "$receipt")
-    assert_contains "$out" "rc=74" "a receipt invalidated by an ordinary claim must refuse ${op:-adoption}"
-    assert_equals "$before" "$(snapshot "$home")" "invalidated receipt changes nothing"
+    assert_contains "$out" "rc=74" "a receipt invalidated by a live ordinary main must refuse ${op:-adoption}"
+    assert_equals "$before" "$(snapshot "$home")" "invalidated receipt changes nothing while another live main runs"
   done
-  pass "ordinary acquisition invalidates the receipt, even under the same name"
+  stop_fixture_pid "$live_pid"
+  pass "ordinary acquisition invalidates the receipt; release always refuses and adoption refuses while another live main runs"
 }
 
 test_reserve_refuses_every_existing_path() {
@@ -733,7 +758,215 @@ test_legacy_handoff_uses_existing_mutex_and_rejects_bad_arguments() {
   pass "legacy handoff shares the ordinary mutex and distinguishes busy, mismatch and usage errors"
 }
 
+# Start a live Python-backed claude process for <home> with explicit env,
+# waiting until it has exec'd so kernel argv/env are observable without races.
+start_live_main() {  # <home> <ready-file> [extra args before --hold --] [env assignments...]
+  local home=$1 ready=$2
+  shift 2
+  local -a pre_args=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    pre_args+=("$1")
+    shift
+  done
+  [ "${1:-}" = -- ] && shift
+  rm -f "$ready"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$@" \
+    python3 "$PY_CLAUDE" ${pre_args[@]+"${pre_args[@]}"} --hold "$ready" >/dev/null 2>&1 &
+  local pid=$! i=0
+  OWNER_PIDS+=("$pid")
+  while [ "$i" -lt 200 ] && [ ! -e "$ready" ]; do sleep 0.05; i=$((i + 1)); done
+  [ -e "$ready" ] || fail "live main fixture never became ready"
+  printf '%s\n' "$pid"
+}
+
+in_py_claude_session() {  # <home> <session-id> <command> [env assignments...]
+  local home=$1 id=$2 command=$3
+  shift 3
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" LOCK_SH="$LOCK_SH" LIB="$LIB" \
+    CLAUDE_CODE_SESSION_ID="$id" "$@" \
+    python3 "$PY_CLAUDE" "$command"
+}
+
+stop_fixture_pid() {  # <pid>
+  kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
+test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
+  local home other_home receipt out before main1_pid helper_pid worker_pid sm_pid print_pid
+  home=$(new_home receipt-readopt)
+  other_home=$(new_home receipt-readopt-other)
+  receipt=$(reserve "$home")
+
+  # Initial receipt-carrying acquisition succeeds.
+  out=$(in_py_claude_session "$home" sess-1 '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=0" "initial receipt-carrying acquire must succeed"
+  assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "initial receipt must be recorded"
+
+  # A receipt-less ordinary acquire removes state/.lock-receipt while no live
+  # main is running.
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "receipt-less ordinary acquire with no live main must succeed"
+  [ ! -e "$home/state/.lock-receipt" ] || fail "setup ordinary acquire must remove .lock-receipt"
+
+  # Release with an invalidated receipt must STILL refuse even with no other main.
+  before=$(snapshot "$home")
+  out=$(receipt_env_op "$home" release "$receipt")
+  assert_contains "$out" "rc=74" "release with absent .lock-receipt must still refuse"
+  assert_equals "$before" "$(snapshot "$home")" "refused release must change nothing"
+
+  # Non-competing live processes for the home must NOT block re-adoption:
+  # background bash helper, crewmate worker (FM_TASK_ID set), secondmate
+  # (different FM_HOME), and ad-hoc claude -p helper.
+  env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_LOCK_HOLDER=pocock bash -c 'while :; do sleep 1; done' >/dev/null 2>&1 &
+  helper_pid=$!
+  OWNER_PIDS+=("$helper_pid")
+  worker_pid=$(start_live_main "$home" "$home/worker.ready" -- FM_TASK_ID=worker-1)
+  sm_pid=$(start_live_main "$other_home" "$other_home/sm.ready" -- FM_LOCK_HOLDER=pocock)
+  print_pid=$(start_live_main "$home" "$home/print.ready" -p -- FM_LOCK_HOLDER=pocock)
+
+  # Sole live main with an active child MCP-like process whose script path
+  # contains ".claude/" (so fm_harness_pid_alive matches it, and it inherits
+  # FM_HOME/FM_LOCK_HOLDER) must STILL re-adopt instead of treating its own
+  # child subtree as a second live main.
+  mkdir -p "$home/.claude/plugins/mcp"
+  printf 'import time\nwhile True:\n    time.sleep(1)\n' > "$home/.claude/plugins/mcp/server.py"
+  out=$(in_py_claude_session "$home" sess-2 \
+    'python3 "$FM_HOME/.claude/plugins/mcp/server.py" >/dev/null 2>&1 & mcp=$!; trap "kill $mcp 2>/dev/null || true; wait $mcp 2>/dev/null || true" EXIT; "$LOCK_SH"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=0" "sole live main (even with MCP-like child) must re-adopt its absent receipt"
+  assert_equals "holder:pocock" "$(cat "$home/state/.lock")" "re-adoption keeps holder line"
+  assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "re-adoption restores receipt sidecar"
+  assert_equals "sess-2" "$(cat "$home/state/.lock-session")" "re-adoption publishes live session"
+
+  stop_fixture_pid "$helper_pid"
+  stop_fixture_pid "$worker_pid"
+  stop_fixture_pid "$sm_pid"
+  stop_fixture_pid "$print_pid"
+
+  # Now remove .lock-receipt again and start ANOTHER live main holding the home:
+  # a second live main carrying a receipt must be REFUSED.
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "setup receipt-less claim before live main 1"
+  main1_pid=$(start_live_main "$home" "$home/main1.ready" -- FM_LOCK_HOLDER=pocock)
+  printf 'main1-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" main2-session '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  stop_fixture_pid "$main1_pid"
+  assert_contains "$out" "rc=74" "second live main must be refused when another live main holds the home"
+  assert_equals "$before" "$(snapshot "$home")" "refused second live main must change nothing"
+
+  # Unsafe .lock-receipt pathnames (symlink/directory) must still refuse even with no other main.
+  ln -s "$home/missing" "$home/state/.lock-receipt"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" sess-3 '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=74" "dangling symlink .lock-receipt must refuse"
+  assert_equals "$before" "$(snapshot "$home")" "dangling symlink refusal must change nothing"
+  rm -f "$home/state/.lock-receipt"
+
+  pass "sole live main re-adopts absent receipt while a second live main, release, and unsafe paths stay refused"
+}
+
+test_receiptless_acquire_refuses_while_live_receipt_holder_runs() {
+  local home receipt out before main1_pid
+  home=$(new_home receiptless-vs-live)
+  receipt=$(reserve "$home")
+  main1_pid=$(start_live_main "$home" "$home/main1.ready" -- FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt")
+  printf 'live-main-1\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+
+  # External receipt-less ordinary acquire must be refused while live main 1 holds the receipt.
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=1" "external receipt-less acquire must be refused while a live receipt holder runs"
+  assert_contains "$out" "main is held by pocock" "refusal must identify the holder"
+  assert_equals "$before" "$(snapshot "$home")" "refused external receipt-less acquire must keep receipt and session"
+
+  # A second live main without FM_LOCK_RECEIPT must also be refused.
+  out=$(in_py_claude_session "$home" second-main '"$LOCK_SH"' FM_LOCK_HOLDER=pocock 2>&1)
+  assert_contains "$out" "rc=1" "second live main without receipt must be refused"
+  assert_equals "$before" "$(snapshot "$home")" "refused second live main must change nothing"
+
+  # Once main 1 exits, an ordinary receipt-less acquire may take over and clear the receipt.
+  stop_fixture_pid "$main1_pid"
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "receipt-less acquire must succeed once the prior receipt holder has exited"
+  [ ! -e "$home/state/.lock-receipt" ] || fail "receipt-less acquire after holder exit must clear stale receipt"
+
+  # Inside a sole live main's own ancestry, env -u FM_LOCK_RECEIPT still succeeds
+  # and the next receipt-carrying check re-adopts its receipt.
+  out=$(in_py_claude_session "$home" sole-session \
+    '"$LOCK_SH" && env -u FM_LOCK_RECEIPT "$LOCK_SH" && [ ! -e "$FM_HOME/state/.lock-receipt" ] && "$LOCK_SH"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=0" "sole live main can run env -u FM_LOCK_RECEIPT and re-adopt on next check"
+  assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "sole live main re-adopted its receipt"
+  assert_equals "sole-session" "$(cat "$home/state/.lock-session")" "sole live main kept its trusted session"
+  pass "external receipt-less acquire refuses while a live receipt holder runs and succeeds after exit"
+}
+
+test_receipt_readopt_fails_closed_on_unreadable_ps_and_rolls_back_on_io_error() {
+  local home receipt bin before out
+  home=$(new_home receipt-failclosed)
+  receipt=$(reserve "$home")
+  bin=$(fm_fakebin "$home/bin")
+  cat > "$bin/ps" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$bin/ps"
+
+  # 1. With .lock-receipt present, unreadable ps must fail closed on receipt-less acquire.
+  printf 'protected-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(in_home "$home" '"$LOCK_SH"; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock PATH="$bin:$PATH" 2>&1)
+  assert_contains "$out" "rc=1" "receipt-less acquire over existing receipt must fail closed when ps fails"
+  assert_equals "$before" "$(snapshot "$home")" "fail-closed receipt-less acquire changes nothing"
+
+  # 2. With .lock-receipt absent, unreadable ps must fail closed on receipt-carrying re-adoption.
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "setup receipt-less claim"
+  printf 'previous-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" new-session '"$LOCK_SH"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" PATH="$bin:$PATH" 2>&1)
+  assert_contains "$out" "rc=74" "receipt re-adoption must fail closed when ps fails"
+  assert_equals "$before" "$(snapshot "$home")" "fail-closed re-adoption changes nothing"
+
+  # 2b. Empty ps output (exit 0, blank stdout) must also fail closed.
+  cat > "$bin/ps" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$bin/ps"
+  out=$(in_py_claude_session "$home" new-session '"$LOCK_SH"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" PATH="$bin:$PATH" 2>&1)
+  assert_contains "$out" "rc=74" "receipt re-adoption must fail closed when ps returns empty output"
+  assert_equals "$before" "$(snapshot "$home")" "fail-closed empty-ps re-adoption changes nothing"
+
+  # 3. I/O failure publishing .lock-receipt during re-adoption rolls back .lock-session.
+  rm -f "$bin/ps"
+  cat > "$bin/mktemp" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *.lock-receipt.*) exit 1 ;; esac
+exec $(command -v mktemp) "\$@"
+EOF
+  chmod +x "$bin/mktemp"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" new-session '"$LOCK_SH"' \
+    FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" PATH="$bin:$PATH" 2>&1)
+  assert_contains "$out" "rc=1" "re-adoption receipt I/O failure must exit 1"
+  assert_equals "$before" "$(snapshot "$home")" "failed re-adoption restores prior session and leaves receipt absent"
+  [ ! -e "$home/state/.lock-session.prev" ] && [ ! -e "$home/state/.lock-receipt.prev" ] \
+    || fail "re-adoption rollback retained backup files"
+  pass "re-adoption and live-receipt protection fail closed on unreadable ps and roll back on receipt I/O error"
+}
+
 fm_test_run \
+  test_receipt_readopt_fails_closed_on_unreadable_ps_and_rolls_back_on_io_error \
+  test_receiptless_acquire_refuses_while_live_receipt_holder_runs \
+  test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main \
   test_legacy_handoff_uses_existing_mutex_and_rejects_bad_arguments \
   test_legacy_handoff_refuses_changed_identity_content_and_unsafe_paths \
   test_legacy_handoff_refuses_intervening_release_and_reserve \

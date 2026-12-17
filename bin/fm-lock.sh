@@ -71,6 +71,14 @@
 #     publishes the adopting caller's trusted sidecar with the ordinary
 #     ordering and keeps the receipt through startup and re-checks; release
 #     removes the claim only on a match. No missing claim is reclaimed.
+#     When ordinary acquisition (not release, and not a state/.helm managed
+#     home) finds a regular matching holder:<name> lock with an absent
+#     state/.lock-receipt pathname, it checks live same-home verified harnesses
+#     outside its own ancestry (bin/fm_helm_process.py + fm_harness_pid_alive);
+#     if proven to be the sole live main, it re-adopts its receipt into
+#     state/.lock-receipt instead of locking itself out read-only. Another live
+#     main, a different or unsafe receipt pathname, or an unreadable process
+#     inventory still refuses (exit 74) unchanged.
 # Exit 64 means invalid arguments/holder/receipt; 73 means reserve found an
 # existing lock pathname; 74 means a receipt/legacy operation found a missing,
 # changed, unsafe or foreign claim; 1 means publication/I/O failure. Refusals
@@ -78,8 +86,12 @@
 # The receipt is a cooperative claim identity, not authentication or process
 # liveness proof. It is stored in state/.lock-receipt; state/.lock keeps its
 # existing one-line holder format (startup consumers compare the whole file).
-# Without FM_LOCK_RECEIPT, ordinary acquire still rewrites the one-line lock,
-# invalidating any receipt, and ordinary release still checks only name.
+# Without FM_LOCK_RECEIPT, ordinary acquire still rewrites the one-line lock
+# and invalidates any stale receipt when no other live main holds the home;
+# when state/.lock-receipt is present and another live main runs for the home
+# (or process inspection fails closed), an external receipt-less acquire is
+# refused read-only without deleting the receipt. Ordinary release still checks
+# only name.
 # Consumers must carry FM_LOCK_RECEIPT through session startup/re-checks and
 # independently confirm the launched process; a receipt alone proves no liveness.
 #
@@ -126,6 +138,8 @@ fi
 OP=${1:-}
 RECEIPT_API=0
 RESERVATION=0
+READOPT_RECEIPT=0
+OTHER_LIVE_MAIN_PID=
 LEGACY_IDENTITY=
 HELM_CLAIM_VALUE=
 RECEIPT=
@@ -316,20 +330,24 @@ publish_lock_session_or_die() {
 }
 
 # Ordinary claims invalidate prior receipts, including same-name acquisitions.
-# Conditional adoption keeps its receipt untouched. Reserve publishes a fresh
-# receipt before line 1, with the same rollback boundary as the trusted sidecar.
+# Conditional adoption keeps its matching receipt untouched. Reserve and
+# sole-main absent-receipt re-adoption publish the receipt before line 1, with
+# the same rollback boundary as the trusted sidecar.
 publish_lock_receipt() {
-  local tmp
-  [ "$RESERVATION" -eq 1 ] || [ "$RECEIPT_API" -eq 0 ] || return 0
+  local tmp write_receipt=0
+  if [ "$RESERVATION" -eq 1 ] || [ "$READOPT_RECEIPT" -eq 1 ]; then
+    write_receipt=1
+  fi
+  [ "$write_receipt" -eq 1 ] || [ "$RECEIPT_API" -eq 0 ] || return 0
   if [ -e "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ]; then
     cp -P "$LOCK_RECEIPT" "$RECEIPT_PREV" 2>/dev/null || return 1
     RECEIPT_KIND=1
   else
-    [ "$RESERVATION" -eq 1 ] || return 0
+    [ "$write_receipt" -eq 1 ] || return 0
     RECEIPT_KIND=2
   fi
   RECEIPT_PHASE=1
-  if [ "$RESERVATION" -eq 1 ]; then
+  if [ "$write_receipt" -eq 1 ]; then
     tmp=$(mktemp "$STATE/.lock-receipt.XXXXXX" 2>/dev/null) || return 1
     if ! { printf '%s\n' "$RECEIPT" > "$tmp" && mv -f "$tmp" "$LOCK_RECEIPT"; } 2>/dev/null; then
       rm -f "$tmp" 2>/dev/null || true
@@ -338,6 +356,168 @@ publish_lock_receipt() {
   else
     rm -f "$LOCK_RECEIPT" 2>/dev/null || return 1
   fi
+}
+
+# Return 0 (and set OTHER_LIVE_MAIN_PID) when another live verified harness
+# carrying FM_LOCK_HOLDER for this state directory exists outside this call's
+# ancestry (and outside any child subtree of this call's own verified live
+# main harness, such as MCP servers spawned by Claude); return 1 when proven
+# absent; return 2 when process inspection is unavailable or unreadable
+# (callers fail closed).
+# Reuses bin/fm_helm_process.py (kernel argv/env/ancestry),
+# bin/fm_path_identity.py (folder identity), and bin/fm-session-lock-lib.sh's
+# fm_harness_pid_alive (and FM_HARNESS_RE / FM_HARNESS_NAMES).
+other_live_main_exists() {
+  local pids pid self_anc rc=0 harness_names
+  OTHER_LIVE_MAIN_PID=
+  harness_names=$(printf '%s\n' "${FM_HARNESS_NAMES[@]}")
+  pids=$(python3 - "$SCRIPT_DIR" "$STATE" "$$" "$FM_HARNESS_RE" "$harness_names" <<'PY'
+import os
+import re
+import subprocess
+import sys
+
+script_dir, target_state, caller_pid_raw, harness_re_raw, harness_names_raw = sys.argv[1:6]
+sys.path.insert(0, script_dir)
+try:
+    import fm_helm_process as processes
+    from fm_path_identity import same_folder
+except Exception:
+    sys.exit(2)
+
+if sys.platform not in ('linux', 'darwin'):
+    sys.exit(2)
+
+harness_re = re.compile(harness_re_raw)
+harness_parts = set(harness_names_raw.splitlines()) | {'cursor-agent'}
+interp_re = re.compile(r'^(?:node|bun|python|agent|MainThread)(?:[0-9._-].*)?$')
+version_re = re.compile(r'^v?[0-9]+\.[0-9]+')
+
+
+def maybe_harness(comm):
+    base = os.path.basename(comm).lstrip('-')
+    if harness_re.search(base) or interp_re.match(base) or version_re.match(base):
+        return True
+    return any(part in harness_parts for part in comm.split('/'))
+
+
+def is_claude_print(comm, argv):
+    rest = argv[1:]
+    if '--' in rest:
+        rest = rest[:rest.index('--')]
+    if not any(flag in rest for flag in ('-p', '--print')):
+        return False
+    head = [comm] + argv[:2]
+    return any('claude' in os.path.basename(word).lower()
+               or 'claude' in word.split('/') for word in head)
+
+
+def state_for(pid, env):
+    if env.get('FM_STATE_OVERRIDE'):
+        return env['FM_STATE_OVERRIDE']
+    if env.get('FM_HOME'):
+        return os.path.join(env['FM_HOME'], 'state')
+    if env.get('FM_ROOT_OVERRIDE'):
+        return os.path.join(env['FM_ROOT_OVERRIDE'], 'state')
+    try:
+        return os.path.join(processes.cwd(pid), 'state')
+    except OSError:
+        if processes.kernel(pid) is None:
+            return ''
+        sys.exit(2)
+
+
+try:
+    owner_uid = os.geteuid()
+    caller_pid = int(caller_pid_raw)
+    ancestors = {os.getpid(), caller_pid}
+    cur = caller_pid
+    seen = set()
+    while cur and cur not in seen and len(seen) < 128:
+        seen.add(cur)
+        ancestors.add(cur)
+        info = processes.kernel(cur)
+        cur = info['ppid'] if info else None
+
+    out = subprocess.check_output(['ps', '-axo', 'pid=,uid=,comm='],
+                                  text=True, timeout=5)
+    seen_pids = set()
+    comm_by_pid = {}
+    rows = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(None, 2)
+        if len(parts) != 3 or not parts[0].isdigit() \
+                or not parts[1].removeprefix('-').isdigit():
+            sys.exit(2)
+        pid, uid, comm = int(parts[0]), int(parts[1]), parts[2].strip()
+        seen_pids.add(pid)
+        if uid == owner_uid:
+            comm_by_pid[pid] = comm
+            if pid not in ancestors and maybe_harness(comm):
+                rows.append((pid, comm))
+    if caller_pid not in seen_pids and os.getpid() not in seen_pids:
+        sys.exit(2)
+
+    manager = [False]
+
+    def read_process(pid):
+        try:
+            return processes.process(pid)
+        except OSError:
+            if manager[0] is False:
+                manager[0] = processes.user_manager(owner_uid) if sys.platform == 'linux' else None
+            if processes.root_created(pid, manager[0]):
+                return None
+            sys.exit(2)
+
+    self_home_ancestors = []
+    for apid in sorted(ancestors - {os.getpid(), caller_pid}):
+        acomm = comm_by_pid.get(apid)
+        if not acomm or not maybe_harness(acomm):
+            continue
+        item = read_process(apid)
+        if not item or item['uid'] != owner_uid:
+            continue
+        env = item['env']
+        if not env.get('FM_LOCK_HOLDER') or env.get('FM_TASK_ID'):
+            continue
+        if same_folder(state_for(apid, env), target_state):
+            self_home_ancestors.append(apid)
+
+    for pid, comm in rows:
+        item = read_process(pid)
+        if not item or item['uid'] != owner_uid:
+            continue
+        env = item['env']
+        if not env.get('FM_LOCK_HOLDER') or env.get('FM_TASK_ID'):
+            continue
+        if not same_folder(state_for(pid, env), target_state):
+            continue
+        if is_claude_print(comm, item['argv']):
+            continue
+        self_anc = 0
+        for apid in self_home_ancestors:
+            if processes.ancestor(apid, pid):
+                self_anc = apid
+                break
+        print(f'{pid} {self_anc}')
+except (OSError, ValueError, subprocess.SubprocessError):
+    sys.exit(2)
+PY
+) || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  while IFS=' ' read -r pid self_anc; do
+    [ -n "$pid" ] || continue
+    fm_harness_pid_alive "$pid" || continue
+    if [ "${self_anc:-0}" != "0" ] && fm_harness_pid_alive "$self_anc"; then
+      continue
+    fi
+    OTHER_LIVE_MAIN_PID=$pid
+    return 0
+  done <<< "$pids"
+  return 1
 }
 
 # Take the claim lock. When the prior session's bounded startup sweep holds it,
@@ -379,7 +559,7 @@ refuse_other_holder() {
 # holder's own name is claimed; another name or a legacy pid line naming a live
 # harness is refused and nothing changes.
 named_claim_check_or_refuse() {
-  local recorded
+  local recorded other_rc
   [ -e "$LOCK" ] || [ -L "$LOCK" ] || return 0
   if [ ! -f "$LOCK" ] || [ -L "$LOCK" ]; then
     echo "error: session lock is not a regular file; operate read-only until resolved" >&2
@@ -390,7 +570,20 @@ named_claim_check_or_refuse() {
     exit 1
   }
   refuse_other_holder
-  [ "$recorded" = "$me" ] && return 0
+  if [ "$recorded" = "$me" ]; then
+    if [ -e "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ]; then
+      other_rc=0
+      other_live_main_exists || other_rc=$?
+      if [ "$other_rc" -eq 0 ]; then
+        echo "error: main is held by $HOLDER_NAME (live receipt owner pid $OTHER_LIVE_MAIN_PID); read-only" >&2
+        exit 1
+      elif [ "$other_rc" -ne 1 ]; then
+        echo "error: main is held by $HOLDER_NAME (receipt present; cannot verify no other live main exists); read-only" >&2
+        exit 1
+      fi
+    fi
+    return 0
+  fi
   if fm_harness_pid_alive "$recorded"; then
     refuse_live_owner "$recorded"
   fi
@@ -470,11 +663,30 @@ if [ "$RECEIPT_API" -eq 1 ]; then
     fi
   else
     if [ ! -f "$LOCK" ] || [ -L "$LOCK" ] ||
-       ! recorded=$(cat "$LOCK" 2>/dev/null) || [ "$recorded" != "$me" ] ||
-       [ ! -f "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ] ||
-       ! recorded=$(cat "$LOCK_RECEIPT" 2>/dev/null) || [ "$recorded" != "$RECEIPT" ]; then
+       ! recorded=$(cat "$LOCK" 2>/dev/null) || [ "$recorded" != "$me" ]; then
       echo "error: session claim no longer matches holder and receipt; nothing changed" >&2
       exit 74
+    fi
+    if [ -e "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ]; then
+      if [ ! -f "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ] ||
+         ! recorded=$(cat "$LOCK_RECEIPT" 2>/dev/null) || [ "$recorded" != "$RECEIPT" ]; then
+        echo "error: session claim no longer matches holder and receipt; nothing changed" >&2
+        exit 74
+      fi
+    elif [ "$RELEASE" -eq 1 ]; then
+      echo "error: session claim no longer matches holder and receipt; nothing changed" >&2
+      exit 74
+    else
+      other_rc=0
+      other_live_main_exists || other_rc=$?
+      if [ "$other_rc" -eq 0 ]; then
+        echo "error: session claim no longer matches holder and receipt (another live main pid $OTHER_LIVE_MAIN_PID holds this home); nothing changed" >&2
+        exit 74
+      elif [ "$other_rc" -ne 1 ]; then
+        echo "error: session claim no longer matches holder and receipt (cannot verify no other live main exists); nothing changed" >&2
+        exit 74
+      fi
+      READOPT_RECEIPT=1
     fi
   fi
 fi
