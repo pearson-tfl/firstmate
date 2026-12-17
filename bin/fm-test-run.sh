@@ -378,7 +378,7 @@ family_for_basename() {
     fm-pi-seeded-home-trust-live-e2e.test.sh|\
     fm-herdr-version-floor-live-e2e.test.sh|\
     fm-herdr-pi-stale-registration-live-e2e.test.sh|\
-    fm-worker-account-live-e2e.test.sh|fm-orca-agent-check-live-e2e.test.sh|\
+    fm-worker-account-live-e2e.test.sh|fm-orca-agent-check-live-e2e.test.sh|fm-orca-doorbell-live-e2e.test.sh|\
     fm-opencode-primary-live-e2e.test.sh|fm-pi-branch-live-e2e.test.sh|\
     fm-pi-branch-responsiveness-live-e2e.test.sh|\
     fm-worker-instructions-live-e2e.test.sh|fm-pi-primary-live-e2e.test.sh|fm-pi-codex-native.test.sh|fm-omp-primary-live-e2e.test.sh|\
@@ -751,6 +751,7 @@ tests/fm-backend-hc-liveness-live-e2e.test.sh 56
 tests/fm-backend-hc-smoke.test.sh 52
 tests/fm-backend-hc.test.sh 2815
 tests/fm-backend-orca-live-e2e.test.sh 35
+tests/fm-orca-doorbell-live-e2e.test.sh 55
 tests/fm-backend-orca-live-safety.test.sh 7928
 tests/fm-backend-orca.test.sh 31574
 tests/fm-backend-paseo-smoke.test.sh 39

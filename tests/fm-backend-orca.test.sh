@@ -3314,11 +3314,39 @@ SH
   expect_code 0 "$rc" "unlisted sole local Orca terminal with live agy should ring: $out"
   assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'unlisted live agy must receive doorbell'
 
-  # 1b. Sole local terminal with ONLY agy --bg-updater helper -> refuses (rc=3).
+  # 1b. Sole local terminal with non-interactive helpers/print invocations -> refuses (rc=3).
+  local helper_case helper_comm helper_args
+  for helper_case in \
+    $'agy\tagy --bg-updater' \
+    $'agy\tagy --prompt hello' \
+    $'agy\tagy --prompt=hello' \
+    $'agy\tagy --print=hello' \
+    $'agy\tagy -p hello' \
+    $'agy\tagy acp' \
+    $'claude\tclaude --print=hello' \
+    $'codex\tcodex exec hello'; do
+    helper_comm=${helper_case%%$'\t'*}
+    helper_args=${helper_case#*$'\t'}
+    {
+      printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+      printf '51\t50\tzsh\t-zsh\tS+\n'
+      printf '52\t51\t%s\t%s\tSl\n' "$helper_comm" "$helper_args"
+    } > "$CASE_DIR/ps"
+    printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
+    : > "$LOG"
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" \
+      FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+      bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+        . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+    expect_code 3 "$rc" "unlisted sole terminal with non-interactive '$helper_args' must refuse: $out"
+    assert_not_contains "$(cat "$LOG")" 'terminal send' "non-interactive '$helper_args' must receive no doorbell"
+  done
+
+  # 1b2. Interactive agy --prompt-interactive still rings (rc=0).
   {
     printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
     printf '51\t50\tzsh\t-zsh\tS+\n'
-    printf '52\t51\tagy\tagy --bg-updater\tSl\n'
+    printf '52\t51\tagy\tagy --prompt-interactive hi\tSl+\n'
   } > "$CASE_DIR/ps"
   printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
   : > "$LOG"
@@ -3326,8 +3354,8 @@ SH
     FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
     bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
       . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
-  expect_code 3 "$rc" "unlisted sole terminal with only agy --bg-updater helper must refuse: $out"
-  assert_not_contains "$(cat "$LOG")" 'terminal send' 'agy --bg-updater helper must receive no doorbell'
+  expect_code 0 "$rc" "interactive agy --prompt-interactive must still ring: $out"
+  assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'interactive agy --prompt-interactive must receive doorbell'
 
   # 1c. Sole local terminal with a stopped (T) interactive agy -> refuses (rc=3).
   {
@@ -3407,6 +3435,37 @@ SH
   wait "$agy_pid" 2>/dev/null || true
   expect_code 3 "$rc" "stopped exact-handle agy must refuse: $out"
   assert_not_contains "$(cat "$LOG")" 'terminal send' 'stopped exact-handle agy must receive no doorbell'
+
+  # 6. Real-process exact-handle check for non-interactive print/prompt flags
+  #    and interactive prompt text containing a literal "--print" token.
+  for helper_args in '--prompt=hello' '--print=hello' '--prompt hello'; do
+    # shellcheck disable=SC2086 # helper_args splits intentionally into CLI args.
+    ORCA_TERMINAL_HANDLE=term-seat bash -c 'exec -a agy python3 -c "import time; time.sleep(120)" "$@"' _ $helper_args &
+    agy_pid=$!
+    sleep 0.1
+    : > "$LOG"
+    out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_TWO_TERMS=1 \
+      FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+      bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+        . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+    kill "$agy_pid" 2>/dev/null || true
+    wait "$agy_pid" 2>/dev/null || true
+    expect_code 3 "$rc" "exact-handle non-interactive agy $helper_args must refuse: $out"
+    assert_not_contains "$(cat "$LOG")" 'terminal send' "exact-handle agy $helper_args must receive no doorbell"
+  done
+
+  ORCA_TERMINAL_HANDLE=term-seat bash -c 'exec -a agy python3 -c "import time; time.sleep(120)" --prompt-interactive "mention --print"' &
+  agy_pid=$!
+  sleep 0.1
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_TWO_TERMS=1 \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  kill "$agy_pid" 2>/dev/null || true
+  wait "$agy_pid" 2>/dev/null || true
+  expect_code 0 "$rc" "exact-handle agy --prompt-interactive with literal --print in prompt must still ring: $out"
+  assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'exact-handle interactive agy must receive doorbell'
 
   pass 'Orca doorbell rings unlisted local live interactive agents via exact handle or sole-terminal proof while refusing shells, helpers, stopped agents, ambiguity, and unwritable terminals'
 }

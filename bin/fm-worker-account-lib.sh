@@ -278,6 +278,24 @@ fm_worker_account_roots_match() {
   python3 "$_FM_WORKER_ACCOUNT_LIB_DIR/fm_path_identity.py" same "$left" "$right" >/dev/null 2>&1
 }
 
+# _fm_worker_account_identity_matches <cand-email> <cand-org> <target-email> <target-org> <target-is-org> <same-email-count>
+# Returns 0 only when candidate email and organization identity unambiguously
+# match the target cswap slot. Missing or mismatched organization identity on
+# an organization account, or an email shared by multiple non-org slots, fails
+# closed (returns 1).
+_fm_worker_account_identity_matches() {
+  local cand_email=$1 cand_org=$2 target_email=$3 target_org=$4 target_is_org=$5 same_email_count=$6
+  [ -n "$cand_email" ] && [ -n "$target_email" ] || return 1
+  [ "$cand_email" = "$target_email" ] || return 1
+  if [ -n "$target_org" ] || [ "$target_is_org" = true ]; then
+    [ -n "$target_org" ] && [ -n "$cand_org" ] && [ "$cand_org" = "$target_org" ] || return 1
+    return 0
+  fi
+  [ -z "$cand_org" ] || return 1
+  [ "$same_email_count" = 1 ] || return 1
+  return 0
+}
+
 # fm_worker_account_pin_matches_cswap_readonly <pin-declared> <pin-root> <num>
 # Read-only pre-check comparing a valid Claude pin against cswap account <num>
 # without invoking `cswap run` (so a disagreeing or unproven pin never prepares
@@ -287,35 +305,59 @@ fm_worker_account_roots_match() {
 #   3  read-only slot/identity match (safe to verify exact folder identity via profile)
 fm_worker_account_pin_matches_cswap_readonly() {
   local pin_declared=$1 pin_root=$2 num=$3
-  local name list list_row active slot_found target_email target_org
-  local whoami_out whoami_rc=0 verdict_row verdict cred_present cred_slot cfg_email cfg_org
-  local file_row file_email file_org
+  local name list list_lines l_marker active slot_found target_email target_org target_is_org same_email_count
+  local whoami_out whoami_rc=0 w_lines w_marker verdict cred_present cred_slot cfg_dir cfg_email cfg_org
   local -a clean=(env -i "HOME=${HOME:-}" "PATH=${PATH:-}")
   for name in TMPDIR USER LOGNAME; do
     [ -z "${!name:-}" ] || clean+=("$name=${!name}")
   done
   list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap list --json 2>/dev/null </dev/null) || list=
+  l_marker=
   active=
   slot_found=unknown
   target_email=
   target_org=
+  target_is_org=false
+  same_email_count=0
   if [ -n "$list" ]; then
-    list_row=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
+    list_lines=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
       select(type == "object" and .schemaVersion == 1)
-      | (.activeAccountNumber // "" | tostring) as $a
+      | (if (.activeAccountNumber | type) == "number" and (.activeAccountNumber == (.activeAccountNumber | floor)) and .activeAccountNumber >= 1
+         then (.activeAccountNumber | tostring) else "" end) as $a
       | if (.accounts | type) == "array" then
-          ((.accounts | map(select(.number == $n)) | .[0]) // null) as $m
-          | if $m == null then [$a, "0", "", ""]
-            else [$a, "1", (($m.email // "") | ascii_downcase), ($m.organizationUuid // "")]
+          ((.accounts | map(select(type == "object" and .number == $n)) | .[0]) // null) as $m
+          | if $m == null then ["ok", $a, "0", "", "", "false", "0"]
+            else
+              ((if ($m.email | type) == "string" then $m.email else "" end) | ascii_downcase) as $em
+              | (if ($m.organizationUuid | type) == "string" then $m.organizationUuid else "" end) as $org
+              | (.accounts | map(select(type == "object" and ((if (.email | type) == "string" then .email else "" end) | ascii_downcase) == $em and $em != "")) | length | tostring) as $cnt
+              | ["ok", $a, "1", $em, $org, (if $m.isOrganization == true then "true" else "false" end), $cnt]
             end
-        else [$a, "unknown", "", ""]
+        else ["ok", $a, "unknown", "", "", "false", "0"]
         end
-      | @tsv
-    ' 2>/dev/null) || list_row=
-    if [ -n "$list_row" ]; then
-      IFS=$'\t' read -r active slot_found target_email target_org <<EOF
-$list_row
+      | map(tostring | gsub("[\r\n]"; ""))
+      | join("\n")
+    ' 2>/dev/null) || list_lines=
+    if [ -n "$list_lines" ]; then
+      {
+        IFS= read -r l_marker || l_marker=
+        IFS= read -r active || active=
+        IFS= read -r slot_found || slot_found=
+        IFS= read -r target_email || target_email=
+        IFS= read -r target_org || target_org=
+        IFS= read -r target_is_org || target_is_org=
+        IFS= read -r same_email_count || same_email_count=
+      } <<EOF
+$list_lines
 EOF
+      if [ "$l_marker" != ok ]; then
+        active=
+        slot_found=unknown
+        target_email=
+        target_org=
+        target_is_org=false
+        same_email_count=0
+      fi
     fi
   fi
   if [ "$pin_declared" = ordinary ]; then
@@ -327,67 +369,55 @@ EOF
     # with an explicit CLAUDE_CONFIG_DIR path.
     return 1
   fi
-  if [ "$slot_found" = 0 ]; then
+  if [ "$slot_found" != 1 ]; then
     return 1
   fi
   whoami_out=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" \
     "CLAUDE_CONFIG_DIR=$pin_root" cswap whoami --json 2>/dev/null </dev/null) || whoami_rc=$?
-  if [ "$whoami_rc" -eq 0 ] || [ "$whoami_rc" -eq 1 ]; then
-    verdict_row=$(printf '%s\n' "$whoami_out" | jq -r '
-      select(type == "object" and .schemaVersion == 1)
-      | [
-          (.verdict // ""),
-          (.credentialPresent // false | tostring),
-          (.credentialSlot // "" | tostring),
-          ((.configEmail // "") | ascii_downcase),
-          (.configOrgUuid // "")
-        ] | @tsv
-    ' 2>/dev/null) || verdict_row=
-    if [ -n "$verdict_row" ]; then
-      IFS=$'\t' read -r verdict cred_present cred_slot cfg_email cfg_org <<EOF
-$verdict_row
-EOF
-      case "$verdict" in
-        logged_out|credential_missing|api_key) return 1 ;;
-      esac
-      if [ "$cred_present" = true ] && [ -n "$cred_slot" ]; then
-        case "$cred_slot" in
-          *[!0-9]*) ;;
-          *)
-            [ "$cred_slot" = "$num" ] && return 3
-            return 1
-            ;;
-        esac
-      fi
-      if [ -n "$cfg_email" ] && [ -n "$target_email" ]; then
-        [ "$cfg_email" = "$target_email" ] || return 1
-        if [ -n "$cfg_org" ] && [ -n "$target_org" ] && [ "$cfg_org" != "$target_org" ]; then
-          return 1
-        fi
-        return 3
-      fi
-    fi
+  if [ "$whoami_rc" -ne 0 ] && [ "$whoami_rc" -ne 1 ]; then
+    return 1
   fi
-  if [ -n "$target_email" ] && [ -f "$pin_root/.claude.json" ] && [ -r "$pin_root/.claude.json" ]; then
-    file_row=$(jq -r '
-      [
-        ((.oauthAccount.emailAddress // "") | ascii_downcase),
-        (.oauthAccount.organizationUuid // "")
-      ] | @tsv
-    ' "$pin_root/.claude.json" 2>/dev/null) || file_row=
-    if [ -n "$file_row" ]; then
-      IFS=$'\t' read -r file_email file_org <<EOF
-$file_row
+  w_lines=$(printf '%s\n' "$whoami_out" | jq -r '
+    select(type == "object" and .schemaVersion == 1)
+    | [
+        "ok",
+        (if (.verdict | type) == "string" then .verdict else "" end),
+        (if .credentialPresent == true then "true" else "false" end),
+        (if (.credentialSlot | type) == "string" or (.credentialSlot | type) == "number" then (.credentialSlot | tostring) else "" end),
+        (if (.configDir | type) == "string" then .configDir else "" end),
+        ((if (.configEmail | type) == "string" then .configEmail else "" end) | ascii_downcase),
+        (if (.configOrgUuid | type) == "string" then .configOrgUuid else "" end)
+      ]
+    | map(tostring | gsub("[\r\n]"; ""))
+    | join("\n")
+  ' 2>/dev/null) || w_lines=
+  [ -n "$w_lines" ] || return 1
+  {
+    IFS= read -r w_marker || w_marker=
+    IFS= read -r verdict || verdict=
+    IFS= read -r cred_present || cred_present=
+    IFS= read -r cred_slot || cred_slot=
+    IFS= read -r cfg_dir || cfg_dir=
+    IFS= read -r cfg_email || cfg_email=
+    IFS= read -r cfg_org || cfg_org=
+  } <<EOF
+$w_lines
 EOF
-      if [ -n "$file_email" ]; then
-        [ "$file_email" = "$target_email" ] || return 1
-        if [ -n "$file_org" ] && [ -n "$target_org" ] && [ "$file_org" != "$target_org" ]; then
-          return 1
-        fi
-        return 3
-      fi
-    fi
+  [ "$w_marker" = ok ] || return 1
+  [ "$verdict" = agree ] && [ "$cred_present" = true ] || return 1
+  if [ -n "$cfg_dir" ] && ! fm_worker_account_roots_match "$pin_root" "$cfg_dir"; then
+    return 1
   fi
+  if [ -n "$cred_slot" ]; then
+    case "$cred_slot" in
+      *[!0-9]*) return 1 ;;
+      *)
+        [ "$cred_slot" = "$num" ] && return 3
+        return 1
+        ;;
+    esac
+  fi
+  _fm_worker_account_identity_matches "$cfg_email" "$cfg_org" "$target_email" "$target_org" "$target_is_org" "$same_email_count" && return 3
   return 1
 }
 

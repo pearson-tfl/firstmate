@@ -691,9 +691,8 @@ SH
     'agreeing home-wide pin should select cswap:2'
   rm -f "$HOME_DIR/config/claude-account"
 
-  # Older cswap without whoami: reads .claude.json email read-only to allow
-  # agreeing cswap:2 and refuses disagreeing cswap:8 without preparing cswap:8.
-  # Without whoami or .claude.json, refuses closed without preparing any profile.
+  # Older cswap without whoami fails closed without preparing any profile, even
+  # when .claude.json contains a matching email (guard refuses what it cannot prove).
   no_whoami_bin="$CASE/no-whoami-bin"
   mkdir -p "$no_whoami_bin"
   cat > "$no_whoami_bin/cswap" <<SH
@@ -703,30 +702,120 @@ exec '$FAKEBIN/cswap' "\$@"
 SH
   chmod +x "$no_whoami_bin/cswap"
   printf '%s\n' "$CASE/sessions/2" > "$pin"
-  rm -f "$CASE/sessions/2/.claude.json" "$CASE/cswap-runs"
-  out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
-    . "$1/bin/fm-worker-account-lib.sh"
-    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
-  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
-  expect_code 1 "$rc" "unverified pin without whoami must refuse cswap:8: $out"
-  assert_contains "$out" "$pin" 'unverified mismatch refusal must name the pin'
-  assert_absent "$CASE/cswap-runs" 'unverified mismatch without whoami must not prepare cswap:8'
-
   printf '{"oauthAccount":{"emailAddress":"a2@example.test"}}\n' > "$CASE/sessions/2/.claude.json"
   rm -f "$CASE/cswap-runs"
   out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
     . "$1/bin/fm-worker-account-lib.sh"
     fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
   ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
-  expect_code 0 "$rc" "old cswap without whoami must still allow agreeing pin via .claude.json: $out"
+  expect_code 1 "$rc" "unverified pin without whoami must refuse cswap:2 closed: $out"
+  assert_contains "$out" "$pin" 'unverified refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'unverified refusal without whoami must not prepare cswap:2'
+
+  # A different pinned directory carrying .claude.json with slot 2's email and
+  # missing organization identity must refuse BEFORE any cswap run preparation.
+  local other_email_dir="$CASE/other-email-dir"
+  mkdir -p "$other_email_dir"
+  printf '{}\n' > "$other_email_dir/.credentials.json"
+  printf '{"oauthAccount":{"emailAddress":"a2@example.test"}}\n' > "$other_email_dir/.claude.json"
+  printf '%s\n' "$other_email_dir" > "$pin"
   rm -f "$CASE/cswap-runs"
-  out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
     . "$1/bin/fm-worker-account-lib.sh"
-    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
   ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
-  expect_code 1 "$rc" "old cswap without whoami must still refuse disagreeing pin: $out"
-  assert_contains "$out" "$pin" 'old cswap refusal must name the pin'
-  assert_absent "$CASE/cswap-runs" 'old cswap mismatch must not prepare cswap:8'
+  expect_code 1 "$rc" "a different directory with matching email in .claude.json must refuse cswap:2: $out"
+  assert_contains "$out" "$pin" 'different-dir email mismatch must name the pin'
+  assert_absent "$CASE/cswap-runs" 'different-dir refusal must not prepare cswap:2'
+
+  # activeAccountNumber: null in cswap list --json must not collapse tab fields:
+  # - ordinary pin + cswap:1 must refuse with ZERO cswap run preparation;
+  # - agreeing directory pin ($CASE/sessions/1) + cswap:1 must still succeed.
+  local null_active_bin="$CASE/null-active-bin"
+  mkdir -p "$null_active_bin" "$CASE/sessions/1"
+  printf '{}\n' > "$CASE/sessions/1/.credentials.json"
+  cat > "$null_active_bin/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = list ] && [ "\${2:-}" = --json ]; then
+  printf '{"schemaVersion":1,"activeAccountNumber":null,"accounts":[{"number":1,"email":"a1@example.test","organizationUuid":"org-1","isOrganization":true,"active":false,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-2","isOrganization":true,"active":false,"usageStatus":"ok"}]}\n'
+  exit 0
+fi
+if [ "\${1:-}" = run ] && [ "\${2:-}" = 1 ]; then
+  printf '1\n' >> '$CASE/cswap-runs'
+  shift 2
+  while [ "\$#" -gt 0 ]; do
+    case "\$1" in
+      --share-history) shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  CLAUDE_CONFIG_DIR='$CASE/sessions/1' exec claude "\$@"
+fi
+exec '$FAKEBIN/cswap' "\$@"
+SH
+  chmod +x "$null_active_bin/cswap"
+  printf 'ordinary\n' > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$null_active_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "activeAccountNumber:null with ordinary pin must refuse cswap:1: $out"
+  assert_contains "$out" "$pin" 'null-active ordinary refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'null-active ordinary refusal must not prepare cswap:1'
+
+  printf '%s\n' "$CASE/sessions/1" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$null_active_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "activeAccountNumber:null with agreeing directory pin must allow cswap:1: $out"
+  assert_equals "$(printf 'cswap:1\t%s\t' "$CASE/sessions/1")" "$out" \
+    'null-active agreeing directory pin should keep cswap:1'
+
+  # whoami with credentialSlot:null must not shift fields:
+  # - agreeing org UUID + email accepts;
+  # - missing org UUID when target slot carries organizationUuid refuses without preparation.
+  local null_slot_bin="$CASE/null-slot-bin"
+  mkdir -p "$null_slot_bin"
+  cat > "$null_slot_bin/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = list ] && [ "\${2:-}" = --json ]; then
+  printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-2","isOrganization":true,"active":false,"usageStatus":"ok"}]}\n'
+  exit 0
+fi
+if [ "\${1:-}" = whoami ] && [ "\${2:-}" = --json ]; then
+  if [ -f '$CASE/whoami-missing-org' ]; then
+    printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":null,"verdict":"agree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+  else
+    printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":"org-2","verdict":"agree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+  fi
+  exit 0
+fi
+exec '$FAKEBIN/cswap' "\$@"
+SH
+  chmod +x "$null_slot_bin/cswap"
+  printf '%s\n' "$CASE/sessions/2" > "$pin"
+  rm -f "$CASE/whoami-missing-org" "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$null_slot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "whoami with empty credentialSlot and matching email+org must allow agreeing pin: $out"
+
+  : > "$CASE/whoami-missing-org"
+  printf '%s\n' "$other_email_dir" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$null_slot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "whoami with matching email but missing org UUID must refuse cswap:2: $out"
+  assert_contains "$out" "$pin" 'missing-org refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'missing-org refusal must not prepare cswap:2'
+  rm -f "$CASE/whoami-missing-org"
 
   # Post-wait race: an agreeing pin created during sign-in check must succeed.
   rm -f "$pin"

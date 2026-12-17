@@ -982,25 +982,146 @@ fm_backend_orca_local_agent_in() {  # <dir>
   return 1
 }
 
-# fm_backend_orca_is_agy_helper_args: 0 when <comm> <args> is a non-interactive
-# agy print or background-updater helper rather than an interactive seat TUI.
-fm_backend_orca_is_agy_helper_args() {  # <comm> <args>
-  local comm=${1##*/} args=$2 argv0 base rest tok
+# fm_backend_orca_is_noninteractive_agent: 0 when <comm> <args> [<pid>] is a
+# non-interactive print/batch/subcommand/helper invocation rather than an
+# interactive seat TUI eligible to receive a terminal doorbell.
+# Prefers exact NUL-delimited /proc/<pid>/cmdline argv tokens when readable so
+# quoted prompt text cannot look like a flag; falls back to flattened args.
+fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
+  local comm=${1##*/} args=$2 pid=${3:-} argv0 base kind='' tok
+  local -a argv=()
+  local i=1 argc=0 skip_next=0 seen_pos=0 prev_mode=0
   comm=${comm#-}
-  argv0=${args%%[[:space:]]*}
+  if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+    while IFS= read -r -d '' tok || [ -n "$tok" ]; do
+      argv+=("$tok")
+    done < "/proc/$pid/cmdline" 2>/dev/null || argv=()
+  fi
+  if [ "${#argv[@]}" -gt 0 ]; then
+    argv0=${argv[0]}
+  else
+    argv0=${args%%[[:space:]]*}
+    local rest=${args#"$argv0"}
+    argv=("$argv0")
+    for tok in $rest; do
+      argv+=("$tok")
+    done
+  fi
   base=${argv0##*/}
   base=${base#-}
   case "$comm:$base" in
-    agy:*|*:agy|agy.vendor:*|*:agy.vendor) ;;
+    agy:*|*:agy|agy.vendor:*|*:agy.vendor) kind=agy ;;
+    *claude*:*|*:*claude*) kind=claude ;;
+    pi:*|*:pi|pi-signed:*|*:pi-signed|pi-launcher:*|*:pi-launcher) kind=pi ;;
+    *codex*:*|*:*codex*) kind=codex ;;
     *) return 1 ;;
   esac
-  case " $args " in
-    *' --prompt-interactive '*) return 1 ;;
-  esac
-  rest=${args#"$argv0"}
-  for tok in $rest; do
+  argc=${#argv[@]}
+  while [ "$i" -lt "$argc" ]; do
+    tok=${argv[$i]}
+    i=$((i + 1))
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      if [ "$prev_mode" -eq 1 ]; then
+        prev_mode=0
+        case "$tok" in
+          json|rpc) return 0 ;;
+        esac
+      fi
+      continue
+    fi
     case "$tok" in
-      -p|--print|--bg-updater) return 0 ;;
+      --) break ;;
+    esac
+    case "$kind" in
+      agy)
+        case "$tok" in
+          -p|-p=*|--print|--print=*|--prompt|--prompt=*|--bg-updater|--bg-updater=*|--hub|-h|--help|--version)
+            return 0
+            ;;
+          -i|--prompt-interactive|--model|--effort|--mode|--conversation|-r|--resume|--project|--add-dir|--agent|--log-file|--settings|--hub-port|--input-format|--output-format|--json-schema|--print-timeout)
+            skip_next=1
+            ;;
+          -*) ;;
+          *)
+            if [ "$seen_pos" -eq 0 ]; then
+              seen_pos=1
+              case "$tok" in
+                acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|server|update|usage)
+                  return 0
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+      claude)
+        case "$tok" in
+          -p|-p=*|--print|--print=*|--bg|--background|-h|--help|-v|--version)
+            return 0
+            ;;
+          --model|--effort|--permission-mode|--settings|--add-dir|--append-system-prompt|--system-prompt|--resume|-r|--session-id|--output-format|--input-format|--max-turns|--mcp-config)
+            skip_next=1
+            ;;
+          -*) ;;
+          *)
+            if [ "$seen_pos" -eq 0 ]; then
+              seen_pos=1
+              case "$tok" in
+                auth|doctor|mcp|update|install|setup-token|config|migrate-installer)
+                  return 0
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+      pi)
+        case "$tok" in
+          -p|-p=*|--print|--print=*|--mode=json|--mode=rpc|--list-models|-h|--help|-v|--version)
+            return 0
+            ;;
+          --mode)
+            skip_next=1
+            prev_mode=1
+            ;;
+          --provider|--model|--models|--system-prompt|--append-system-prompt|--prompt-template|--tui-mode|--session-dir|--session-id|-e|--extension)
+            skip_next=1
+            ;;
+          -*) ;;
+          *)
+            if [ "$seen_pos" -eq 0 ]; then
+              seen_pos=1
+              case "$tok" in
+                auth|update|install|remove|uninstall|list|config|mcp)
+                  return 0
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+      codex)
+        case "$tok" in
+          -h|--help|-V|--version)
+            return 0
+            ;;
+          -c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir)
+            skip_next=1
+            ;;
+          -*) ;;
+          *)
+            if [ "$seen_pos" -eq 0 ]; then
+              seen_pos=1
+              case "$tok" in
+                exec|login|logout|mcp|completion|features|help)
+                  return 0
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
     esac
   done
   return 1
@@ -1008,7 +1129,7 @@ fm_backend_orca_is_agy_helper_args() {  # <comm> <args>
 
 # fm_backend_orca_pid_is_live_doorbell_agent: 0 when <pid> is a live,
 # non-stopped, interactive harness agent eligible to receive a terminal
-# doorbell (excludes stopped/zombie processes and non-interactive agy helpers).
+# doorbell (excludes stopped/zombie processes and non-interactive helpers).
 fm_backend_orca_pid_is_live_doorbell_agent() {  # <pid>
   local pid=$1 stat comm args
   stat=$(ps -o stat= -p "$pid" 2>/dev/null) || return 1
@@ -1019,7 +1140,7 @@ fm_backend_orca_pid_is_live_doorbell_agent() {  # <pid>
   comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
   args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || return 1
   [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] || return 1
-  ! fm_backend_orca_is_agy_helper_args "$comm" "$args"
+  ! fm_backend_orca_is_noninteractive_agent "$comm" "$args" "$pid"
 }
 
 # fm_backend_orca_local_doorbell_agent_in: whether a live, non-stopped,
