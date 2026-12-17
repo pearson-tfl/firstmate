@@ -82,8 +82,10 @@
 #     live main harness; if proven to be the sole live main, it re-adopts its
 #     receipt into state/.lock-receipt instead of locking itself out read-only.
 #     Another live main (including a parent/child nested main), a different or
-#     unsafe receipt pathname, or unreadable kernel process inspection still
-#     refuses (exit 74) unchanged.
+#     unsafe receipt pathname, or unreadable kernel process inspection (including
+#     an uninspectable verified or ambiguous harness) still refuses (exit 74)
+#     unchanged; an uninspectable process showing no structural sign of being a
+#     Firstmate harness does not block acquisition.
 # Exit 64 means invalid arguments/holder/receipt; 73 means reserve found an
 # existing lock pathname; 74 means a receipt/legacy operation found a missing,
 # changed, unsafe or foreign claim; 1 means publication/I/O failure. Refusals
@@ -367,23 +369,55 @@ publish_lock_receipt() {
 # Return 0 (and set OTHER_LIVE_MAIN_PID) when another live verified main
 # harness carrying FM_LOCK_HOLDER for this state directory exists beyond this
 # call's own innermost live main harness; return 1 when proven absent; return 2
-# when kernel process inspection is unavailable or unreadable (callers fail
-# closed).
+# when kernel process inspection itself fails or an uninspectable process shows
+# structural signs of being a verified or ambiguous harness (callers fail
+# closed). An uninspectable process whose readable structural facts (owner UID,
+# kernel comm, argv, exe, and cwd when argv is absent) show no sign of being a
+# harness does not block the lock.
 # Reads the kernel process table directly (Linux /proc, macOS proc_listallpids)
 # via bin/fm_helm_process.py and bin/fm_path_identity.py, and classifies each
-# candidate's kernel-read comm/argv through the single owner
+# candidate's kernel-read comm/argv/exe through the single owner
 # fm_harness_process_matches in bin/fm-session-lock-lib.sh with zero extra ps
 # calls.
+fm_unreadable_argv_ambiguous_comm() {  # <comm> [exe]
+  local comm=$1 exe=${2:-} base exe_base
+  [ -n "$comm" ] || return 0
+  base=$(basename -- "$comm")
+  base=${base#-}
+  case "$base" in
+    *[Nn][Oo][Dd][Ee]*|*[Pp][Yy][Tt][Hh][Oo][Nn]*|*[Bb][Uu][Nn]*|[Aa][Gg][Ee][Nn][Tt]|[Mm]ain[Tt]hread)
+      return 0 ;;
+  esac
+  if [[ "$base" =~ ^[vV]?[0-9]+\.[0-9]+ ]]; then
+    return 0
+  fi
+  if [ -n "$exe" ]; then
+    exe_base=$(basename -- "$exe")
+    case "$exe_base" in
+      *[Nn][Oo][Dd][Ee]*|*[Pp][Yy][Tt][Hh][Oo][Nn]*|*[Bb][Uu][Nn]*|[Aa][Gg][Ee][Nn][Tt]|[Mm]ain[Tt]hread)
+        return 0 ;;
+    esac
+    if [[ "$exe_base" =~ ^[vV]?[0-9]+\.[0-9]+ ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 other_live_main_exists() {
-  local scan_out rc=0 tag pid rank comm argv0 script_field script_arg args saw_end=0
+  local scan_out rc=0 tag pid rank has_argv_field has_argv comm argv0 script_field script_arg exe_field exe cwd_field cwd_in_home args_field args saw_end=0
+  local matched_harness
   local self_main='' self_rank=999999
   local -a live_pids=()
   OTHER_LIVE_MAIN_PID=
   scan_out=$(python3 - "$SCRIPT_DIR" "$STATE" "$$" <<'PY'
 import ctypes
+import errno
 import os
 from pathlib import Path
+import struct
 import sys
+import time
 
 script_dir, target_state, caller_pid_raw = sys.argv[1:4]
 sys.path.insert(0, script_dir)
@@ -486,6 +520,73 @@ def kernel_comm(pid, fallback):
     return fallback
 
 
+def kernel_exe(pid):
+    if sys.platform == 'linux':
+        try:
+            return os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')
+        except OSError:
+            return ''
+    try:
+        libc = ctypes.CDLL(None)
+        libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        libc.proc_pidpath.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(4096)
+        got = libc.proc_pidpath(pid, buf, ctypes.sizeof(buf))
+        if got > 0:
+            return os.fsdecode(buf.raw[:got]).rstrip('\0')
+    except (OSError, AttributeError):
+        pass
+    return ''
+
+
+def parse_linux_cmdline(raw):
+    trimmed = raw.rstrip(b'\0')
+    if not trimmed:
+        return []
+    argv = [os.fsdecode(v) for v in trimmed.split(b'\0')]
+    if not argv or not argv[0]:
+        return []
+    return argv
+
+
+def parse_linux_env(raw):
+    if not raw:
+        return {}
+    if raw.startswith(b'\0'):
+        return None
+    try:
+        return processes.pairs(raw.split(b'\0'))
+    except OSError:
+        return None
+
+
+def mac_args_split(pid):
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err) if err else 'kernel process arguments unavailable')
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err) if err else 'kernel process arguments unavailable')
+    raw = buf.raw[:size.value]
+    if len(raw) < 4:
+        raise OSError('short kernel process arguments')
+    argc = struct.unpack('=i', raw[:4])[0]
+    exec_raw, sep, rest = raw[4:].partition(b'\0')
+    values = rest.lstrip(b'\0').split(b'\0')
+    if not sep or argc < 1 or len(values) <= argc:
+        raise OSError('invalid kernel argument count')
+    argv = [os.fsdecode(v) for v in values[:argc]]
+    try:
+        env = processes.pairs(values[argc:])
+    except OSError:
+        env = None
+    return argv, env, os.fsdecode(exec_raw)
+
+
 def is_helper_subprocess(comm, argv):
     rest = argv[1:]
     if '--' in rest:
@@ -516,7 +617,17 @@ def state_for(pid, env):
     except OSError:
         if processes.kernel(pid) is None:
             return ''
-        sys.exit(2)
+        return None
+
+
+def cwd_matches_target(pid):
+    if sys.platform != 'linux':
+        return False
+    try:
+        proc_cwd = str(Path('/proc', str(pid), 'cwd').resolve(strict=True))
+    except OSError:
+        return False
+    return same_folder(os.path.join(proc_cwd, 'state'), target_state)
 
 
 try:
@@ -539,122 +650,218 @@ try:
 
     manager = [False]
 
+    def safe_kernel(pid):
+        try:
+            return processes.kernel(pid)
+        except OSError:
+            if sys.platform == 'linux' and not (Path('/proc') / str(pid)).exists():
+                return None
+            time.sleep(0.02)
+            return processes.kernel(pid)
+
     def can_skip_unreadable(pid):
         if sys.platform != 'linux':
             return False
         if manager[0] is False:
             manager[0] = processes.user_manager(owner_uid)
-        return processes.root_created(pid, manager[0]) or is_linux_setgid_nondumpable(pid)
-
-    def linux_nondumpable_env(pid, k):
-        """Read argv and same-session ancestor FM_* env for a Linux PR_SET_DUMPABLE=0 process.
-
-        Some harnesses (verified: cursor-agent on Linux) set PR_SET_DUMPABLE=0,
-        making /proc/<pid>/environ root-owned (EACCES) while /proc/<pid>/cmdline
-        stays readable. Walk same-session same-UID ancestors for FM_* home/holder
-        attribution; return (argv, env_or_None) or None if the process exited.
-        """
-        proc = Path('/proc') / str(pid)
         try:
-            if (proc / 'environ').stat().st_uid != 0:
-                return False
-            raw_cmd = (proc / 'cmdline').read_bytes()
-        except (FileNotFoundError, ProcessLookupError):
-            return None
+            return processes.root_created(pid, manager[0]) or is_linux_setgid_nondumpable(pid)
         except OSError:
             return False
-        after = processes.kernel(pid)
+
+    def read_proc_fields(pid, k):
+        if sys.platform == 'linux':
+            proc = Path('/proc') / str(pid)
+            for attempt in range(3):
+                try:
+                    raw_cmd = (proc / 'cmdline').read_bytes()
+                except (FileNotFoundError, ProcessLookupError):
+                    return None
+                except OSError:
+                    argv = []
+                else:
+                    argv = parse_linux_cmdline(raw_cmd)
+                try:
+                    raw_env = (proc / 'environ').read_bytes()
+                except (FileNotFoundError, ProcessLookupError):
+                    return None
+                except OSError:
+                    env = None
+                else:
+                    env = parse_linux_env(raw_env)
+                comm = kernel_comm(pid, '')
+                exe = kernel_exe(pid)
+                try:
+                    after = safe_kernel(pid)
+                except OSError:
+                    after = None
+                if not after or not processes.same(k, after):
+                    return None
+                # On Linux, a process in do_exit() after exit_mm() or mid-execve
+                # momentarily exposes an empty cmdline before becoming a zombie
+                # or finishing exec; re-check briefly so exiting transients are
+                # never misclassified as persistent empty-argv processes.
+                if not argv and attempt + 1 < 3:
+                    time.sleep(0.05)
+                    continue
+                return argv, env, exe, comm
+            return [], None, '', ''
+        for attempt in range(3):
+            try:
+                argv, env, exec_path = mac_args_split(pid)
+                comm = kernel_comm(pid, '')
+                exe = exec_path or kernel_exe(pid)
+                after = safe_kernel(pid)
+                if not after or not processes.same(k, after):
+                    return None
+                return argv, env, exe, comm
+            except OSError as err:
+                try:
+                    after = safe_kernel(pid)
+                except OSError:
+                    after = None
+                if not after or not processes.same(k, after):
+                    return None
+                if err.errno in (errno.EPERM, errno.EACCES):
+                    break
+                if err.errno == errno.ESRCH:
+                    return None
+                if attempt + 1 < 3:
+                    time.sleep(0.05)
+        comm = kernel_comm(pid, '')
+        exe = kernel_exe(pid)
+        try:
+            after = safe_kernel(pid)
+        except OSError:
+            after = None
         if not after or not processes.same(k, after):
             return None
-        argv = [os.fsdecode(v) for v in raw_cmd.split(b'\0')[:-1]]
-        if not argv:
-            return False
-        fm_keys = ('FM_HOME', 'FM_STATE_OVERRIDE', 'FM_ROOT_OVERRIDE',
-                   'FM_LOCK_HOLDER', 'FM_TASK_ID')
-        cur = k['ppid']
+        return [], None, exe, comm
+
+    def read_env_only(pid, k):
+        if sys.platform == 'linux':
+            try:
+                raw_env = (Path('/proc') / str(pid) / 'environ').read_bytes()
+            except OSError:
+                return None
+            try:
+                after = safe_kernel(pid)
+            except OSError:
+                return None
+            if not after or not processes.same(k, after):
+                return None
+            return parse_linux_env(raw_env)
+        try:
+            _, env, _ = mac_args_split(pid)
+            after = safe_kernel(pid)
+        except OSError:
+            return None
+        if not after or not processes.same(k, after):
+            return None
+        return env
+
+    def ancestor_fm_env(pid, k):
+        cur_anc = k['ppid']
         seen_anc = {pid}
         hops = 0
-        while cur and cur > 1 and cur not in seen_anc and hops < 16:
-            seen_anc.add(cur)
+        while cur_anc and cur_anc > 1 and cur_anc not in seen_anc and hops < 16:
+            seen_anc.add(cur_anc)
             hops += 1
-            anc_k = processes.kernel(cur)
+            try:
+                anc_k = safe_kernel(cur_anc)
+            except OSError:
+                break
             if not anc_k or anc_k['uid'] != owner_uid or anc_k['sid'] != k['sid']:
                 break
-            if os.access(f'/proc/{cur}/environ', os.R_OK):
-                try:
-                    anc_item = processes.process(cur)
-                except OSError:
-                    anc_item = None
-                if anc_item and any(anc_item['env'].get(key) for key in fm_keys):
-                    return argv, anc_item['env']
-            cur = anc_k['ppid']
-        return argv, None
+            anc_env = read_env_only(cur_anc, anc_k)
+            if anc_env:
+                if anc_env.get('FM_TASK_ID') or anc_env.get('FM_LOCK_HOLDER'):
+                    return anc_env
+                # A readable non-empty ancestor without FM_TASK_ID or
+                # FM_LOCK_HOLDER cannot pass down an older ancestor's values.
+                break
+            cur_anc = anc_k['ppid']
+        return None
+
+    def emit(tag, pid, k, argv, exe, comm, has_argv, cwd_in_home=False):
+        if tag == 'UNATTRIBUTED':
+            try:
+                after = safe_kernel(pid)
+            except OSError:
+                after = None
+            if not after or not processes.same(k, after):
+                return
+        comm_val = comm or (argv[0] if has_argv else exe)
+        if has_argv and is_helper_subprocess(comm_val, argv):
+            return
+        argv0 = argv[0] if has_argv else exe
+        script_arg = interpreter_script_arg(argv) if has_argv else ''
+        args_str = clean_field(' '.join(argv)) if has_argv else ''
+        r = chain_rank.get(pid, -1)
+        print('\t'.join((
+            tag,
+            str(pid),
+            str(r),
+            'H:' + ('1' if has_argv else '0'),
+            'C:' + clean_field(comm_val),
+            'A:' + clean_field(argv0),
+            'S:' + clean_field(script_arg),
+            'E:' + clean_field(exe),
+            'D:' + ('1' if cwd_in_home else '0'),
+            'G:' + args_str,
+        )))
 
     for pid in all_pids:
         if pid == self_py_pid or pid == caller_pid:
             continue
         try:
-            k = processes.kernel(pid)
+            k = safe_kernel(pid)
         except OSError:
+            if sys.platform == 'linux':
+                try:
+                    st = (Path('/proc') / str(pid)).stat()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except OSError:
+                    pass
+                else:
+                    if st.st_uid != owner_uid:
+                        continue
             if can_skip_unreadable(pid):
                 continue
             sys.exit(2)
         if not k or k['uid'] != owner_uid:
             continue
-        item = None
-        if sys.platform == 'linux' and not os.access(f'/proc/{pid}/environ', os.R_OK):
+        obs = read_proc_fields(pid, k)
+        if obs is None:
+            continue
+        argv, env, exe, comm = obs
+        has_argv = bool(argv)
+        if env is None:
             if can_skip_unreadable(pid):
                 continue
-            nd = linux_nondumpable_env(pid, k)
-            if nd is None:
+            comm_val = comm or (argv[0] if has_argv else exe)
+            if has_argv and is_helper_subprocess(comm_val, argv):
                 continue
-            if nd is not False:
-                nd_argv, nd_env = nd
-                comm = kernel_comm(pid, nd_argv[0])
-                if is_helper_subprocess(comm, nd_argv):
-                    continue
-                if nd_env is None:
-                    r = chain_rank.get(pid, -1)
-                    print('\t'.join((
-                        'UNATTRIBUTED',
-                        str(pid),
-                        str(r),
-                        'C:' + clean_field(comm),
-                        'A:' + clean_field(nd_argv[0]),
-                        'S:' + clean_field(interpreter_script_arg(nd_argv)),
-                        clean_field(' '.join(nd_argv)),
-                    )))
-                    continue
-                item = dict(k, argv=nd_argv, env=nd_env)
-        if item is None:
-            try:
-                item = processes.process(pid)
-            except OSError:
-                if can_skip_unreadable(pid):
-                    continue
-                sys.exit(2)
-        if not item or item['uid'] != owner_uid:
-            continue
-        env = item['env']
+            anc_env = ancestor_fm_env(pid, k)
+            if anc_env is None:
+                emit('UNATTRIBUTED', pid, k, argv, exe, comm, has_argv,
+                     cwd_in_home=(not has_argv and cwd_matches_target(pid)))
+                continue
+            env = anc_env
         if not env.get('FM_LOCK_HOLDER') or env.get('FM_TASK_ID'):
             continue
-        if not same_folder(state_for(pid, env), target_state):
+        state_path = state_for(pid, env)
+        if state_path == '':
             continue
-        argv = item['argv']
-        comm = kernel_comm(pid, argv[0])
-        if is_helper_subprocess(comm, argv):
+        if state_path is None:
+            emit('UNATTRIBUTED', pid, k, argv, exe, comm, has_argv,
+                 cwd_in_home=(not has_argv and cwd_matches_target(pid)))
             continue
-        r = chain_rank.get(pid, -1)
-        args_str = clean_field(' '.join(argv))
-        print('\t'.join((
-            'ITEM',
-            str(pid),
-            str(r),
-            'C:' + clean_field(comm),
-            'A:' + clean_field(argv[0]),
-            'S:' + clean_field(interpreter_script_arg(argv)),
-            args_str,
-        )))
+        if not same_folder(state_path, target_state):
+            continue
+        emit('ITEM', pid, k, argv, exe, comm, has_argv,
+             cwd_in_home=(not has_argv and cwd_matches_target(pid)))
     print('END')
 except (OSError, ValueError):
     sys.exit(2)
@@ -662,7 +869,7 @@ PY
 ) || rc=$?
   [ "$rc" -eq 0 ] || return 2
   local -a unattr_pids=()
-  while IFS=$'\t' read -r tag pid rank comm argv0 script_field args; do
+  while IFS=$'\t' read -r tag pid rank has_argv_field comm argv0 script_field exe_field cwd_field args_field; do
     [ -n "$tag" ] || continue
     if [ "$tag" = END ]; then
       saw_end=1
@@ -673,10 +880,22 @@ PY
     fi
     case "$pid" in ''|*[!0-9]*) return 2 ;; esac
     case "$rank" in -1|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;; *) return 2 ;; esac
+    case "$has_argv_field" in H:0|H:1) has_argv=${has_argv_field#H:} ;; *) return 2 ;; esac
     case "$comm" in C:*) comm=${comm#C:} ;; *) return 2 ;; esac
     case "$argv0" in A:*) argv0=${argv0#A:} ;; *) return 2 ;; esac
     case "$script_field" in S:*) script_arg=${script_field#S:} ;; *) return 2 ;; esac
-    if fm_harness_process_matches "$comm" "$args" "$argv0" "$script_arg"; then
+    case "$exe_field" in E:*) exe=${exe_field#E:} ;; *) return 2 ;; esac
+    case "$cwd_field" in D:0|D:1) cwd_in_home=${cwd_field#D:} ;; *) return 2 ;; esac
+    case "$args_field" in G:*) args=${args_field#G:} ;; *) return 2 ;; esac
+    matched_harness=0
+    if { [ -n "$comm" ] || [ -n "$argv0" ]; } &&
+       fm_harness_process_matches "$comm" "$args" "$argv0" "$script_arg"; then
+      matched_harness=1
+    elif [ -n "$exe" ] && [ "$exe" != "$argv0" ] &&
+         fm_harness_process_matches "$comm" "$args" "$exe" "$script_arg"; then
+      matched_harness=1
+    fi
+    if [ "$matched_harness" -eq 1 ]; then
       if [ "$tag" = UNATTRIBUTED ]; then
         unattr_pids+=("$pid")
       else
@@ -686,6 +905,9 @@ PY
         self_rank=$rank
         self_main=$pid
       fi
+    elif [ "$has_argv" -eq 0 ] &&
+         { [ "$cwd_in_home" -eq 1 ] || fm_unreadable_argv_ambiguous_comm "$comm" "$exe"; }; then
+      unattr_pids+=("$pid")
     fi
   done <<< "$scan_out"
   [ "$saw_end" -eq 1 ] || return 2

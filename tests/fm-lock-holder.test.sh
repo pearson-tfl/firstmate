@@ -1126,7 +1126,290 @@ PY
   pass "fm_stop_process_group kills TERM-ignoring descendants after launcher exit and fails loudly on survivors"
 }
 
+test_uninspectable_unrelated_processes_do_not_block_lock_while_live_mains_still_refuse() {
+  local home receipt out before pid main_pid tmp_cwd
+  home=$(new_home uninspectable-proc)
+  receipt=$(reserve "$home")
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=0" "setup receipt-less claim must succeed"
+  [ ! -e "$home/state/.lock-receipt" ] || fail "setup claim must leave .lock-receipt absent"
+
+  # Helper: wait for a fixture ready file with a bounded iteration poll.
+  wait_ready() {
+    local ready=$1 n=0
+    while [ "$n" -lt 100 ] && [ ! -f "$ready" ]; do
+      sleep 0.05
+      n=$((n + 1))
+    done
+    [ -f "$ready" ] || fail "fixture never became ready ($ready)"
+  }
+
+  # 1. Portable guard: a real second live main still refuses both receipt-less
+  #    and receipt-carrying acquires without changing lock state.
+  main_pid=$(start_live_main "$home" "$home/live-main.ready" -- FM_LOCK_HOLDER=pocock)
+  printf 'live-main-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(claim "$home" pocock)
+  assert_contains "$out" "rc=1" "real second live main must refuse receipt-less acquire"
+  assert_contains "$out" "live main pid" "refusal must identify the live main pid"
+  assert_equals "$before" "$(snapshot "$home")" "refused receipt-less acquire must change nothing"
+  out=$(in_py_claude_session "$home" second-receipt '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=74" "real second live main must refuse receipt-carrying acquire"
+  assert_equals "$before" "$(snapshot "$home")" "refused receipt-carrying acquire must change nothing"
+  fm_stop_fixture_pid "$main_pid"
+
+  if [ "$(uname -s)" = Linux ]; then
+    # 2. Exact Dell incident shape: an unrelated same-UID process whose
+    #    /proc/<pid>/environ is overwritten with non-KEY=VAL bytes (as
+    #    Chromium/Electron SetProcessTitle does in 1Password/Chromium helpers)
+    #    must NOT block lock acquisition or receipt re-adoption.
+    python3 - "$home/mangled.ready" <<'PY' >/dev/null 2>&1 &
+import ctypes, os, sys, time
+os.setsid()
+libc = ctypes.CDLL(None)
+libc.prctl(15, b"helpernet\0", 0, 0, 0)
+raw = open("/proc/self/stat", "rb").read()
+fields = raw[raw.rfind(b")") + 1:].split()
+env_start, env_end = int(fields[47]), int(fields[48])
+with open("/proc/self/mem", "r+b", buffering=0) as mem:
+    mem.seek(env_start)
+    pad = min(32, max(0, env_end - env_start - 10))
+    mem.write(b"122997041\x00" + b"\x00" * pad)
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(os.getpid()) + "\n")
+time.sleep(60)
+PY
+    pid=$!
+    OWNER_PIDS+=("$pid")
+    wait_ready "$home/mangled.ready"
+    python3 - "$ROOT/bin" "$pid" <<'PY' || fail "mangled-environ fixture must run in its own session and fail strict env parsing"
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import fm_helm_process as processes
+pid = int(sys.argv[2])
+assert os.getsid(pid) != os.getsid(0), "fixture must be in its own session"
+raw = (Path('/proc') / str(pid) / 'environ').read_bytes()
+try:
+    processes.pairs(raw.split(b'\0'))
+except OSError:
+    sys.exit(0)
+raise SystemExit("fixture environ unexpectedly parsed cleanly")
+PY
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "unrelated mangled-environ process must not block receipt-less acquire: $out"
+    assert_contains "$out" "lock acquired: holder pocock" "acquire must report holder"
+    out=$(in_py_claude_session "$home" sess-mangled '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+    assert_contains "$out" "rc=0" "unrelated mangled-environ process must not block receipt re-adoption: $out"
+    assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "re-adoption must restore receipt despite unrelated mangled-environ process"
+    fm_stop_fixture_pid "$pid"
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "reset to absent receipt"
+
+    # 3. Unrelated same-UID PR_SET_DUMPABLE=0 process (unreadable /proc/<pid>/environ)
+    #    with readable cmdline AND with wiped/empty cmdline + concrete non-harness
+    #    comm must NOT block lock acquisition.
+    python3 - "$home/dump0.ready" <<'PY' >/dev/null 2>&1 &
+import ctypes, os, sys, time
+os.setsid()
+libc = ctypes.CDLL(None)
+assert libc.prctl(15, b"helperd\0", 0, 0, 0) == 0
+raw = open("/proc/self/stat", "rb").read()
+fields = raw[raw.rfind(b")") + 1:].split()
+arg_start, arg_end = int(fields[45]), int(fields[46])
+with open("/proc/self/mem", "r+b", buffering=0) as mem:
+    mem.seek(arg_start)
+    mem.write(b"\x00" * (arg_end - arg_start))
+assert libc.prctl(4, 0, 0, 0, 0) == 0
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(os.getpid()) + "\n")
+time.sleep(60)
+PY
+    pid=$!
+    OWNER_PIDS+=("$pid")
+    wait_ready "$home/dump0.ready"
+    python3 - "$pid" <<'PY' || fail "nondumpable empty-argv fixture must run in its own session, hide environ, and wipe cmdline"
+import os, sys
+from pathlib import Path
+pid = int(sys.argv[1])
+assert os.getsid(pid) != os.getsid(0), "fixture must be in its own session"
+root = Path('/proc') / str(pid)
+assert (root / 'comm').read_text().strip() == 'helperd'
+assert (root / 'cmdline').read_bytes().rstrip(b'\0') == b''
+try:
+    (root / 'environ').read_bytes()
+except PermissionError:
+    sys.exit(0)
+raise SystemExit("fixture environ remained readable")
+PY
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "unrelated PR_SET_DUMPABLE=0 empty-argv process with non-harness comm must not block acquire: $out"
+    fm_stop_fixture_pid "$pid"
+
+    # 4. Unrelated non-harness carrying FM_LOCK_HOLDER without FM_HOME whose cwd
+    #    was removed (unreadable cwd) must NOT block; a real harness with the
+    #    same unreadable cwd MUST fail closed.
+    tmp_cwd="$home/deleted-cwd-nonharness"
+    mkdir -p "$tmp_cwd"
+    env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_TASK_ID FM_LOCK_HOLDER=pocock \
+      python3 - "$tmp_cwd" "$home/delcwd1.ready" <<'PY' >/dev/null 2>&1 &
+import os, sys, time
+os.chdir(sys.argv[1])
+os.rmdir(sys.argv[1])
+with open(sys.argv[2], "w") as fh:
+    fh.write(str(os.getpid()) + "\n")
+time.sleep(60)
+PY
+    pid=$!
+    OWNER_PIDS+=("$pid")
+    wait_ready "$home/delcwd1.ready"
+    python3 - "$ROOT/bin" "$pid" <<'PY' || fail "deleted-cwd fixture must fail processes.cwd"
+import sys
+sys.path.insert(0, sys.argv[1])
+import fm_helm_process as processes
+try:
+    processes.cwd(int(sys.argv[2]))
+except OSError:
+    sys.exit(0)
+raise SystemExit("fixture cwd remained resolvable")
+PY
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "non-harness with unreadable cwd must not block acquire: $out"
+    fm_stop_fixture_pid "$pid"
+
+    tmp_cwd="$home/deleted-cwd-harness"
+    mkdir -p "$tmp_cwd"
+    env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_TASK_ID FM_LOCK_HOLDER=pocock \
+      python3 - "$tmp_cwd" "$home/delcwd2.ready" "$PY_CLAUDE" <<'PY' >/dev/null 2>&1 &
+import os, subprocess, sys
+os.chdir(sys.argv[1])
+os.rmdir(sys.argv[1])
+os.execv(sys.argv[3], [sys.argv[3], "--sleep", sys.argv[2]])
+PY
+    pid=$!
+    OWNER_PIDS+=("$pid")
+    wait_ready "$home/delcwd2.ready"
+    before=$(snapshot "$home")
+    out=$(claim "$home" pocock)
+    fm_stop_fixture_pid "$pid"
+    assert_contains "$out" "rc=1" "harness carrying FM_LOCK_HOLDER with unreadable cwd must fail closed"
+    assert_contains "$out" "cannot verify no other live main exists" "harness unreadable cwd refusal must report fail-closed verification"
+    assert_equals "$before" "$(snapshot "$home")" "refused acquire changes nothing"
+
+    # 5. Guard on uninspectable real harnesses: a live harness whose environ is
+    #    mangled OR PR_SET_DUMPABLE=0 MUST still refuse competing acquires, both
+    #    with same-session ancestor FM_* (reported as live main pid) and without
+    #    ancestor FM_* (reported fail-closed).
+    local harness_mangled="$home/bin-mangled/claude"
+    mkdir -p "$(dirname "$harness_mangled")"
+    {
+      printf '#!%s\n' "$(command -v python3)"
+      cat <<'PY'
+import ctypes, os, sys, time
+mode, ready = sys.argv[1], sys.argv[2]
+if mode == 'mangle':
+    raw = open("/proc/self/stat", "rb").read()
+    fields = raw[raw.rfind(b")") + 1:].split()
+    env_start, env_end = int(fields[47]), int(fields[48])
+    with open("/proc/self/mem", "r+b", buffering=0) as mem:
+        mem.seek(env_start)
+        pad = min(32, max(0, env_end - env_start - 10))
+        mem.write(b"122997041\x00" + b"\x00" * pad)
+elif mode == 'dump0':
+    assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0
+with open(ready, "w") as fh:
+    fh.write(str(os.getpid()) + "\n")
+time.sleep(60)
+PY
+    } > "$harness_mangled"
+    chmod +x "$harness_mangled"
+
+    local mode
+    for mode in mangle dump0; do
+      # 5a. Detached (no ancestor FM_*): must fail closed.
+      env -u FM_HOME -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
+        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-det.ready" <<'PY' >/dev/null 2>&1 &
+import os, subprocess, sys
+os.setsid()
+p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]])
+p.wait()
+PY
+      pid=$!
+      OWNER_PIDS+=("$pid")
+      wait_ready "$home/h-${mode}-det.ready"
+      before=$(snapshot "$home")
+      out=$(claim "$home" pocock)
+      assert_contains "$out" "rc=1" "unattributed ${mode} live harness must refuse receipt-less acquire"
+      assert_contains "$out" "cannot verify no other live main exists" "unattributed ${mode} live harness must fail closed"
+      assert_equals "$before" "$(snapshot "$home")" "refused acquire against unattributed ${mode} harness changes nothing"
+      out=$(in_py_claude_session "$home" "rcpt-${mode}-det" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+      assert_contains "$out" "rc=74" "unattributed ${mode} live harness must refuse receipt re-adoption"
+      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against unattributed ${mode} harness changes nothing"
+      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} detached harness"
+
+      # 5b. With same-session parent carrying FM_HOME + FM_LOCK_HOLDER: must be
+      #     attributed and refused as live main pid.
+      env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock \
+        python3 - "$harness_mangled" "$mode" "$home/h-${mode}-anc.ready" <<'PY' >/dev/null 2>&1 &
+import os, subprocess, sys
+os.setsid()
+p = subprocess.Popen([sys.argv[1], sys.argv[2], sys.argv[3]])
+p.wait()
+PY
+      pid=$!
+      OWNER_PIDS+=("$pid")
+      wait_ready "$home/h-${mode}-anc.ready"
+      before=$(snapshot "$home")
+      out=$(claim "$home" pocock)
+      assert_contains "$out" "rc=1" "ancestor-attributed ${mode} live harness must refuse receipt-less acquire"
+      assert_contains "$out" "live main pid" "ancestor-attributed ${mode} live harness must report live main pid"
+      assert_equals "$before" "$(snapshot "$home")" "refused acquire against attributed ${mode} harness changes nothing"
+      out=$(in_py_claude_session "$home" "rcpt-${mode}-anc" '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+      assert_contains "$out" "rc=74" "ancestor-attributed ${mode} live harness must refuse receipt re-adoption"
+      assert_contains "$out" "another live main pid" "ancestor-attributed ${mode} live harness must report live main pid on re-adoption"
+      assert_equals "$before" "$(snapshot "$home")" "refused re-adoption against attributed ${mode} harness changes nothing"
+      fm_stop_process_group "$pid" || fail "cleanup failed for ${mode} attributed harness"
+    done
+
+    # 6. Ambiguous empty-argv PR_SET_DUMPABLE=0 process (e.g., version-named
+    #    comm 2.1.220 with unreadable environ/exe and wiped cmdline) must fail
+    #    closed because it cannot be distinguished from a native Claude binary.
+    python3 - "$home/ambig.ready" <<'PY' >/dev/null 2>&1 &
+import ctypes, os, sys, time
+os.setsid()
+libc = ctypes.CDLL(None)
+assert libc.prctl(15, b"2.1.220\0", 0, 0, 0) == 0
+raw = open("/proc/self/stat", "rb").read()
+fields = raw[raw.rfind(b")") + 1:].split()
+arg_start, arg_end = int(fields[45]), int(fields[46])
+with open("/proc/self/mem", "r+b", buffering=0) as mem:
+    mem.seek(arg_start)
+    mem.write(b"\x00" * (arg_end - arg_start))
+assert libc.prctl(4, 0, 0, 0, 0) == 0
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(os.getpid()) + "\n")
+time.sleep(60)
+PY
+    pid=$!
+    OWNER_PIDS+=("$pid")
+    wait_ready "$home/ambig.ready"
+    before=$(snapshot "$home")
+    out=$(claim "$home" pocock)
+    fm_stop_fixture_pid "$pid"
+    assert_contains "$out" "rc=1" "ambiguous version-named empty-argv nondumpable process must fail closed"
+    assert_contains "$out" "cannot verify no other live main exists" "ambiguous refusal must report fail-closed verification"
+    assert_equals "$before" "$(snapshot "$home")" "ambiguous refusal must change nothing"
+
+    # Once all conflicting processes exit, acquire succeeds cleanly.
+    out=$(claim "$home" pocock)
+    assert_contains "$out" "rc=0" "acquire must succeed once conflicting processes exit"
+  fi
+
+  pass "uninspectable unrelated processes do not block the lock while live mains and ambiguous uninspectable processes still refuse"
+}
+
 fm_test_run \
+  test_uninspectable_unrelated_processes_do_not_block_lock_while_live_mains_still_refuse \
   test_process_group_cleanup_kills_term_ignoring_descendant_and_reports_survivors \
   test_receipt_readopt_fails_closed_on_inspection_error_and_rolls_back_on_io_error \
   test_receiptless_acquire_refuses_while_live_receipt_holder_runs \
