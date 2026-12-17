@@ -125,7 +125,8 @@ A missing lock without matching release evidence still blocks as before, and the
 
 Main's lock names its holder rather than walking process ancestry: a session claims main by starting with `FM_LOCK_HOLDER=<name>` and hands it back with `release`; the `bin/fm-lock.sh` header owns claim and `release` semantics.
 The holder name is a cooperation guard, not security: any process that sets `FM_LOCK_HOLDER` to main's name owns main, and nothing proves it is the session that name was meant for.
-The session-start claim, a caller's own `bin/fm-lock.sh` re-check, this turn-end guard and both omp primary extensions consult it; a hand-run drain, spawn, merge or send is not refused, and two runs under one name both pass.
+The session-start claim, a caller's own `bin/fm-lock.sh` re-check, this turn-end guard and both omp primary extensions consult it; a hand-run drain, spawn, merge or send is not refused, and non-competing runs under one name pass when no other live main harness holds the home.
+When another live main harness already holds the home, a competing `bin/fm-lock.sh` acquisition under the same name (with or without `FM_LOCK_RECEIPT`) is refused read-only without modifying `state/.lock`, `state/.lock-session`, or `state/.lock-receipt`.
 A name never expires, so a crashed or wedged holder keeps main until a session under that name runs `release`; nothing recovers it automatically.
 Both omp primary extensions accept an explicit, valid `FM_LOCK_HOLDER` exactly matching the lock's `holder:<name>` line; different, missing or invalid names remain read-only, and numeric-pid ancestry and liveness checks are unchanged.
 The Pi primary's extensions and the Pi and omp primaries' park proofs still require a pid from lock line 1; the Cursor and agy adapters' remaining pid-dependent checks are tracked with them (#5137).

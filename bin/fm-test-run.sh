@@ -370,6 +370,7 @@ family_for_basename() {
     fm-cursor-primary-live-e2e.test.sh|fm-agy-primary-live-e2e.test.sh|\
     fm-grok-stop-live-e2e.test.sh|fm-harness-adapter-instructions-live-e2e.test.sh|\
     fm-harness-liveness-drift-live-e2e.test.sh|fm-backend-hc-liveness-live-e2e.test.sh|\
+    fm-lock-live-main-e2e.test.sh|\
     fm-kimi-trust-prompt-live-e2e.test.sh|\
     fm-devin-signals-live-e2e.test.sh|fm-commandcode-signals-live-e2e.test.sh|fm-cortex-signals-live-e2e.test.sh|fm-muse-signals-live-e2e.test.sh|fm-rovo-signals-live-e2e.test.sh|fm-agy-signals-live-e2e.test.sh|fm-kiro-signals-live-e2e.test.sh|fm-polytoken-signals-live-e2e.test.sh|\
     fm-launch-prompt-signals-live-e2e.test.sh|fm-launch-verify-live-e2e.test.sh|fm-backend-t3code-live-e2e.test.sh|\
@@ -861,6 +862,7 @@ tests/fm-live-gate.test.sh 11876
 tests/fm-live-lab-up-mate.test.sh 17844
 tests/fm-live-lab.test.sh 83228
 tests/fm-lock-holder.test.sh 6395
+tests/fm-lock-live-main-e2e.test.sh 18000
 tests/fm-mail-check.test.sh 8087
 tests/fm-mail.test.sh 10792
 tests/fm-merge-local.test.sh 6646
@@ -1804,8 +1806,12 @@ families_for_changed_path() {
       ;;
     bin/fm-session-start.sh|bin/fm-fleet-sync.sh|\
     bin/fm-sessionstart-nudge.sh|bin/fm-startup-network.sh|bin/fm-tangle*|bin/fm-update.sh|\
-    bin/fm-gate-refuse*|bin/fm-lock*)
+    bin/fm-gate-refuse*)
       printf '%s\n' session-bootstrap
+      ;;
+    bin/fm-lock*)
+      printf '%s\n' session-bootstrap
+      printf '%s\n' "__script__:fm-lock-live-main-e2e.test.sh"
       ;;
     bin/fm-bootstrap.sh)
       printf '%s\n' session-bootstrap

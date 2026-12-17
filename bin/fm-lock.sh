@@ -27,8 +27,10 @@
 # every caller that is not the recorded holder with "main is held by <name>;
 # read-only". A refusal because the prior session's startup sweep holds the
 # claim lock exits 75: wait and retry rather than treating main as taken. A
-# name never expires; only release clears it. Two runs under one name both
-# pass.
+# name never expires; only release clears it. Non-competing runs under one name
+# (re-checks inside the sole live main, or runs when no live main harness holds
+# the home) both pass; a competing acquire outside a live main harness (or from
+# a second live main harness) is refused read-only.
 #
 # Usage: FM_LOCK_HOLDER=<name> fm-lock.sh
 #                             acquire; exit 1 unless ownership is verified
@@ -73,12 +75,14 @@
 #     removes the claim only on a match. No missing claim is reclaimed.
 #     When ordinary acquisition (not release, and not a state/.helm managed
 #     home) finds a regular matching holder:<name> lock with an absent
-#     state/.lock-receipt pathname, it checks live same-home verified harnesses
-#     outside its own ancestry (bin/fm_helm_process.py + fm_harness_pid_alive);
-#     if proven to be the sole live main, it re-adopts its receipt into
-#     state/.lock-receipt instead of locking itself out read-only. Another live
-#     main, a different or unsafe receipt pathname, or an unreadable process
-#     inventory still refuses (exit 74) unchanged.
+#     state/.lock-receipt pathname, it inspects the kernel process table for
+#     live same-home verified harnesses (bin/fm_helm_process.py +
+#     fm_harness_process_matches), excluding only the caller's own innermost
+#     live main harness; if proven to be the sole live main, it re-adopts its
+#     receipt into state/.lock-receipt instead of locking itself out read-only.
+#     Another live main (including a parent/child nested main), a different or
+#     unsafe receipt pathname, or unreadable kernel process inspection still
+#     refuses (exit 74) unchanged.
 # Exit 64 means invalid arguments/holder/receipt; 73 means reserve found an
 # existing lock pathname; 74 means a receipt/legacy operation found a missing,
 # changed, unsafe or foreign claim; 1 means publication/I/O failure. Refusals
@@ -88,9 +92,10 @@
 # existing one-line holder format (startup consumers compare the whole file).
 # Without FM_LOCK_RECEIPT, ordinary acquire still rewrites the one-line lock
 # and invalidates any stale receipt when no other live main holds the home;
-# when state/.lock-receipt is present and another live main runs for the home
-# (or process inspection fails closed), an external receipt-less acquire is
-# refused read-only without deleting the receipt. Ordinary release still checks
+# whenever another live main runs for the home (whether state/.lock-receipt is
+# present or absent) or kernel process inspection fails closed, a competing
+# receipt-less acquire is refused read-only without changing state/.lock,
+# state/.lock-session, or state/.lock-receipt. Ordinary release still checks
 # only name.
 # Consumers must carry FM_LOCK_RECEIPT through session startup/re-checks and
 # independently confirm the launched process; a receipt alone proves no liveness.
@@ -358,26 +363,28 @@ publish_lock_receipt() {
   fi
 }
 
-# Return 0 (and set OTHER_LIVE_MAIN_PID) when another live verified harness
-# carrying FM_LOCK_HOLDER for this state directory exists outside this call's
-# ancestry (and outside any child subtree of this call's own verified live
-# main harness, such as MCP servers spawned by Claude); return 1 when proven
-# absent; return 2 when process inspection is unavailable or unreadable
-# (callers fail closed).
-# Reuses bin/fm_helm_process.py (kernel argv/env/ancestry),
-# bin/fm_path_identity.py (folder identity), and bin/fm-session-lock-lib.sh's
-# fm_harness_pid_alive (and FM_HARNESS_RE / FM_HARNESS_NAMES).
+# Return 0 (and set OTHER_LIVE_MAIN_PID) when another live verified main
+# harness carrying FM_LOCK_HOLDER for this state directory exists beyond this
+# call's own innermost live main harness; return 1 when proven absent; return 2
+# when kernel process inspection is unavailable or unreadable (callers fail
+# closed).
+# Reads the kernel process table directly (Linux /proc, macOS proc_listallpids)
+# via bin/fm_helm_process.py and bin/fm_path_identity.py, and classifies each
+# candidate's kernel-read comm/argv through the single owner
+# fm_harness_process_matches in bin/fm-session-lock-lib.sh with zero extra ps
+# calls.
 other_live_main_exists() {
-  local pids pid self_anc rc=0 harness_names
+  local scan_out rc=0 tag pid rank comm argv0 args saw_end=0
+  local self_main='' self_rank=999999
+  local -a live_pids=()
   OTHER_LIVE_MAIN_PID=
-  harness_names=$(printf '%s\n' "${FM_HARNESS_NAMES[@]}")
-  pids=$(python3 - "$SCRIPT_DIR" "$STATE" "$$" "$FM_HARNESS_RE" "$harness_names" <<'PY'
+  scan_out=$(python3 - "$SCRIPT_DIR" "$STATE" "$$" <<'PY'
+import ctypes
 import os
-import re
-import subprocess
+from pathlib import Path
 import sys
 
-script_dir, target_state, caller_pid_raw, harness_re_raw, harness_names_raw = sys.argv[1:6]
+script_dir, target_state, caller_pid_raw = sys.argv[1:4]
 sys.path.insert(0, script_dir)
 try:
     import fm_helm_process as processes
@@ -388,28 +395,90 @@ except Exception:
 if sys.platform not in ('linux', 'darwin'):
     sys.exit(2)
 
-harness_re = re.compile(harness_re_raw)
-harness_parts = set(harness_names_raw.splitlines()) | {'cursor-agent'}
-interp_re = re.compile(r'^(?:node|bun|python|agent|MainThread)(?:[0-9._-].*)?$')
-version_re = re.compile(r'^v?[0-9]+\.[0-9]+')
+
+def clean_field(value):
+    return ' '.join(str(value).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').split())
 
 
-def maybe_harness(comm):
-    base = os.path.basename(comm).lstrip('-')
-    if harness_re.search(base) or interp_re.match(base) or version_re.match(base):
-        return True
-    return any(part in harness_parts for part in comm.split('/'))
+def is_linux_setgid_nondumpable(pid):
+    if sys.platform != 'linux':
+        return False
+    try:
+        proc = Path('/proc') / str(pid)
+        gids = [line.split()[1:] for line in (proc / 'status').read_bytes().splitlines()
+                if line.startswith(b'Gid:')]
+        if len(gids) != 1 or len(gids[0]) != 4:
+            return False
+        rgid, egid, sgid, _ = (int(x) for x in gids[0])
+        if egid == rgid and sgid == rgid:
+            return False
+        return (proc / 'environ').stat().st_uid == 0
+    except OSError:
+        return False
 
 
-def is_claude_print(comm, argv):
+def kernel_pids():
+    if sys.platform == 'linux':
+        return [int(entry.name) for entry in Path('/proc').iterdir()
+                if entry.name.isdigit()]
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libc.proc_listallpids.restype = ctypes.c_int
+    count = libc.proc_listallpids(None, 0)
+    if count <= 0:
+        raise OSError('proc_listallpids count failed')
+    cap = max(count * 2, 1024)
+    for _ in range(4):
+        buf = (ctypes.c_int * cap)()
+        got = libc.proc_listallpids(buf, ctypes.sizeof(buf))
+        if got <= 0:
+            raise OSError('proc_listallpids failed')
+        if got < cap:
+            return [buf[i] for i in range(got) if buf[i] > 0]
+        cap *= 2
+    raise OSError('proc_listallpids overflow')
+
+
+def kernel_comm(pid, fallback):
+    if sys.platform == 'linux':
+        try:
+            text = (Path('/proc') / str(pid) / 'comm').read_text(errors='replace').strip()
+            if text:
+                return text
+        except OSError:
+            pass
+        return fallback
+    try:
+        info = processes.BsdInfo()
+        libc = ctypes.CDLL(None)
+        size = libc.proc_pidinfo(pid, 3, ctypes.c_uint64(0),
+                                 ctypes.byref(info), ctypes.sizeof(info))
+        if size == ctypes.sizeof(info):
+            for raw in (info.name, info.comm):
+                text = os.fsdecode(raw).rstrip('\0').strip()
+                if text:
+                    return text
+    except OSError:
+        pass
+    return fallback
+
+
+def is_helper_subprocess(comm, argv):
     rest = argv[1:]
     if '--' in rest:
         rest = rest[:rest.index('--')]
-    if not any(flag in rest for flag in ('-p', '--print')):
-        return False
+    if '__omp_worker_daemon' in rest[:2]:
+        return True
     head = [comm] + argv[:2]
-    return any('claude' in os.path.basename(word).lower()
-               or 'claude' in word.split('/') for word in head)
+    is_claude = any('claude' in os.path.basename(w).lower()
+                    or 'claude' in w.split('/') for w in head)
+    if is_claude and any(flag in rest for flag in ('-p', '--print')):
+        return True
+    is_agy = any(os.path.basename(w).lower() in ('agy', 'agy.vendor')
+                 or 'agy' in w.split('/') for w in head)
+    if is_agy and any(flag in rest for flag in ('-p', '--print', '--bg-updater')):
+        return True
+    return False
 
 
 def state_for(pid, env):
@@ -430,64 +499,116 @@ def state_for(pid, env):
 try:
     owner_uid = os.geteuid()
     caller_pid = int(caller_pid_raw)
-    ancestors = {os.getpid(), caller_pid}
+    self_py_pid = os.getpid()
+    chain_rank = {}
     cur = caller_pid
-    seen = set()
-    while cur and cur not in seen and len(seen) < 128:
-        seen.add(cur)
-        ancestors.add(cur)
+    rank = 0
+    while cur and cur not in chain_rank and rank < 128:
+        chain_rank[cur] = rank
+        rank += 1
         info = processes.kernel(cur)
         cur = info['ppid'] if info else None
 
-    out = subprocess.check_output(['ps', '-axo', 'pid=,uid=,comm='],
-                                  text=True, timeout=5)
-    seen_pids = set()
-    comm_by_pid = {}
-    rows = []
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split(None, 2)
-        if len(parts) != 3 or not parts[0].isdigit() \
-                or not parts[1].removeprefix('-').isdigit():
-            sys.exit(2)
-        pid, uid, comm = int(parts[0]), int(parts[1]), parts[2].strip()
-        seen_pids.add(pid)
-        if uid == owner_uid:
-            comm_by_pid[pid] = comm
-            if pid not in ancestors and maybe_harness(comm):
-                rows.append((pid, comm))
-    if caller_pid not in seen_pids and os.getpid() not in seen_pids:
+    all_pids = kernel_pids()
+    pid_set = set(all_pids)
+    if caller_pid not in pid_set and self_py_pid not in pid_set:
         sys.exit(2)
 
     manager = [False]
 
-    def read_process(pid):
+    def can_skip_unreadable(pid):
+        if sys.platform != 'linux':
+            return False
+        if manager[0] is False:
+            manager[0] = processes.user_manager(owner_uid)
+        return processes.root_created(pid, manager[0]) or is_linux_setgid_nondumpable(pid)
+
+    def linux_nondumpable_env(pid, k):
+        """Read argv and same-session ancestor FM_* env for a Linux PR_SET_DUMPABLE=0 process.
+
+        Some harnesses (verified: cursor-agent on Linux) set PR_SET_DUMPABLE=0,
+        making /proc/<pid>/environ root-owned (EACCES) while /proc/<pid>/cmdline
+        stays readable. Walk same-session same-UID ancestors for FM_* home/holder
+        attribution; return (argv, env_or_None) or None if the process exited.
+        """
+        proc = Path('/proc') / str(pid)
         try:
-            return processes.process(pid)
+            if (proc / 'environ').stat().st_uid != 0:
+                return False
+            raw_cmd = (proc / 'cmdline').read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
         except OSError:
-            if manager[0] is False:
-                manager[0] = processes.user_manager(owner_uid) if sys.platform == 'linux' else None
-            if processes.root_created(pid, manager[0]):
-                return None
+            return False
+        after = processes.kernel(pid)
+        if not after or not processes.same(k, after):
+            return None
+        argv = [os.fsdecode(v) for v in raw_cmd.split(b'\0')[:-1]]
+        if not argv:
+            return False
+        fm_keys = ('FM_HOME', 'FM_STATE_OVERRIDE', 'FM_ROOT_OVERRIDE',
+                   'FM_LOCK_HOLDER', 'FM_TASK_ID')
+        cur = k['ppid']
+        seen_anc = {pid}
+        hops = 0
+        while cur and cur > 1 and cur not in seen_anc and hops < 16:
+            seen_anc.add(cur)
+            hops += 1
+            anc_k = processes.kernel(cur)
+            if not anc_k or anc_k['uid'] != owner_uid or anc_k['sid'] != k['sid']:
+                break
+            if os.access(f'/proc/{cur}/environ', os.R_OK):
+                try:
+                    anc_item = processes.process(cur)
+                except OSError:
+                    anc_item = None
+                if anc_item and any(anc_item['env'].get(key) for key in fm_keys):
+                    return argv, anc_item['env']
+            cur = anc_k['ppid']
+        return argv, None
+
+    for pid in all_pids:
+        if pid == self_py_pid or pid == caller_pid:
+            continue
+        try:
+            k = processes.kernel(pid)
+        except OSError:
+            if can_skip_unreadable(pid):
+                continue
             sys.exit(2)
-
-    self_home_ancestors = []
-    for apid in sorted(ancestors - {os.getpid(), caller_pid}):
-        acomm = comm_by_pid.get(apid)
-        if not acomm or not maybe_harness(acomm):
+        if not k or k['uid'] != owner_uid:
             continue
-        item = read_process(apid)
-        if not item or item['uid'] != owner_uid:
-            continue
-        env = item['env']
-        if not env.get('FM_LOCK_HOLDER') or env.get('FM_TASK_ID'):
-            continue
-        if same_folder(state_for(apid, env), target_state):
-            self_home_ancestors.append(apid)
-
-    for pid, comm in rows:
-        item = read_process(pid)
+        item = None
+        if sys.platform == 'linux' and not os.access(f'/proc/{pid}/environ', os.R_OK):
+            if can_skip_unreadable(pid):
+                continue
+            nd = linux_nondumpable_env(pid, k)
+            if nd is None:
+                continue
+            if nd is not False:
+                nd_argv, nd_env = nd
+                comm = kernel_comm(pid, nd_argv[0])
+                if is_helper_subprocess(comm, nd_argv):
+                    continue
+                if nd_env is None:
+                    r = chain_rank.get(pid, -1)
+                    print('\t'.join((
+                        'UNATTRIBUTED',
+                        str(pid),
+                        str(r),
+                        clean_field(comm),
+                        clean_field(nd_argv[0]),
+                        clean_field(' '.join(nd_argv)),
+                    )))
+                    continue
+                item = dict(k, argv=nd_argv, env=nd_env)
+        if item is None:
+            try:
+                item = processes.process(pid)
+            except OSError:
+                if can_skip_unreadable(pid):
+                    continue
+                sys.exit(2)
         if not item or item['uid'] != owner_uid:
             continue
         env = item['env']
@@ -495,28 +616,62 @@ try:
             continue
         if not same_folder(state_for(pid, env), target_state):
             continue
-        if is_claude_print(comm, item['argv']):
+        argv = item['argv']
+        comm = kernel_comm(pid, argv[0])
+        if is_helper_subprocess(comm, argv):
             continue
-        self_anc = 0
-        for apid in self_home_ancestors:
-            if processes.ancestor(apid, pid):
-                self_anc = apid
-                break
-        print(f'{pid} {self_anc}')
-except (OSError, ValueError, subprocess.SubprocessError):
+        r = chain_rank.get(pid, -1)
+        args_str = clean_field(' '.join(argv))
+        print('\t'.join((
+            'ITEM',
+            str(pid),
+            str(r),
+            clean_field(comm),
+            clean_field(argv[0]),
+            args_str,
+        )))
+    print('END')
+except (OSError, ValueError):
     sys.exit(2)
 PY
 ) || rc=$?
   [ "$rc" -eq 0 ] || return 2
-  while IFS=' ' read -r pid self_anc; do
-    [ -n "$pid" ] || continue
-    fm_harness_pid_alive "$pid" || continue
-    if [ "${self_anc:-0}" != "0" ] && fm_harness_pid_alive "$self_anc"; then
-      continue
+  local -a unattr_pids=()
+  while IFS=$'\t' read -r tag pid rank comm argv0 args; do
+    [ -n "$tag" ] || continue
+    if [ "$tag" = END ]; then
+      saw_end=1
+      break
     fi
-    OTHER_LIVE_MAIN_PID=$pid
-    return 0
-  done <<< "$pids"
+    if [ "$tag" != ITEM ] && [ "$tag" != UNATTRIBUTED ]; then
+      return 2
+    fi
+    case "$pid" in ''|*[!0-9]*) return 2 ;; esac
+    case "$rank" in -1|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;; *) return 2 ;; esac
+    if fm_harness_process_matches "$comm" "$args" "$argv0"; then
+      if [ "$tag" = UNATTRIBUTED ]; then
+        unattr_pids+=("$pid")
+      else
+        live_pids+=("$pid")
+      fi
+      if [ "$rank" -ge 0 ] && [ "$rank" -lt "$self_rank" ]; then
+        self_rank=$rank
+        self_main=$pid
+      fi
+    fi
+  done <<< "$scan_out"
+  [ "$saw_end" -eq 1 ] || return 2
+  for pid in "${live_pids[@]+"${live_pids[@]}"}"; do
+    if [ "$pid" != "$self_main" ]; then
+      OTHER_LIVE_MAIN_PID=$pid
+      return 0
+    fi
+  done
+  for pid in "${unattr_pids[@]+"${unattr_pids[@]}"}"; do
+    if [ "$pid" != "$self_main" ]; then
+      return 2
+    fi
+  done
   return 1
 }
 
@@ -571,16 +726,14 @@ named_claim_check_or_refuse() {
   }
   refuse_other_holder
   if [ "$recorded" = "$me" ]; then
-    if [ -e "$LOCK_RECEIPT" ] || [ -L "$LOCK_RECEIPT" ]; then
-      other_rc=0
-      other_live_main_exists || other_rc=$?
-      if [ "$other_rc" -eq 0 ]; then
-        echo "error: main is held by $HOLDER_NAME (live receipt owner pid $OTHER_LIVE_MAIN_PID); read-only" >&2
-        exit 1
-      elif [ "$other_rc" -ne 1 ]; then
-        echo "error: main is held by $HOLDER_NAME (receipt present; cannot verify no other live main exists); read-only" >&2
-        exit 1
-      fi
+    other_rc=0
+    other_live_main_exists || other_rc=$?
+    if [ "$other_rc" -eq 0 ]; then
+      echo "error: main is held by $HOLDER_NAME (live main pid $OTHER_LIVE_MAIN_PID); read-only" >&2
+      exit 1
+    elif [ "$other_rc" -ne 1 ]; then
+      echo "error: main is held by $HOLDER_NAME (cannot verify no other live main exists); read-only" >&2
+      exit 1
     fi
     return 0
   fi

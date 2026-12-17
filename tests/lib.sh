@@ -1111,3 +1111,89 @@ fm_test_base_path_sans() {
 fm_test_bind_alias_python() {
   python3 "$(dirname "${BASH_SOURCE[0]}")/bind-alias-fixture.py" "$@"
 }
+
+# fm_make_py_claude_standin <path>: create an executable Python-backed `claude`
+# stand-in whose kernel argv and environment stay readable on both Linux and
+# macOS 27 (where Apple platform binaries such as /bin/bash hide KERN_PROCARGS2
+# env). Supports optional flags (such as -p) before either `--sleep <ready>` or
+# `-c <bash-cmd>`.
+fm_make_py_claude_standin() {
+  local target=$1 pybin
+  pybin=$(command -v python3) || fail "python3 is required for fm_make_py_claude_standin"
+  mkdir -p "$(dirname "$target")"
+  {
+    printf '#!%s\n' "$pybin"
+    cat <<'PY'
+import os, subprocess, sys, time
+args = sys.argv[1:]
+while args and args[0] not in ('-c', '--sleep'):
+    args.pop(0)
+if len(args) >= 2 and args[0] == '--sleep':
+    with open(args[1], 'w') as fh:
+        fh.write(str(os.getpid()) + '\n')
+    while True:
+        time.sleep(1)
+if len(args) >= 2 and args[0] == '-c':
+    env = dict(os.environ, CLAUDE_PID=str(os.getpid()))
+    sys.exit(subprocess.call(['/bin/bash', '-c', args[1]], env=env))
+sys.exit(2)
+PY
+  } > "$target"
+  chmod +x "$target"
+}
+
+# fm_in_py_claude_session <py_claude> <home> <session-id> <cmd> [-u VAR ... | VAR=VAL ...]
+fm_in_py_claude_session() {
+  local py_claude=$1 home=$2 sid=$3 cmd=$4
+  shift 4
+  local -a unsets=() assigns=()
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = -u ] && [ "$#" -ge 2 ]; then
+      unsets+=(-u "$2")
+      shift 2
+    else
+      assigns+=("$1")
+      shift
+    fi
+  done
+  env -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
+    -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_STATE_OVERRIDE \
+    "${unsets[@]+"${unsets[@]}"}" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    CLAUDE_CODE_SESSION_ID="$sid" \
+    "${assigns[@]+"${assigns[@]}"}" \
+    "$py_claude" -c "$cmd"
+  printf 'rc=%s\n' "$?"
+}
+
+# fm_start_live_py_claude <py_claude> <home> <ready-file> [claude-args...] -- [env VAR=VAL ...]
+fm_start_live_py_claude() {
+  local py_claude=$1 home=$2 ready=$3 pid i=0
+  shift 3
+  local -a cargs=() eargs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    cargs+=("$1")
+    shift
+  done
+  [ "${1:-}" = -- ] && shift
+  eargs=("$@")
+  rm -f "$ready"
+  env -u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT -u FM_TASK_ID \
+    -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_STATE_OVERRIDE \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "${eargs[@]+"${eargs[@]}"}" \
+    "$py_claude" "${cargs[@]+"${cargs[@]}"}" --sleep "$ready" >/dev/null 2>&1 &
+  pid=$!
+  while [ ! -f "$ready" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -f "$ready" ] || fail "live stand-in claude failed to start ($ready)"
+  printf '%s\n' "$pid"
+}
+
+# fm_stop_fixture_pid <pid>: terminate and reap a background fixture process.
+fm_stop_fixture_pid() {
+  kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}

@@ -54,6 +54,78 @@ fm_harness_path_name() {  # <path>
   return 1
 }
 
+# Print the harness name carried by an interpreter script path $1, or return 1.
+# Unlike a loose substring grep over full argv, this rejects helpers and MCP
+# servers living under dot-config directories such as ~/.claude/plugins/mcp/.
+fm_harness_script_name() {  # <script-path>
+  local script=$1 base stem name
+  [ -n "$script" ] || return 1
+  case "/$script/" in
+    */.claude/*|*/.codex/*|*/.opencode/*|*/.pi/*|*/.omp/*|*/.agy/*|*/.grok/*|*/.kimi/*)
+      return 1 ;;
+  esac
+  if name=$(fm_harness_path_name "$script"); then
+    printf '%s' "$name"
+    return 0
+  fi
+  base=$(basename -- "$script")
+  case "$base" in
+    *.js|*.mjs|*.cjs|*.py)
+      stem=${base%.*}
+      if name=$(fm_harness_path_name "$stem"); then
+        printf '%s' "$name"
+        return 0
+      fi
+      ;;
+  esac
+  case "/$script/" in
+    */claude-code/*) printf '%s' claude; return 0 ;;
+    */codex-cli/*) printf '%s' codex; return 0 ;;
+    */pi-coding-agent/*) printf '%s' pi; return 0 ;;
+    */oh-my-pi/*) printf '%s' omp; return 0 ;;
+    */opencode-ai/*) printf '%s' opencode; return 0 ;;
+    */kimi-cli/*) printf '%s' kimi; return 0 ;;
+    */grok-cli/*) printf '%s' grok; return 0 ;;
+  esac
+  return 1
+}
+
+# Extract the script path passed to a bare interpreter from argument string $1.
+# Returns 1 for inline code/module invocations (-c, -m, -e, --eval, -p, --print).
+fm_interpreter_script_arg() {  # <args>
+  local args=$1 tok skip_next=0 i=0
+  local -a words
+  [ -n "$args" ] || return 1
+  IFS=' ' read -r -a words <<< "$args"
+  for tok in "${words[@]}"; do
+    if [ "$i" -eq 0 ]; then
+      i=1
+      continue
+    fi
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+    case "$tok" in
+      -c|-m|-e|--eval|-p|--print) return 1 ;;
+      -W|-X|-r|--require|--import|--loader|--conditions)
+        skip_next=1
+        continue
+        ;;
+      --)
+        skip_next=2
+        continue
+        ;;
+      -*)
+        [ "$skip_next" -eq 2 ] || continue
+        ;;
+    esac
+    printf '%s' "$tok"
+    return 0
+  done
+  return 1
+}
+
 # Portable single-pid process introspection.
 #
 # procps/BSD `ps -o comm=/args=` custom-format columns are the primary
@@ -94,24 +166,27 @@ fm_ps_args() {  # <pid> -> full command line
 #   3. a bare interpreter (node, python) running a harness script path.
 #   4. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
 FM_HARNESS_IS_CLAUDE=0
-fm_harness_process_matches() {  # <comm> <args>
-  local comm=$1 args=$2 base argv0 name
+fm_harness_process_matches() {  # <comm> <args> [argv0]
+  local comm=$1 args=$2 base argv0 name script
   FM_HARNESS_IS_CLAUDE=0
   base=$(basename -- "$comm")
+  base=${base#-}
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0
   fi
-  argv0=${args%% *}
+  argv0=${3:-${args%% *}}
   if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
     case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0
   fi
-  # Bare interpreter (e.g. node): match the harness name in its script path.
+  # Bare interpreter (e.g. node, python, bun): match a real harness script
+  # path component rather than any substring in argv, so MCP servers and hooks
+  # under ~/.claude/... do not masquerade as a harness process.
   case "$comm" in
-    *node*|*python*)
-      if printf '%s' "$args" | grep -qE "$FM_HARNESS_RE"; then
-        case "$args" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
+    *node*|*python*|*bun*)
+      if script=$(fm_interpreter_script_arg "$args") && name=$(fm_harness_script_name "$script"); then
+        case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
         return 0
       fi
       ;;

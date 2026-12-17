@@ -37,22 +37,8 @@ fm_git_identity fmtest fmtest@example.invalid
 HARNESS_BIN=$(fm_fakebin "$TMP_ROOT/harness-bin")
 ln -s /bin/bash "$HARNESS_BIN/claude"
 NAMED_CLAUDE="$HARNESS_BIN/claude"
-PYTHON3=$(command -v python3)
-cat > "$HARNESS_BIN/claude-py" <<'EOF'
-#!/usr/bin/env python3
-import os, subprocess, sys, time
-if "--hold" in sys.argv[1:]:
-    idx = sys.argv.index("--hold")
-    open(sys.argv[idx + 1], "w").close()
-    while True:
-        time.sleep(1)
-cmd = sys.argv[1]
-env = dict(os.environ, CLAUDE_PID=str(os.getpid()))
-res = subprocess.run(["bash", "-c", cmd], env=env)
-print(f"rc={res.returncode}")
-EOF
-chmod +x "$HARNESS_BIN/claude-py"
-PY_CLAUDE="$HARNESS_BIN/claude-py"
+PY_CLAUDE="$TMP_ROOT/py-claude/claude"
+fm_make_py_claude_standin "$PY_CLAUDE"
 
 # new_world <name>: a throwaway firstmate root on main plus an empty home and a
 # fakebin holding every tool bootstrap detects. Echoes "<root>|<home>|<fakebin>".
@@ -314,18 +300,17 @@ test_receipt_survives_full_session_start_and_sweeps() {
 }
 
 test_receipt_readopts_across_clear_reemit_and_refuses_second_main() {
-  local rec root home fakebin receipt out main1_pid i
+  local rec root home fakebin receipt out main1_pid
   rec=$(new_world receipt-readopt-start); IFS='|' read -r root home fakebin <<<"$rec"
   receipt=$(env -u FM_LOCK_RECEIPT FM_LOCK_HOLDER=claude FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$LOCK_SH" reserve --absent-only) || fail "reservation failed"
 
   # Initial startup establishes holder:claude, receipt, and completion marker.
-  out=$(fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
-    -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL -u FM_TASK_ID \
-    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_STATE_OVERRIDE="$home/state" \
-    FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" CLAUDE_CODE_SESSION_ID=sess-before-clear \
-    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" \
-    "$PYTHON3" "$PY_CLAUDE" '"$SESSION_START"' 2>&1)
+  out=$(fm_session_start_with_digest fm_in_py_claude_session "$PY_CLAUDE" "$home" sess-before-clear \
+    '"$SESSION_START"' \
+    -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
+    FM_ROOT_OVERRIDE="$root" FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" \
+    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" 2>&1)
   wait_network "$root" "$home"
   assert_not_contains "$out" "READ-ONLY SESSION" "initial receipt startup must be read-write"
   assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "initial receipt startup retains receipt"
@@ -339,12 +324,11 @@ test_receipt_readopts_across_clear_reemit_and_refuses_second_main() {
   # /clear reemit from the sole live receipt-carrying main must stay read-write,
   # drain queued wakes, and re-adopt its receipt.
   append_wake "$home/state" signal readopt-task "done: drained after receipt readopt" || fail "seed wake failed"
-  out=$(fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
-    -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL -u FM_TASK_ID \
-    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_STATE_OVERRIDE="$home/state" \
-    FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" CLAUDE_CODE_SESSION_ID=sess-after-clear \
-    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" \
-    "$PYTHON3" "$PY_CLAUDE" '"$SESSION_START" --reemit --source clear' 2>&1)
+  out=$(fm_session_start_with_digest fm_in_py_claude_session "$PY_CLAUDE" "$home" sess-after-clear \
+    '"$SESSION_START" --reemit --source clear' \
+    -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
+    FM_ROOT_OVERRIDE="$root" FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" \
+    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" 2>&1)
   assert_not_contains "$out" "READ-ONLY SESSION" "sole live main /clear reemit must stay read-write"
   assert_contains "$out" "drained after receipt readopt" "sole live main /clear reemit must drain wakes"
   assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "sole live main /clear reemit must re-adopt receipt"
@@ -355,25 +339,16 @@ test_receipt_readopts_across_clear_reemit_and_refuses_second_main() {
   out=$(env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=claude "$LOCK_SH" 2>&1) \
     || fail "second receipt-less acquire failed: $out"
-  rm -f "$home/main1.ready"
-  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_LOCK_RECEIPT -u FM_TASK_ID \
-    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=claude \
-    "$PYTHON3" "$PY_CLAUDE" --hold "$home/main1.ready" >/dev/null 2>&1 &
-  main1_pid=$!
+  main1_pid=$(fm_start_live_py_claude "$PY_CLAUDE" "$home" "$home/main1.ready" -- FM_LOCK_HOLDER=claude)
   OWNER_PIDS+=("$main1_pid")
-  i=0
-  while [ "$i" -lt 200 ] && [ ! -e "$home/main1.ready" ]; do sleep 0.05; i=$((i + 1)); done
-  [ -e "$home/main1.ready" ] || fail "live main 1 fixture never became ready"
 
   append_wake "$home/state" signal blocked-task "done: must stay queued for live main 1" || fail "seed wake 2 failed"
-  out=$(fm_session_start_with_digest env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u PI_CODING_AGENT \
-    -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL -u FM_TASK_ID \
-    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_STATE_OVERRIDE="$home/state" \
-    FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" CLAUDE_CODE_SESSION_ID=sess-second-main \
-    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" \
-    "$PYTHON3" "$PY_CLAUDE" '"$SESSION_START" --reemit --source clear' 2>&1)
-  kill "$main1_pid" 2>/dev/null || true
-  wait "$main1_pid" 2>/dev/null || true
+  out=$(fm_session_start_with_digest fm_in_py_claude_session "$PY_CLAUDE" "$home" sess-second-main \
+    '"$SESSION_START" --reemit --source clear' \
+    -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_SUPERVISION_MODEL \
+    FM_ROOT_OVERRIDE="$root" FM_LOCK_HOLDER=claude FM_LOCK_RECEIPT="$receipt" \
+    PATH="$fakebin:$BASE_PATH" SESSION_START="$SESSION_START" 2>&1)
+  fm_stop_fixture_pid "$main1_pid"
   assert_contains "$out" "READ-ONLY SESSION" "second live main must enter read-only mode"
   assert_contains "$out" "skipped (read-only session)" "second live main must skip draining wakes"
   assert_not_contains "$out" "must stay queued for live main 1" "second live main must not consume live main 1 wakes"

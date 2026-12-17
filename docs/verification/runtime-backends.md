@@ -5226,3 +5226,23 @@ ok - hc liveness: codex codex-cli 0.163.0 classifies alive in hc 0.1.13
 - Submit confirmation against a real harness composer, since no prompt was submitted.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
 - How the `herdr.space` and `herdr.tab` labels display in Herdr.app.
+
+## Session-lock live-main guard (2026-12-17)
+
+`bin/fm-lock.sh` inspects the kernel process table (`other_live_main_exists`, classifying kernel-read `comm`/`argv` via `fm_harness_process_matches` in `bin/fm-session-lock-lib.sh`) before re-adopting an absent `state/.lock-receipt` or admitting a same-name receipt-less acquire.
+Refresh the per-harness evidence below by running the default-on, token-free live guard `bash tests/fm-lock-live-main-e2e.test.sh` (`live-harness-optin` family, gated by `FM_LOCK_LIVE_MAIN_E2E`).
+Each harness launches bare in a detached PTY inside a scratch `FM_HOME` with no prompt and zero model tokens, verifies that competing receipt-carrying (`exit 74`) and receipt-less (`exit 1`) acquires are refused while it runs, and verifies receipt re-adoption (`exit 0`) once it exits.
+
+Measured on 2026-12-17 on Linux (`hetzner-ax102`, branch `fm/main-lock-stale-receipt`):
+
+| Harness | Version | Competing receipt (`exit 74`) | Competing receipt-less (`exit 1`) | Re-adopt after exit (`exit 0`) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `claude` | `2.1.351 (Claude Code)` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Native binary |
+| `codex` | `codex-cli 0.177.4` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary |
+| `opencode` | `opencode v2.4.3` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `opencode.exe` |
+| `pi` | `1.6.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary |
+| `omp` | `omp/19.2.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `__omp_worker_daemon` child excluded as helper |
+| `agy` | `1.6.0` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `agy.vendor` (`argv[0]=agy`); `-p` and `--bg-updater` excluded as helpers |
+| `cursor` | `2026.12.15-99da7c2` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Sets Linux `PR_SET_DUMPABLE=0` (`/proc/<pid>/environ` root-owned `EACCES`); attributed via same-session ancestor env |
+| `grok` | `grok 1.0.112 (87734434fd21) [stable]` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Bare CLI launch |
+| `kimi` | Not installed on host | Unverified | Unverified | Unverified | Explicitly reported as unverified by the guard |
