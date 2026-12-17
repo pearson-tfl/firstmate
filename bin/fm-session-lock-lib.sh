@@ -55,15 +55,13 @@ fm_harness_path_name() {  # <path>
 }
 
 # Print the harness name carried by an interpreter script path $1, or return 1.
-# Unlike a loose substring grep over full argv, this rejects helpers and MCP
-# servers living under dot-config directories such as ~/.claude/plugins/mcp/.
+# Matching whole path components (and exact harness basenames/packages) rejects
+# unrelated helpers such as ~/.claude/plugins/mcp/server.py while still
+# recognizing real harnesses installed under dot-config roots such as
+# ~/.claude/local/claude.
 fm_harness_script_name() {  # <script-path>
   local script=$1 base stem name
   [ -n "$script" ] || return 1
-  case "/$script/" in
-    */.claude/*|*/.codex/*|*/.opencode/*|*/.pi/*|*/.omp/*|*/.agy/*|*/.grok/*|*/.kimi/*)
-      return 1 ;;
-  esac
   if name=$(fm_harness_path_name "$script"); then
     printf '%s' "$name"
     return 0
@@ -90,38 +88,74 @@ fm_harness_script_name() {  # <script-path>
   return 1
 }
 
-# Extract the script path passed to a bare interpreter from argument string $1.
+# Match the script path passed to a bare interpreter from flat argument string
+# $1 (printing the harness name) when structured kernel argv is not supplied.
 # Returns 1 for inline code/module invocations (-c, -m, -e, --eval, -p, --print).
-fm_interpreter_script_arg() {  # <args>
-  local args=$1 tok skip_next=0 i=0
+# Reconstructs spaced script paths without concatenating positional arguments
+# onto an already-complete script file.
+fm_interpreter_script_match() {  # <args>
+  local args=$1 tok skip_next=0 idx=0 start=-1 j cand name
   local -a words
   [ -n "$args" ] || return 1
   IFS=' ' read -r -a words <<< "$args"
   for tok in "${words[@]}"; do
-    if [ "$i" -eq 0 ]; then
-      i=1
+    if [ "$idx" -eq 0 ]; then
+      idx=1
       continue
     fi
     if [ "$skip_next" -eq 1 ]; then
       skip_next=0
+      idx=$((idx + 1))
       continue
     fi
     case "$tok" in
       -c|-m|-e|--eval|-p|--print) return 1 ;;
       -W|-X|-r|--require|--import|--loader|--conditions)
         skip_next=1
+        idx=$((idx + 1))
         continue
         ;;
       --)
         skip_next=2
+        idx=$((idx + 1))
         continue
         ;;
       -*)
-        [ "$skip_next" -eq 2 ] || continue
+        if [ "$skip_next" -ne 2 ]; then
+          idx=$((idx + 1))
+          continue
+        fi
         ;;
     esac
-    printf '%s' "$tok"
+    start=$idx
+    break
+  done
+  [ "$start" -ge 1 ] || return 1
+  cand=${words[$start]}
+  if name=$(fm_harness_script_name "$cand"); then
+    printf '%s' "$name"
     return 0
+  fi
+  # If the first token already names an existing file, subsequent tokens are
+  # positional arguments to that script, not part of its path.
+  [ ! -e "$cand" ] || return 1
+  j=$((start + 1))
+  while [ "$j" -lt "${#words[@]}" ]; do
+    tok=${words[$j]}
+    case "$tok" in -*|/*) break ;; esac
+    cand="$cand $tok"
+    if [ -e "$cand" ]; then
+      if name=$(fm_harness_script_name "$cand"); then
+        printf '%s' "$name"
+        return 0
+      fi
+      return 1
+    fi
+    if name=$(fm_harness_script_name "$cand"); then
+      printf '%s' "$name"
+      return 0
+    fi
+    j=$((j + 1))
   done
   return 1
 }
@@ -166,8 +200,8 @@ fm_ps_args() {  # <pid> -> full command line
 #   3. a bare interpreter (node, python) running a harness script path.
 #   4. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
 FM_HARNESS_IS_CLAUDE=0
-fm_harness_process_matches() {  # <comm> <args> [argv0]
-  local comm=$1 args=$2 base argv0 name script
+fm_harness_process_matches() {  # <comm> <args> [argv0] [script_arg]
+  local comm=$1 args=$2 base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   base=$(basename -- "$comm")
   base=${base#-}
@@ -182,10 +216,17 @@ fm_harness_process_matches() {  # <comm> <args> [argv0]
   fi
   # Bare interpreter (e.g. node, python, bun): match a real harness script
   # path component rather than any substring in argv, so MCP servers and hooks
-  # under ~/.claude/... do not masquerade as a harness process.
+  # under ~/.claude/plugins/... do not masquerade as a harness process. When
+  # the caller passes structured kernel argv's script argument ($4), use it
+  # directly so paths containing spaces never split.
   case "$comm" in
     *node*|*python*|*bun*)
-      if script=$(fm_interpreter_script_arg "$args") && name=$(fm_harness_script_name "$script"); then
+      if [ "$#" -ge 4 ]; then
+        if [ -n "$4" ] && name=$(fm_harness_script_name "$4"); then
+          case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
+          return 0
+        fi
+      elif name=$(fm_interpreter_script_match "$args"); then
         case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
         return 0
       fi

@@ -28,9 +28,10 @@
 # read-only". A refusal because the prior session's startup sweep holds the
 # claim lock exits 75: wait and retry rather than treating main as taken. A
 # name never expires; only release clears it. Non-competing runs under one name
-# (re-checks inside the sole live main, or runs when no live main harness holds
-# the home) both pass; a competing acquire outside a live main harness (or from
-# a second live main harness) is refused read-only.
+# (re-checks inside the sole live main, matching-receipt checks, or runs when
+# no live main harness holds the home) pass; a competing acquire without a
+# matching state/.lock-receipt outside a live main harness (or from a second
+# live main harness) is refused read-only.
 #
 # Usage: FM_LOCK_HOLDER=<name> fm-lock.sh
 #                             acquire; exit 1 unless ownership is verified
@@ -374,7 +375,7 @@ publish_lock_receipt() {
 # fm_harness_process_matches in bin/fm-session-lock-lib.sh with zero extra ps
 # calls.
 other_live_main_exists() {
-  local scan_out rc=0 tag pid rank comm argv0 args saw_end=0
+  local scan_out rc=0 tag pid rank comm argv0 script_field script_arg args saw_end=0
   local self_main='' self_rank=999999
   local -a live_pids=()
   OTHER_LIVE_MAIN_PID=
@@ -397,7 +398,29 @@ if sys.platform not in ('linux', 'darwin'):
 
 
 def clean_field(value):
-    return ' '.join(str(value).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').split())
+    return str(value).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+
+
+def interpreter_script_arg(argv):
+    skip_next = False
+    after_dd = False
+    for tok in argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if not after_dd:
+            if tok in ('-c', '-m', '-e', '--eval', '-p', '--print'):
+                return ''
+            if tok in ('-W', '-X', '-r', '--require', '--import', '--loader', '--conditions'):
+                skip_next = True
+                continue
+            if tok == '--':
+                after_dd = True
+                continue
+            if tok.startswith('-'):
+                continue
+        return tok
+    return ''
 
 
 def is_linux_setgid_nondumpable(pid):
@@ -596,8 +619,9 @@ try:
                         'UNATTRIBUTED',
                         str(pid),
                         str(r),
-                        clean_field(comm),
-                        clean_field(nd_argv[0]),
+                        'C:' + clean_field(comm),
+                        'A:' + clean_field(nd_argv[0]),
+                        'S:' + clean_field(interpreter_script_arg(nd_argv)),
                         clean_field(' '.join(nd_argv)),
                     )))
                     continue
@@ -626,8 +650,9 @@ try:
             'ITEM',
             str(pid),
             str(r),
-            clean_field(comm),
-            clean_field(argv[0]),
+            'C:' + clean_field(comm),
+            'A:' + clean_field(argv[0]),
+            'S:' + clean_field(interpreter_script_arg(argv)),
             args_str,
         )))
     print('END')
@@ -637,7 +662,7 @@ PY
 ) || rc=$?
   [ "$rc" -eq 0 ] || return 2
   local -a unattr_pids=()
-  while IFS=$'\t' read -r tag pid rank comm argv0 args; do
+  while IFS=$'\t' read -r tag pid rank comm argv0 script_field args; do
     [ -n "$tag" ] || continue
     if [ "$tag" = END ]; then
       saw_end=1
@@ -648,7 +673,10 @@ PY
     fi
     case "$pid" in ''|*[!0-9]*) return 2 ;; esac
     case "$rank" in -1|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;; *) return 2 ;; esac
-    if fm_harness_process_matches "$comm" "$args" "$argv0"; then
+    case "$comm" in C:*) comm=${comm#C:} ;; *) return 2 ;; esac
+    case "$argv0" in A:*) argv0=${argv0#A:} ;; *) return 2 ;; esac
+    case "$script_field" in S:*) script_arg=${script_field#S:} ;; *) return 2 ;; esac
+    if fm_harness_process_matches "$comm" "$args" "$argv0" "$script_arg"; then
       if [ "$tag" = UNATTRIBUTED ]; then
         unattr_pids+=("$pid")
       else

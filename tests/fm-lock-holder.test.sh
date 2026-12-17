@@ -400,7 +400,7 @@ test_ordinary_claim_invalidates_receipt() {
     assert_contains "$out" "rc=74" "a receipt invalidated by a live ordinary main must refuse ${op:-adoption}"
     assert_equals "$before" "$(snapshot "$home")" "invalidated receipt changes nothing while another live main runs"
   done
-  stop_fixture_pid "$live_pid"
+  fm_stop_fixture_pid "$live_pid"
   pass "ordinary acquisition invalidates the receipt; release always refuses and adoption refuses while another live main runs"
 }
 
@@ -756,12 +756,8 @@ in_py_claude_session() {  # <home> <session-id> <command> [env assignments...]
   fm_in_py_claude_session "$PY_CLAUDE" "$home" "$id" "$command" LOCK_SH="$LOCK_SH" LIB="$LIB" PY_CLAUDE="$PY_CLAUDE" "$@"
 }
 
-stop_fixture_pid() {  # <pid>
-  fm_stop_fixture_pid "$1"
-}
-
 test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
-  local home other_home receipt out before main1_pid helper_pid worker_pid sm_pid print_pid orphan_mcp_pid
+  local home other_home receipt out before main1_pid helper_pid worker_pid sm_pid print_pid orphan_mcp_pid spaced_bin spaced_pid dot_bin dot_pid
   home=$(new_home receipt-readopt)
   other_home=$(new_home receipt-readopt-other)
   receipt=$(reserve "$home")
@@ -802,15 +798,19 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
   print_pid=$(start_live_main "$home" "$home/print.ready" -p -- FM_LOCK_HOLDER=pocock)
 
   # Verify the shared harness classifier directly rejects dot-config MCP helpers
-  # and inline code while still accepting real harness script paths.
+  # and inline code while still accepting real harness script paths, including
+  # paths with spaces and harnesses installed under ~/.claude/local/.
   bash -c '
     . "$1"
-    ! fm_harness_process_matches python3 "python3 $2/.claude/plugins/mcp/server.py" python3 || exit 11
-    ! fm_harness_process_matches node "node /Users/x/.claude/plugins/cache/server.js" node || exit 12
-    ! fm_harness_process_matches python3 "python3 -c import_claude" python3 || exit 13
-    fm_harness_process_matches python3 "python3 $3" python3 || exit 14
-    fm_harness_process_matches node "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js" node || exit 15
+    ! fm_harness_process_matches python3 "python3 $2/.claude/plugins/mcp/server.py" python3 "$2/.claude/plugins/mcp/server.py" || exit 11
+    ! fm_harness_process_matches node "node /Users/x/.claude/plugins/cache/server.js" node "/Users/x/.claude/plugins/cache/server.js" || exit 12
+    ! fm_harness_process_matches python3 "python3 -c import_claude" python3 "" || exit 13
+    fm_harness_process_matches python3 "python3 $3" python3 "$3" || exit 14
+    fm_harness_process_matches node "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js" node "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js" || exit 15
     [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || exit 16
+    fm_harness_process_matches python3 "python3 $2/space dir/claude.py" python3 "$2/space dir/claude.py" || exit 17
+    fm_harness_process_matches python3 "python3 $2/space dir/claude.py" || exit 18
+    fm_harness_process_matches python3 "python3 $2/.claude/local/claude" python3 "$2/.claude/local/claude" || exit 19
   ' _ "$LIB" "$home" "$PY_CLAUDE" || fail "fm_harness_process_matches bare-interpreter boundary failed"
 
   # Sole live main with both an orphaned outside-ancestry MCP server AND an
@@ -823,11 +823,11 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
   assert_equals "$receipt" "$(cat "$home/state/.lock-receipt")" "re-adoption restores receipt sidecar"
   assert_equals "sess-2" "$(cat "$home/state/.lock-session")" "re-adoption publishes live session"
 
-  stop_fixture_pid "$helper_pid"
-  stop_fixture_pid "$orphan_mcp_pid"
-  stop_fixture_pid "$worker_pid"
-  stop_fixture_pid "$sm_pid"
-  stop_fixture_pid "$print_pid"
+  fm_stop_fixture_pid "$helper_pid"
+  fm_stop_fixture_pid "$orphan_mcp_pid"
+  fm_stop_fixture_pid "$worker_pid"
+  fm_stop_fixture_pid "$sm_pid"
+  fm_stop_fixture_pid "$print_pid"
 
   # Now remove .lock-receipt again and start ANOTHER live main holding the home:
   # BOTH a receipt-carrying second live main (rc=74) AND a receipt-less second
@@ -848,7 +848,39 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
   out=$(claim "$home" pocock)
   assert_contains "$out" "rc=1" "external receipt-less caller must be refused while live main holds the home"
   assert_equals "$before" "$(snapshot "$home")" "refused external receipt-less caller must change nothing"
-  stop_fixture_pid "$main1_pid"
+  fm_stop_fixture_pid "$main1_pid"
+
+  # Live main running from a script path containing spaces must still be detected
+  # and refuse competing acquires.
+  spaced_bin="$home/space dir/claude.py"
+  fm_make_py_claude_standin "$spaced_bin"
+  spaced_pid=$(fm_start_live_py_claude "$spaced_bin" "$home" "$home/spaced.ready" -- FM_LOCK_HOLDER=pocock)
+  OWNER_PIDS+=("$spaced_pid")
+  printf 'spaced-main-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" main2-vs-spaced '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=74" "live main at spaced path must refuse competing receipt acquire"
+  assert_equals "$before" "$(snapshot "$home")" "refused acquire against spaced-path main changes nothing"
+  out=$(in_py_claude_session "$home" main2-vs-spaced-plain '"$LOCK_SH"' FM_LOCK_HOLDER=pocock 2>&1)
+  assert_contains "$out" "rc=1" "live main at spaced path must refuse competing receipt-less acquire"
+  assert_equals "$before" "$(snapshot "$home")" "refused plain acquire against spaced-path main changes nothing"
+  fm_stop_fixture_pid "$spaced_pid"
+
+  # Live main installed under .claude/local/claude (Claude Code's local install
+  # layout) must still be detected and refuse competing acquires.
+  dot_bin="$home/.claude/local/claude"
+  fm_make_py_claude_standin "$dot_bin"
+  dot_pid=$(fm_start_live_py_claude "$dot_bin" "$home" "$home/dotlocal.ready" -- FM_LOCK_HOLDER=pocock)
+  OWNER_PIDS+=("$dot_pid")
+  printf 'dotlocal-main-session\n' > "$home/state/.lock-session"
+  before=$(snapshot "$home")
+  out=$(in_py_claude_session "$home" main2-vs-dotlocal '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
+  assert_contains "$out" "rc=74" "live main under .claude/local/claude must refuse competing receipt acquire"
+  assert_equals "$before" "$(snapshot "$home")" "refused acquire against .claude/local/claude main changes nothing"
+  out=$(in_py_claude_session "$home" main2-vs-dotlocal-plain '"$LOCK_SH"' FM_LOCK_HOLDER=pocock 2>&1)
+  assert_contains "$out" "rc=1" "live main under .claude/local/claude must refuse competing receipt-less acquire"
+  assert_equals "$before" "$(snapshot "$home")" "refused plain acquire against .claude/local/claude main changes nothing"
+  fm_stop_fixture_pid "$dot_pid"
 
   # Nested second live main launched BENEATH still-live main1 (with distinct
   # session id and absent .lock-receipt) must ALSO be refused — ancestry must
@@ -898,7 +930,7 @@ test_receiptless_acquire_refuses_while_live_receipt_holder_runs() {
   assert_equals "$before" "$(snapshot "$home")" "refused second live main must change nothing"
 
   # Once main 1 exits, an ordinary receipt-less acquire may take over and clear the receipt.
-  stop_fixture_pid "$main1_pid"
+  fm_stop_fixture_pid "$main1_pid"
   out=$(claim "$home" pocock)
   assert_contains "$out" "rc=0" "receipt-less acquire must succeed once the prior receipt holder has exited"
   [ ! -e "$home/state/.lock-receipt" ] || fail "receipt-less acquire after holder exit must clear stale receipt"
@@ -933,7 +965,7 @@ EOF
   out=$(in_home "$home" '"$LOCK_SH"; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock PATH="$bin:$PATH" 2>&1)
   assert_contains "$out" "rc=1" "broken ps must not bypass live-main refusal on receipt-less acquire"
   assert_equals "$before" "$(snapshot "$home")" "refused acquire with broken ps changes nothing"
-  stop_fixture_pid "$main1_pid"
+  fm_stop_fixture_pid "$main1_pid"
   rm -f "$bin/ps"
 
   # 1. With .lock-receipt present, failing kernel inspector (python3 exit 1)
