@@ -280,26 +280,43 @@ fm_worker_account_roots_match() {
 
 # fm_worker_account_pin_matches_cswap_readonly <pin-declared> <pin-root> <num>
 # Read-only pre-check comparing a valid Claude pin against cswap account <num>
-# without invoking `cswap run` (so a disagreeing pin never prepares another
-# profile). Return codes:
+# without invoking `cswap run` (so a disagreeing or unproven pin never prepares
+# another profile). Return codes:
 #   0  proven match (ordinary pin matches active default login <num>)
-#   1  proven mismatch (refuse immediately, no profile preparation)
-#   2  inconclusive (whoami absent or unverified; verify via profile root)
-#   3  slot match (whoami confirmed slot <num>; verify folder identity via profile)
+#   1  mismatch or unproven read-only (refuse immediately, no profile preparation)
+#   3  read-only slot/identity match (safe to verify exact folder identity via profile)
 fm_worker_account_pin_matches_cswap_readonly() {
   local pin_declared=$1 pin_root=$2 num=$3
-  local name list active whoami_out whoami_rc=0 verdict_row verdict cred_present cred_slot
+  local name list list_row active slot_found target_email target_org
+  local whoami_out whoami_rc=0 verdict_row verdict cred_present cred_slot cfg_email cfg_org
+  local file_row file_email file_org
   local -a clean=(env -i "HOME=${HOME:-}" "PATH=${PATH:-}")
   for name in TMPDIR USER LOGNAME; do
     [ -z "${!name:-}" ] || clean+=("$name=${!name}")
   done
   list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap list --json 2>/dev/null </dev/null) || list=
   active=
+  slot_found=unknown
+  target_email=
+  target_org=
   if [ -n "$list" ]; then
-    active=$(printf '%s\n' "$list" | jq -r '
+    list_row=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
       select(type == "object" and .schemaVersion == 1)
-      | .activeAccountNumber // empty | tostring
-    ' 2>/dev/null) || active=
+      | (.activeAccountNumber // "" | tostring) as $a
+      | if (.accounts | type) == "array" then
+          ((.accounts | map(select(.number == $n)) | .[0]) // null) as $m
+          | if $m == null then [$a, "0", "", ""]
+            else [$a, "1", (($m.email // "") | ascii_downcase), ($m.organizationUuid // "")]
+            end
+        else [$a, "unknown", "", ""]
+        end
+      | @tsv
+    ' 2>/dev/null) || list_row=
+    if [ -n "$list_row" ]; then
+      IFS=$'\t' read -r active slot_found target_email target_org <<EOF
+$list_row
+EOF
+    fi
   fi
   if [ "$pin_declared" = ordinary ]; then
     [ -n "$active" ] && [ "$active" = "$num" ] && return 0
@@ -310,18 +327,26 @@ fm_worker_account_pin_matches_cswap_readonly() {
     # with an explicit CLAUDE_CONFIG_DIR path.
     return 1
   fi
+  if [ "$slot_found" = 0 ]; then
+    return 1
+  fi
   whoami_out=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" \
     "CLAUDE_CONFIG_DIR=$pin_root" cswap whoami --json 2>/dev/null </dev/null) || whoami_rc=$?
   if [ "$whoami_rc" -eq 0 ] || [ "$whoami_rc" -eq 1 ]; then
     verdict_row=$(printf '%s\n' "$whoami_out" | jq -r '
       select(type == "object" and .schemaVersion == 1)
-      | "\(.verdict // "")\t\(.credentialPresent // false)\t\(.credentialSlot // "")"
+      | [
+          (.verdict // ""),
+          (.credentialPresent // false | tostring),
+          (.credentialSlot // "" | tostring),
+          ((.configEmail // "") | ascii_downcase),
+          (.configOrgUuid // "")
+        ] | @tsv
     ' 2>/dev/null) || verdict_row=
     if [ -n "$verdict_row" ]; then
-      verdict=${verdict_row%%$'\t'*}
-      cred_present=${verdict_row#*$'\t'}
-      cred_slot=${cred_present#*$'\t'}
-      cred_present=${cred_present%%$'\t'*}
+      IFS=$'\t' read -r verdict cred_present cred_slot cfg_email cfg_org <<EOF
+$verdict_row
+EOF
       case "$verdict" in
         logged_out|credential_missing|api_key) return 1 ;;
       esac
@@ -329,16 +354,46 @@ fm_worker_account_pin_matches_cswap_readonly() {
         case "$cred_slot" in
           *[!0-9]*) ;;
           *)
-            if [ "$cred_slot" = "$num" ]; then
-              return 3
-            fi
+            [ "$cred_slot" = "$num" ] && return 3
             return 1
             ;;
         esac
       fi
+      if [ -n "$cfg_email" ] && [ -n "$target_email" ]; then
+        [ "$cfg_email" = "$target_email" ] || return 1
+        if [ -n "$cfg_org" ] && [ -n "$target_org" ] && [ "$cfg_org" != "$target_org" ]; then
+          return 1
+        fi
+        return 3
+      fi
     fi
   fi
-  return 2
+  if [ -n "$target_email" ] && [ -f "$pin_root/.claude.json" ] && [ -r "$pin_root/.claude.json" ]; then
+    file_row=$(jq -r '
+      [
+        ((.oauthAccount.emailAddress // "") | ascii_downcase),
+        (.oauthAccount.organizationUuid // "")
+      ] | @tsv
+    ' "$pin_root/.claude.json" 2>/dev/null) || file_row=
+    if [ -n "$file_row" ]; then
+      IFS=$'\t' read -r file_email file_org <<EOF
+$file_row
+EOF
+      if [ -n "$file_email" ]; then
+        [ "$file_email" = "$target_email" ] || return 1
+        if [ -n "$file_org" ] && [ -n "$target_org" ] && [ "$file_org" != "$target_org" ]; then
+          return 1
+        fi
+        return 3
+      fi
+    fi
+  fi
+  return 1
+}
+
+_fm_worker_account_refuse_pinned_err() {  # <pin-path> <account>
+  echo "error: $1 pins this Claude seat; refusing explicit lane account $2" >&2
+  return 1
 }
 
 # fm_worker_account_refuse_if_pinned <harness> <config-dir> <secondmate-id> <account> [<executable>] [<resolved-root>]
@@ -346,7 +401,7 @@ fm_worker_account_pin_matches_cswap_readonly() {
 # applies to this seat (or cannot be inspected) and does not resolve to the
 # same Claude account root as <account>. A valid pin that names the exact same
 # store as <account> is allowed; a pin naming any other store, or a malformed
-# or unreadable pin, refuses as before.
+# or unreadable pin, refuses as before without preparing another cswap profile.
 # When <resolved-root> is omitted and profile resolution is needed to verify
 # agreement, caches the resolved root in FM_WORKER_ACCOUNT_PIN_PROFILE_READY /
 # FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT so fm_worker_account_select prepares that
@@ -371,7 +426,7 @@ fm_worker_account_refuse_if_pinned() {
   fi
   selected_config=$(dirname "$pin_path")
   if ! pin_sel=$(fm_worker_account_resolve "$harness" "$selected_config" "$pin_path" 2>/dev/null) || [ -z "$pin_sel" ]; then
-    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
     return 1
   fi
   pin_declared=${pin_sel%%$'\t'*}
@@ -382,44 +437,38 @@ fm_worker_account_refuse_if_pinned() {
       num=${account#cswap:}
       case "$num" in
         *[!0-9]*)
-          echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+          _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
           return 1
           ;;
       esac
       ;;
     *)
-      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+      _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
       return 1
       ;;
   esac
   if [ "$has_root" -eq 1 ]; then
-    if fm_worker_account_roots_match "$pin_root" "$resolved_root"; then
-      return 0
-    fi
-    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    fm_worker_account_roots_match "$pin_root" "$resolved_root" && return 0
+    _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
     return 1
   fi
   fm_worker_account_pin_matches_cswap_readonly "$pin_declared" "$pin_root" "$num" || ro_rc=$?
   case "$ro_rc" in
     0) return 0 ;;
-    1)
-      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    3) ;;
+    *)
+      _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
       return 1
       ;;
   esac
   fm_account_rules_forbid_check "$config" "$num" || return 1
-  if [ "$ro_rc" -eq 3 ]; then
-    cswap_root=$(fm_account_rules_profile "$num" "$executable") || return 1
-  elif ! cswap_root=$(fm_account_rules_profile "$num" "$executable" 2>/dev/null); then
-    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
-    return 1
-  fi
+  cswap_root=$(fm_account_rules_profile "$num" "$executable") || return 1
   if fm_worker_account_roots_match "$pin_root" "$cswap_root"; then
     FM_WORKER_ACCOUNT_PIN_PROFILE_READY=1
     FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT=$cswap_root
     return 0
   fi
-  echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+  _fm_worker_account_refuse_pinned_err "$pin_path" "$account"
   return 1
 }
 

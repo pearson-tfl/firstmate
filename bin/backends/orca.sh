@@ -982,14 +982,62 @@ fm_backend_orca_local_agent_in() {  # <dir>
   return 1
 }
 
-# fm_backend_orca_handle_agent_live: whether a live, non-stopped harness
-# process on this machine explicitly carries ORCA_TERMINAL_HANDLE=<terminal>.
+# fm_backend_orca_is_agy_helper_args: 0 when <comm> <args> is a non-interactive
+# agy print or background-updater helper rather than an interactive seat TUI.
+fm_backend_orca_is_agy_helper_args() {  # <comm> <args>
+  local comm=${1##*/} args=$2 argv0 base rest tok
+  comm=${comm#-}
+  argv0=${args%%[[:space:]]*}
+  base=${argv0##*/}
+  base=${base#-}
+  case "$comm:$base" in
+    agy:*|*:agy|agy.vendor:*|*:agy.vendor) ;;
+    *) return 1 ;;
+  esac
+  case " $args " in
+    *' --prompt-interactive '*) return 1 ;;
+  esac
+  rest=${args#"$argv0"}
+  for tok in $rest; do
+    case "$tok" in
+      -p|--print|--bg-updater) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# fm_backend_orca_pid_is_live_doorbell_agent: 0 when <pid> is a live,
+# non-stopped, interactive harness agent eligible to receive a terminal
+# doorbell (excludes stopped/zombie processes and non-interactive agy helpers).
+fm_backend_orca_pid_is_live_doorbell_agent() {  # <pid>
+  local pid=$1 stat comm args
+  stat=$(ps -o stat= -p "$pid" 2>/dev/null) || return 1
+  stat=${stat#"${stat%%[![:space:]]*}"}
+  case "$stat" in
+    ''|T*|t*|Z*|X*|x*) return 1 ;;
+  esac
+  comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+  args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || return 1
+  [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] || return 1
+  ! fm_backend_orca_is_agy_helper_args "$comm" "$args"
+}
+
+# fm_backend_orca_local_doorbell_agent_in: whether a live, non-stopped,
+# interactive harness agent working in <dir> runs under an Orca terminal host.
+fm_backend_orca_local_doorbell_agent_in() {  # <dir>
+  local dir=$1 pid
+  for pid in $(fm_backend_orca_folder_pids "$dir"); do
+    fm_backend_orca_pid_is_live_doorbell_agent "$pid" && return 0
+  done
+  return 1
+}
+
+# fm_backend_orca_handle_agent_live: whether a live, non-stopped interactive
+# harness process on this machine explicitly carries ORCA_TERMINAL_HANDLE=<terminal>.
 fm_backend_orca_handle_agent_live() {  # <terminal-id>
-  local pid comm args
+  local pid
   for pid in $(python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" handle-pids "$1" 2>/dev/null); do
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || continue
-    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || continue
-    [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] && return 0
+    fm_backend_orca_pid_is_live_doorbell_agent "$pid" && return 0
   done
   return 1
 }
@@ -998,9 +1046,10 @@ fm_backend_orca_handle_agent_live() {  # <terminal-id>
 # hold a live agent safe for a steering-inbox doorbell. Prefers Orca's own
 # agent listing; when a reopened/slept or orphaned terminal drops out of
 # `orca agent list` (probe=none), accepts only a local, connected, writable
-# terminal with a live harness process bound to that exact handle, or the sole
-# live connected terminal in its worktree when a local Orca-host harness
-# process runs in that folder. Agent-less shells, multi-terminal ambiguity,
+# terminal with a live interactive harness process bound to that exact handle,
+# or the sole live connected terminal in its worktree when a live interactive
+# Orca-host harness process runs in that folder. Agent-less shells, stopped
+# agents, non-interactive agy helpers, multi-terminal ambiguity,
 # remote/disconnected/unwritable terminals, and unreadable probes still refuse.
 fm_backend_orca_doorbell_agent_live() {  # <terminal-id>
   local terminal=$1 out info worktree dir list
@@ -1018,7 +1067,7 @@ fm_backend_orca_doorbell_agent_live() {  # <terminal-id>
   fi
   list=$(fm_backend_orca_cli terminal list --worktree "id:$worktree" --json 2>/dev/null) || return 1
   printf '%s' "$list" | fm_backend_orca_agent_json sole-live "$terminal" >/dev/null 2>&1 || return 1
-  fm_backend_orca_local_agent_in "$dir"
+  fm_backend_orca_local_doorbell_agent_in "$dir"
 }
 
 # fm_backend_orca_local_shell_only_in: whether every Orca-host process working

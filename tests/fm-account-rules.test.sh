@@ -691,7 +691,9 @@ SH
     'agreeing home-wide pin should select cswap:2'
   rm -f "$HOME_DIR/config/claude-account"
 
-  # Older cswap without whoami still agrees on matching root and refuses on mismatch.
+  # Older cswap without whoami: reads .claude.json email read-only to allow
+  # agreeing cswap:2 and refuses disagreeing cswap:8 without preparing cswap:8.
+  # Without whoami or .claude.json, refuses closed without preparing any profile.
   no_whoami_bin="$CASE/no-whoami-bin"
   mkdir -p "$no_whoami_bin"
   cat > "$no_whoami_bin/cswap" <<SH
@@ -701,17 +703,30 @@ exec '$FAKEBIN/cswap' "\$@"
 SH
   chmod +x "$no_whoami_bin/cswap"
   printf '%s\n' "$CASE/sessions/2" > "$pin"
+  rm -f "$CASE/sessions/2/.claude.json" "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "unverified pin without whoami must refuse cswap:8: $out"
+  assert_contains "$out" "$pin" 'unverified mismatch refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'unverified mismatch without whoami must not prepare cswap:8'
+
+  printf '{"oauthAccount":{"emailAddress":"a2@example.test"}}\n' > "$CASE/sessions/2/.claude.json"
+  rm -f "$CASE/cswap-runs"
   out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
     . "$1/bin/fm-worker-account-lib.sh"
     fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
   ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
-  expect_code 0 "$rc" "old cswap without whoami must still allow agreeing pin: $out"
+  expect_code 0 "$rc" "old cswap without whoami must still allow agreeing pin via .claude.json: $out"
+  rm -f "$CASE/cswap-runs"
   out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
     . "$1/bin/fm-worker-account-lib.sh"
     fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
   ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
   expect_code 1 "$rc" "old cswap without whoami must still refuse disagreeing pin: $out"
   assert_contains "$out" "$pin" 'old cswap refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'old cswap mismatch must not prepare cswap:8'
 
   # Post-wait race: an agreeing pin created during sign-in check must succeed.
   rm -f "$pin"

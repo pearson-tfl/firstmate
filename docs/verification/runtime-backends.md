@@ -70,6 +70,29 @@ FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=68916
 
 The [agy verification record](agy.md#refreshing-this-record) owns the guard's remaining adapter checks.
 
+## Orca unlisted local-agent doorbell
+
+Verified on 2026-12-17 on Linux x86_64 (kernel 7.0.0-48-generic, Bash 5.3.9) against paired Orca 1.4.305 and real `agy 1.6.0` (read-only live handle proof) plus a disposable scratch terminal opened in the task worktree and closed afterwards.
+No standing seat or other home's terminal received input.
+Read-only check against the live `agy 1.6.0` handle (`fm_backend_orca_handle_agent_live "$ORCA_TERMINAL_HANDLE"`) exited 0, while a nonexistent handle exited 1.
+Against the disposable scratch terminal (`orca agent list` returning `none` throughout, with the live `agy 1.6.0` sibling terminal open in the same worktree):
+
+```text
+case1_bare_shell: probe=none ring_rc=3 (expected probe=none ring_rc=3)
+case2_agy_bg_updater: probe=none ring_rc=3 (expected probe=none ring_rc=3)
+case3_stopped_agy: probe=none ring_rc=3 (expected probe=none ring_rc=3)
+case4_live_unlisted_agy: probe=none ring_rc=0 got_doorbell=1 (expected probe=none ring_rc=0 got_doorbell=1)
+cleanup_closed_status=exited (expected exited)
+```
+
+Refresh on a host with an installed Orca app (`orca serve` capable) via the reusable opt-in live guard:
+
+```sh
+FM_ORCA_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-backend-orca-live-e2e.test.sh
+```
+
+Portable coverage lives in `tests/fm-backend-orca.test.sh` (`test_orca_doorbell_unlisted_local_live_agent_fallback`) and `tests/fm-pending-reply.test.sh` (`test_unhandled_local_inbox_blocks_seen0_fabricated_completion`).
+
 ## Orca agy secondmate recovery
 
 Verified on 2026-12-11 on macOS arm64 with Orca 1.4.304 and agy 1.5.29, using Gemini 4 Neon low in two disposable Firstmate homes.
@@ -2120,7 +2143,7 @@ FM_TASK_INBOX=<remote home>/state/parent-route/<id>.inbox
 FM_LOCK_HOLDER=<id>
 ```
 
-Current doorbell delivery follows the Orca arm of `fm_task_inbox_ring` in [`bin/fm-task-inbox-lib.sh`](../../bin/fm-task-inbox-lib.sh): a listed agent, then one host-local `terminal send --enter`.
+Current doorbell delivery follows the Orca arm of `fm_task_inbox_ring` in [`bin/fm-task-inbox-lib.sh`](../../bin/fm-task-inbox-lib.sh): `fm_backend_orca_doorbell_agent_live` in [`bin/backends/orca.sh`](../../bin/backends/orca.sh) (a listed agent, or an unlisted local connected writable terminal proven to hold a live interactive harness process), then one host-local `terminal send --enter`.
 `tests/fm-send-remote-delivery.test.sh` and `tests/fm-backend-orca.test.sh` pin that route with synthetic transport.
 The dated environment measurement above does not verify the current doorbell path.
 Refresh the remote route with a live round trip after an Orca or harness upgrade.

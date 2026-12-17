@@ -3272,6 +3272,12 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o stat= -p "*)
+    if awk -F'\t' -v p="${4}" '$1 == p { print ($5 != "" ? $5 : "S+"); f = 1 } END { exit !f }' "$FM_FAKE_PS"; then
+      exit 0
+    fi
+    exec /bin/ps "$@"
+    ;;
   "-o comm= -p "*)
     if awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS"; then
       exit 0
@@ -3295,9 +3301,9 @@ SH
 
   # 1. Sole live connected writable local terminal + live Orca-host agy process -> rings.
   {
-    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
-    printf '51\t50\tzsh\t-zsh\n'
-    printf '52\t51\tagy\tagy --model gemini-4-neon-high\n'
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+    printf '51\t50\tzsh\t-zsh\tS+\n'
+    printf '52\t51\tagy\tagy --model gemini-4-neon-high\tSl+\n'
   } > "$CASE_DIR/ps"
   printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
   : > "$LOG"
@@ -3308,10 +3314,40 @@ SH
   expect_code 0 "$rc" "unlisted sole local Orca terminal with live agy should ring: $out"
   assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'unlisted live agy must receive doorbell'
 
+  # 1b. Sole local terminal with ONLY agy --bg-updater helper -> refuses (rc=3).
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+    printf '51\t50\tzsh\t-zsh\tS+\n'
+    printf '52\t51\tagy\tagy --bg-updater\tSl\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 3 "$rc" "unlisted sole terminal with only agy --bg-updater helper must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'agy --bg-updater helper must receive no doorbell'
+
+  # 1c. Sole local terminal with a stopped (T) interactive agy -> refuses (rc=3).
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+    printf '51\t50\tzsh\t-zsh\tS+\n'
+    printf '52\t51\tagy\tagy --model gemini-4-neon-high\tTl+\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 3 "$rc" "unlisted sole terminal with a stopped agy must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'stopped agy must receive no doorbell'
+
   # 2. Sole local terminal with ONLY an idle login shell (no agent) -> refuses (rc=3).
   {
-    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
-    printf '51\t50\tzsh\t-zsh\n'
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+    printf '51\t50\tzsh\t-zsh\tS+\n'
   } > "$CASE_DIR/ps"
   printf 'p51\nn%s\n' "$seat_dir" > "$CASE_DIR/lsof"
   : > "$LOG"
@@ -3324,9 +3360,9 @@ SH
 
   # 3. Two live terminals in the worktree (ambiguous folder fallback) with no exact handle env -> refuses (rc=3).
   {
-    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
-    printf '51\t50\tzsh\t-zsh\n'
-    printf '52\t51\tagy\tagy --model gemini-4-neon-high\n'
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\tSs\n'
+    printf '51\t50\tzsh\t-zsh\tS+\n'
+    printf '52\t51\tagy\tagy --model gemini-4-neon-high\tSl+\n'
   } > "$CASE_DIR/ps"
   printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
   : > "$LOG"
@@ -3347,7 +3383,7 @@ SH
   assert_not_contains "$(cat "$LOG")" 'terminal send' 'unwritable terminal must receive no doorbell'
 
   # 5. Exact ORCA_TERMINAL_HANDLE process proof works even with two live terminals,
-  #    ringing the exact handle while refusing the sibling shell handle.
+  #    ringing the exact handle while refusing a SIGSTOP'd copy of the same process.
   ORCA_TERMINAL_HANDLE=term-seat bash -c 'exec -a agy python3 -c "import time; time.sleep(120)"' &
   agy_pid=$!
   sleep 0.1
@@ -3356,12 +3392,23 @@ SH
     FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
     bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
       . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
-  kill "$agy_pid" 2>/dev/null || true
-  wait "$agy_pid" 2>/dev/null || true
   expect_code 0 "$rc" "exact ORCA_TERMINAL_HANDLE live agy must ring even with a sibling terminal: $out"
   assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'exact-handle live agy must receive doorbell'
 
-  pass 'Orca doorbell rings unlisted local live agents via exact handle or sole-terminal proof while refusing shells, ambiguity, and unwritable terminals'
+  kill -STOP "$agy_pid" 2>/dev/null || true
+  sleep 0.1
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_TWO_TERMS=1 \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  kill -CONT "$agy_pid" 2>/dev/null || true
+  kill "$agy_pid" 2>/dev/null || true
+  wait "$agy_pid" 2>/dev/null || true
+  expect_code 3 "$rc" "stopped exact-handle agy must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'stopped exact-handle agy must receive no doorbell'
+
+  pass 'Orca doorbell rings unlisted local live interactive agents via exact handle or sole-terminal proof while refusing shells, helpers, stopped agents, ambiguity, and unwritable terminals'
 }
 
 if [ -n "${FM_TEST_ONLY:-}" ]; then
