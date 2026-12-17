@@ -55,18 +55,30 @@ fm_harness_path_name() {  # <path>
 }
 
 # Print the harness name carried by an interpreter script path $1, or return 1.
-# Matching whole path components (and exact harness basenames/packages) rejects
-# unrelated helpers such as ~/.claude/plugins/mcp/server.py while still
-# recognizing real harnesses installed under dot-config roots such as
-# ~/.claude/local/claude.
+# Unlike a loose substring grep or arbitrary directory-component match, this
+# rejects helpers under dot-config plugin/hook/mcp subtrees and unrelated
+# scripts such as .claude/plugins/mcp/claude/server.py, while accepting real
+# interpreted harnesses by exact executable basename (including installs under
+# ~/.claude/local/claude) or known harness package entrypoints.
 fm_harness_script_name() {  # <script-path>
   local script=$1 base stem name
   [ -n "$script" ] || return 1
-  if name=$(fm_harness_path_name "$script"); then
+  case "/$script/" in
+    */.claude/plugins/*|*/.claude/hooks/*|*/.claude/mcp/*|*/.claude/scripts/*|\
+    */.codex/plugins/*|*/.codex/hooks/*|*/.codex/mcp/*|*/.codex/scripts/*|\
+    */.opencode/plugins/*|*/.opencode/hooks/*|*/.opencode/mcp/*|*/.opencode/scripts/*|\
+    */.pi/plugins/*|*/.pi/hooks/*|*/.pi/mcp/*|*/.pi/scripts/*|\
+    */.omp/plugins/*|*/.omp/hooks/*|*/.omp/mcp/*|*/.omp/scripts/*|\
+    */.agy/plugins/*|*/.agy/hooks/*|*/.agy/mcp/*|*/.agy/scripts/*|\
+    */.grok/plugins/*|*/.grok/hooks/*|*/.grok/mcp/*|*/.grok/scripts/*|\
+    */.kimi/plugins/*|*/.kimi/hooks/*|*/.kimi/mcp/*|*/.kimi/scripts/*)
+      return 1 ;;
+  esac
+  base=$(basename -- "$script")
+  if name=$(fm_harness_path_name "$base"); then
     printf '%s' "$name"
     return 0
   fi
-  base=$(basename -- "$script")
   case "$base" in
     *.js|*.mjs|*.cjs|*.py)
       stem=${base%.*}
@@ -76,14 +88,19 @@ fm_harness_script_name() {  # <script-path>
       fi
       ;;
   esac
-  case "/$script/" in
-    */claude-code/*) printf '%s' claude; return 0 ;;
-    */codex-cli/*) printf '%s' codex; return 0 ;;
-    */pi-coding-agent/*) printf '%s' pi; return 0 ;;
-    */oh-my-pi/*) printf '%s' omp; return 0 ;;
-    */opencode-ai/*) printf '%s' opencode; return 0 ;;
-    */kimi-cli/*) printf '%s' kimi; return 0 ;;
-    */grok-cli/*) printf '%s' grok; return 0 ;;
+  # Known harness package entrypoints (e.g. @anthropic-ai/claude-code/cli.js).
+  case "$base" in
+    cli.*|index.*|main.*|cli|index|main)
+      case "/$script/" in
+        */claude-code/*) printf '%s' claude; return 0 ;;
+        */codex-cli/*) printf '%s' codex; return 0 ;;
+        */pi-coding-agent/*) printf '%s' pi; return 0 ;;
+        */oh-my-pi/*) printf '%s' omp; return 0 ;;
+        */opencode-ai/*) printf '%s' opencode; return 0 ;;
+        */kimi-cli/*) printf '%s' kimi; return 0 ;;
+        */grok-cli/*) printf '%s' grok; return 0 ;;
+      esac
+      ;;
   esac
   return 1
 }
@@ -91,10 +108,11 @@ fm_harness_script_name() {  # <script-path>
 # Match the script path passed to a bare interpreter from flat argument string
 # $1 (printing the harness name) when structured kernel argv is not supplied.
 # Returns 1 for inline code/module invocations (-c, -m, -e, --eval, -p, --print).
-# Reconstructs spaced script paths without concatenating positional arguments
+# Reconstructs spaced script paths even when an earlier prefix is an existing
+# directory (or file), without concatenating non-existent positional arguments
 # onto an already-complete script file.
 fm_interpreter_script_match() {  # <args>
-  local args=$1 tok skip_next=0 idx=0 start=-1 j cand name
+  local args=$1 tok skip_next=0 idx=0 start=-1 j cand name first_is_file=0
   local -a words
   [ -n "$args" ] || return 1
   IFS=' ' read -r -a words <<< "$args"
@@ -132,28 +150,27 @@ fm_interpreter_script_match() {  # <args>
   done
   [ "$start" -ge 1 ] || return 1
   cand=${words[$start]}
-  if name=$(fm_harness_script_name "$cand"); then
+  if [ ! -d "$cand" ] && name=$(fm_harness_script_name "$cand"); then
     printf '%s' "$name"
     return 0
   fi
-  # If the first token already names an existing file, subsequent tokens are
-  # positional arguments to that script, not part of its path.
-  [ ! -e "$cand" ] || return 1
+  [ -f "$cand" ] && first_is_file=1
   j=$((start + 1))
   while [ "$j" -lt "${#words[@]}" ]; do
     tok=${words[$j]}
     case "$tok" in -*|/*) break ;; esac
     cand="$cand $tok"
-    if [ -e "$cand" ]; then
+    if [ -f "$cand" ]; then
       if name=$(fm_harness_script_name "$cand"); then
         printf '%s' "$name"
         return 0
       fi
-      return 1
-    fi
-    if name=$(fm_harness_script_name "$cand"); then
-      printf '%s' "$name"
-      return 0
+      first_is_file=1
+    elif [ ! -d "$cand" ] && [ "$first_is_file" -eq 0 ]; then
+      if name=$(fm_harness_script_name "$cand"); then
+        printf '%s' "$name"
+        return 0
+      fi
     fi
     j=$((j + 1))
   done

@@ -30,37 +30,14 @@ LOCK_SH="$ROOT/bin/fm-lock.sh"
 . "$ROOT/bin/fm-cursor-lib.sh"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-lock-live-main.XXXXXX") || { echo "skip: no scratch directory"; exit 0; }
-LIVE_PIDS=()
-
-stop_pg() {
-  local pid=$1 i=0
-  [ -n "$pid" ] || return 0
-  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  while [ "$i" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-    i=0
-    while [ "$i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
-      sleep 0.1
-      i=$((i + 1))
-    done
-  fi
-  wait "$pid" 2>/dev/null || true
-  if kill -0 "$pid" 2>/dev/null; then
-    printf 'error: cleanup failed to terminate harness launcher pid %s\n' "$pid" >&2
-    return 1
-  fi
-  return 0
-}
+ACTIVE_LAUNCHER_PID=''
 
 cleanup_all() {
-  local exit_rc=$? pid cleanup_rc=0
-  for pid in ${LIVE_PIDS[@]+"${LIVE_PIDS[@]}"}; do
-    stop_pg "$pid" || cleanup_rc=1
-  done
+  local exit_rc=$? cleanup_rc=0
+  if [ -n "${ACTIVE_LAUNCHER_PID:-}" ]; then
+    fm_stop_process_group "$ACTIVE_LAUNCHER_PID" || cleanup_rc=1
+    ACTIVE_LAUNCHER_PID=''
+  fi
   if [ -n "${LAB:-}" ] && ! rm -rf "$LAB"; then
     printf 'error: cleanup failed to remove scratch dir %s\n' "$LAB" >&2
     cleanup_rc=1
@@ -151,7 +128,7 @@ PY
     i=$((i + 1))
   done
   if [ ! -f "$ready" ]; then
-    stop_pg "$launcher_pid" || true
+    fm_stop_process_group "$launcher_pid" || true
     return 1
   fi
   printf '%s\n' "$launcher_pid"
@@ -191,7 +168,7 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   [ "$harness" = cursor ] && extra_args=(--trust)
   launcher_pid=$(start_bare_harness_pty "$home" "$cwd" "$home/harness.ready" "$bin_path" ${extra_args[@]+"${extra_args[@]}"}) \
     || fail "$harness ($version): failed to start bare PTY process"
-  LIVE_PIDS+=("$launcher_pid")
+  ACTIVE_LAUNCHER_PID=$launcher_pid
 
   # Poll until the real harness process is running and fm-lock.sh refuses a
   # competing receipt-carrying acquire (exit 74).
@@ -218,7 +195,9 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   done
 
   if [ "$detected" -ne 1 ]; then
-    stop_pg "$launcher_pid" || true
+    if fm_stop_process_group "$ACTIVE_LAUNCHER_PID"; then
+      ACTIVE_LAUNCHER_PID=''
+    fi
     fail "LOCK DETECTION DRIFT: $harness ($version) at $bin_path was not detected as a live main by bin/fm-lock.sh (last rc=$rc_receipt out=$out_receipt)"
   fi
 
@@ -228,7 +207,9 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   out_plain=$(env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
     bash "$LOCK_SH" 2>&1) || rc_plain=$?
-  stop_pg "$launcher_pid" || fail "$harness ($version): cleanup failed to terminate launcher pid $launcher_pid"
+  fm_stop_process_group "$ACTIVE_LAUNCHER_PID" \
+    || fail "$harness ($version): cleanup failed to terminate process group $ACTIVE_LAUNCHER_PID"
+  ACTIVE_LAUNCHER_PID=''
 
   if [ "$rc_plain" -ne 1 ] || ! printf '%s' "$out_plain" | grep -q 'live main pid'; then
     fail "LOCK DETECTION DRIFT: $harness ($version) allowed or misreported competing receipt-less acquire (rc=$rc_plain out=$out_plain)"

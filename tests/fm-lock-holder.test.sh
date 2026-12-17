@@ -757,7 +757,7 @@ in_py_claude_session() {  # <home> <session-id> <command> [env assignments...]
 }
 
 test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
-  local home other_home receipt out before main1_pid helper_pid worker_pid sm_pid print_pid orphan_mcp_pid spaced_bin spaced_pid dot_bin dot_pid
+  local home other_home receipt out before main1_pid helper_pid worker_pid sm_pid print_pid orphan_mcp_pid orphan_claude_dir_mcp_pid spaced_bin spaced_pid dot_bin dot_pid prefix_bin prefix_pid legacy_home
   home=$(new_home receipt-readopt)
   other_home=$(new_home receipt-readopt-other)
   receipt=$(reserve "$home")
@@ -781,10 +781,12 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
 
   # Non-competing live processes for the home must NOT block re-adoption:
   # background bash helper, crewmate worker (FM_TASK_ID set), secondmate
-  # (different FM_HOME), ad-hoc claude -p helper, AND a leftover/orphaned
-  # Python MCP server under .claude/ running OUTSIDE the sole main's ancestry.
-  mkdir -p "$home/.claude/plugins/mcp"
+  # (different FM_HOME), ad-hoc claude -p helper, AND leftover/orphaned
+  # Python MCP servers under .claude/plugins/mcp/ (including a nested folder
+  # literally named claude/) running OUTSIDE the sole main's ancestry.
+  mkdir -p "$home/.claude/plugins/mcp/claude"
   printf 'import time\nwhile True:\n    time.sleep(1)\n' > "$home/.claude/plugins/mcp/server.py"
+  printf 'import time\nwhile True:\n    time.sleep(1)\n' > "$home/.claude/plugins/mcp/claude/server.py"
   env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_LOCK_HOLDER=pocock bash -c 'while :; do sleep 1; done' >/dev/null 2>&1 &
   helper_pid=$!
@@ -793,16 +795,23 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
     FM_LOCK_HOLDER=pocock python3 "$home/.claude/plugins/mcp/server.py" >/dev/null 2>&1 &
   orphan_mcp_pid=$!
   OWNER_PIDS+=("$orphan_mcp_pid")
+  env -u FM_LOCK_RECEIPT -u FM_TASK_ID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_LOCK_HOLDER=pocock python3 "$home/.claude/plugins/mcp/claude/server.py" >/dev/null 2>&1 &
+  orphan_claude_dir_mcp_pid=$!
+  OWNER_PIDS+=("$orphan_claude_dir_mcp_pid")
   worker_pid=$(start_live_main "$home" "$home/worker.ready" -- FM_TASK_ID=worker-1)
   sm_pid=$(start_live_main "$other_home" "$other_home/sm.ready" -- FM_LOCK_HOLDER=pocock)
   print_pid=$(start_live_main "$home" "$home/print.ready" -p -- FM_LOCK_HOLDER=pocock)
 
   # Verify the shared harness classifier directly rejects dot-config MCP helpers
+  # (including .claude/plugins/mcp/claude/server.py and .claude/plugins/mcp/claude.py)
   # and inline code while still accepting real harness script paths, including
   # paths with spaces and harnesses installed under ~/.claude/local/.
   bash -c '
     . "$1"
     ! fm_harness_process_matches python3 "python3 $2/.claude/plugins/mcp/server.py" python3 "$2/.claude/plugins/mcp/server.py" || exit 11
+    ! fm_harness_process_matches python3 "python3 $2/.claude/plugins/mcp/claude/server.py" python3 "$2/.claude/plugins/mcp/claude/server.py" || exit 20
+    ! fm_harness_process_matches python3 "python3 $2/.claude/plugins/mcp/claude.py" python3 "$2/.claude/plugins/mcp/claude.py" || exit 21
     ! fm_harness_process_matches node "node /Users/x/.claude/plugins/cache/server.js" node "/Users/x/.claude/plugins/cache/server.js" || exit 12
     ! fm_harness_process_matches python3 "python3 -c import_claude" python3 "" || exit 13
     fm_harness_process_matches python3 "python3 $3" python3 "$3" || exit 14
@@ -813,8 +822,9 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
     fm_harness_process_matches python3 "python3 $2/.claude/local/claude" python3 "$2/.claude/local/claude" || exit 19
   ' _ "$LIB" "$home" "$PY_CLAUDE" || fail "fm_harness_process_matches bare-interpreter boundary failed"
 
-  # Sole live main with both an orphaned outside-ancestry MCP server AND an
-  # active child MCP server under .claude/ must STILL re-adopt its receipt.
+  # Sole live main with both orphaned outside-ancestry MCP servers (including
+  # .claude/plugins/mcp/claude/server.py) AND an active child MCP server must
+  # STILL re-adopt its receipt.
   out=$(in_py_claude_session "$home" sess-2 \
     'python3 "$FM_HOME/.claude/plugins/mcp/server.py" >/dev/null 2>&1 & mcp=$!; trap "kill $mcp 2>/dev/null || true; wait $mcp 2>/dev/null || true" EXIT; "$LOCK_SH"' \
     FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$receipt" 2>&1)
@@ -825,6 +835,7 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
 
   fm_stop_fixture_pid "$helper_pid"
   fm_stop_fixture_pid "$orphan_mcp_pid"
+  fm_stop_fixture_pid "$orphan_claude_dir_mcp_pid"
   fm_stop_fixture_pid "$worker_pid"
   fm_stop_fixture_pid "$sm_pid"
   fm_stop_fixture_pid "$print_pid"
@@ -865,6 +876,24 @@ test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main() {
   assert_contains "$out" "rc=1" "live main at spaced path must refuse competing receipt-less acquire"
   assert_equals "$before" "$(snapshot "$home")" "refused plain acquire against spaced-path main changes nothing"
   fm_stop_fixture_pid "$spaced_pid"
+
+  # Live main running from a spaced path whose leading prefix ALSO exists as a
+  # directory (prefix/ + prefix dir/claude.py) must stay alive under the flat
+  # fm_harness_pid_alive fallback and refuse legacy numeric-PID takeover.
+  mkdir -p "$home/prefix"
+  prefix_bin="$home/prefix dir/claude.py"
+  fm_make_py_claude_standin "$prefix_bin"
+  legacy_home=$(new_home receipt-legacy-prefix)
+  prefix_pid=$(fm_start_live_py_claude "$prefix_bin" "$legacy_home" "$legacy_home/prefix.ready" -- FM_LOCK_HOLDER=pocock)
+  OWNER_PIDS+=("$prefix_pid")
+  bash -c '. "$1"; fm_harness_pid_alive "$2"' _ "$LIB" "$prefix_pid" \
+    || fail "fm_harness_pid_alive must recognize spaced script path even when an earlier directory prefix exists"
+  printf '%s\n' "$prefix_pid" > "$legacy_home/state/.lock"
+  before=$(snapshot "$legacy_home")
+  out=$(claim "$legacy_home" pocock)
+  fm_stop_fixture_pid "$prefix_pid"
+  assert_contains "$out" "rc=1" "legacy numeric PID lock must refuse takeover while spaced-path owner with directory prefix lives"
+  assert_equals "$before" "$(snapshot "$legacy_home")" "refused legacy takeover must change nothing"
 
   # Live main installed under .claude/local/claude (Claude Code's local install
   # layout) must still be detected and refuse competing acquires.
@@ -1020,7 +1049,78 @@ EOF
   pass "re-adoption and live-main guard fail closed on inspection errors, resist broken ps, and roll back on receipt I/O error"
 }
 
+test_process_group_cleanup_kills_term_ignoring_descendant_and_reports_survivors() {
+  local work ready pgid child_pid err_out rc
+  work=$(new_home pg-cleanup)
+  ready="$work/pg.ready"
+
+  # 1. Launcher exits immediately on SIGTERM while a child in the same process
+  #    group ignores SIGTERM: fm_stop_process_group must still escalate to
+  #    SIGKILL and terminate the surviving child.
+  python3 - "$ready" <<'PY' >/dev/null 2>&1 &
+import os, signal, subprocess, sys, time
+os.setsid()
+child = subprocess.Popen([
+    sys.executable, '-c',
+    'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+    'open(r"""' + sys.argv[1] + '.child""", "w").write(str(os.getpid()) + "\\n"); '
+    'time.sleep(60)',
+])
+for _ in range(100):
+    if os.path.exists(sys.argv[1] + '.child'):
+        break
+    time.sleep(0.05)
+with open(sys.argv[1], 'w') as fh:
+    fh.write(f'{os.getpid()} {child.pid}\n')
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+time.sleep(60)
+PY
+  pgid=$!
+  OWNER_PIDS+=("$pgid")
+  local i=0
+  while [ "$i" -lt 100 ] && [ ! -f "$ready" ]; do sleep 0.05; i=$((i + 1)); done
+  [ -f "$ready" ] || fail "process-group cleanup fixture never became ready"
+  child_pid=$(awk '{print $2}' "$ready")
+  kill -0 "$child_pid" 2>/dev/null || fail "term-ignoring child never started"
+  fm_stop_process_group "$pgid" || fail "fm_stop_process_group failed to terminate process group with TERM-ignoring child"
+  if kill -0 "$child_pid" 2>/dev/null; then
+    kill -KILL "$child_pid" 2>/dev/null || true
+    fail "TERM-ignoring descendant survived fm_stop_process_group after launcher exited on SIGTERM"
+  fi
+
+  # 2. When a member still survives after escalation, fm_stop_process_group must
+  #    fail non-zero and report the cleanup failure on stderr.
+  python3 - "$ready.2" <<'PY' >/dev/null 2>&1 &
+import os, sys, time
+os.setsid()
+with open(sys.argv[1], 'w') as fh:
+    fh.write(str(os.getpid()) + '\n')
+time.sleep(60)
+PY
+  pgid=$!
+  OWNER_PIDS+=("$pgid")
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -f "$ready.2" ]; do sleep 0.05; i=$((i + 1)); done
+  [ -f "$ready.2" ] || fail "survivor-reporting fixture never became ready"
+  rc=0
+  err_out=$(bash -c '
+    . "$1"
+    kill() {
+      case "$1" in
+        -0) builtin kill "$@" ;;
+        *) return 0 ;;
+      esac
+    }
+    fm_stop_process_group "$2"
+  ' _ "$ROOT/tests/lib.sh" "$pgid" 2>&1) || rc=$?
+  fm_stop_process_group "$pgid" || fail "cleanup of survivor-reporting fixture failed"
+  [ "$rc" -ne 0 ] || fail "fm_stop_process_group must fail non-zero when a process-group member survives"
+  assert_contains "$err_out" "cleanup failed to terminate process group" "fm_stop_process_group must report survivor failure"
+  pass "fm_stop_process_group kills TERM-ignoring descendants after launcher exit and fails loudly on survivors"
+}
+
 fm_test_run \
+  test_process_group_cleanup_kills_term_ignoring_descendant_and_reports_survivors \
   test_receipt_readopt_fails_closed_on_inspection_error_and_rolls_back_on_io_error \
   test_receiptless_acquire_refuses_while_live_receipt_holder_runs \
   test_receipt_readopts_absent_receipt_for_sole_main_and_refuses_second_main \

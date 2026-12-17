@@ -1197,3 +1197,52 @@ fm_stop_fixture_pid() {
   kill "$1" 2>/dev/null || true
   wait "$1" 2>/dev/null || true
 }
+
+# fm_stop_process_group <pgid>: terminate and verify an owned process group
+# independently of whether its leader already exited. Reaps the leader if it is
+# a zombie child of this shell, escalates to SIGKILL whenever any member of
+# -<pgid> or <pgid> survives SIGTERM, and returns 1 with an error on stderr if
+# any member still remains alive afterward.
+fm_stop_process_group() {
+  local pgid=$1 i=0 st
+  [ -n "$pgid" ] || return 0
+  _fm_spg_reap_if_zombie() {
+    if ! kill -0 "$1" 2>/dev/null; then
+      wait "$1" 2>/dev/null || true
+      return 0
+    fi
+    st=$(LC_ALL=C ps -o stat= -p "$1" 2>/dev/null | tr -d ' \t') || return 1
+    case "$st" in
+      ''|Z*) wait "$1" 2>/dev/null || true; return 0 ;;
+    esac
+    return 1
+  }
+  _fm_spg_alive() {
+    kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null
+  }
+  kill -TERM -- "-$pgid" 2>/dev/null || true
+  kill -TERM "$pgid" 2>/dev/null || true
+  while [ "$i" -lt 10 ]; do
+    _fm_spg_reap_if_zombie "$pgid" || true
+    _fm_spg_alive "$pgid" || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if _fm_spg_alive "$pgid"; then
+    kill -KILL -- "-$pgid" 2>/dev/null || true
+    kill -KILL "$pgid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 20 ]; do
+      _fm_spg_reap_if_zombie "$pgid" || true
+      _fm_spg_alive "$pgid" || break
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+  _fm_spg_reap_if_zombie "$pgid" || true
+  if _fm_spg_alive "$pgid"; then
+    printf 'error: cleanup failed to terminate process group %s\n' "$pgid" >&2
+    return 1
+  fi
+  return 0
+}
