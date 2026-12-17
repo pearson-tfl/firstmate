@@ -3622,30 +3622,13 @@ test_remote_dead_reports_remote_verdict() {
   pass "fm-crew-state remote: the remote host's own dead verdict is reported truthfully"
 }
 
-assert_pid_gone() {  # <pid> <label>
-  local pid=$1 label=$2 i=0
-  [ -n "$pid" ] || fail "$label: expected recorded pid"
-  while [ "$i" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
-    sleep 0.05
-    i=$((i + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -9 "$pid" 2>/dev/null || true
-    fail "$label: stray process pid=$pid still alive after timeout"
-  fi
-}
-
 write_stalling_fake_ssh() {  # <fake-ssh-path> <pid-file> <child-pid-file> <stall-secs> [partial-stdout]
-  local path=$1 pid_file=$2 child_pid_file=$3 stall_secs=$4 partial=${5:-}
-  cat > "$path" <<SH
-#!/usr/bin/env bash
-trap '' TERM
-printf '%s\n' "\$\$" > "$pid_file"
-${partial:+printf '%s\n' "$partial"}
-sleep "$stall_secs" &
-printf '%s\n' "\$!" > "$child_pid_file"
-wait
-SH
+  local path=$1
+  shift
+  {
+    printf '#!/usr/bin/env bash\n'
+    fm_test_stalling_ssh_body "$@"
+  } > "$path"
   chmod +x "$path"
 }
 
@@ -3683,8 +3666,8 @@ test_remote_stall_is_bounded_unknown_remote_no_stray_ssh() {
   assert_not_contains "$out" "remote endpoint dead" "timed-out remote read must never claim dead"
   assert_not_contains "$out" "remote endpoint alive" "partial stdout before stall must not read alive"
   assert_not_contains "$out" "state: working" "partial stdout before stall must not fall through to status-log"
-  assert_pid_gone "$ssh_pid" "stalling ssh wrapper"
-  assert_pid_gone "$child_pid" "stalling ssh child"
+  fm_test_assert_pid_gone "$ssh_pid" "stalling ssh wrapper"
+  fm_test_assert_pid_gone "$child_pid" "stalling ssh child"
   pass "fm-crew-state remote: stalled read times out to unknown-remote, drops partial output, and reaps ssh"
 }
 
@@ -3714,8 +3697,8 @@ test_remote_stall_bash_fallback_reaps_ssh() {
   fi
   assert_contains "$out" "state: unknown" "bash fallback reports unknown state"
   assert_contains "$out" "unknown-remote" "bash fallback reports unknown-remote"
-  assert_pid_gone "$ssh_pid" "bash fallback ssh wrapper"
-  assert_pid_gone "$child_pid" "bash fallback ssh child"
+  fm_test_assert_pid_gone "$ssh_pid" "bash fallback ssh wrapper"
+  fm_test_assert_pid_gone "$child_pid" "bash fallback ssh child"
   pass "fm-crew-state remote: bash timeout fallback bounds stalled read and reaps ssh"
 }
 
@@ -3748,8 +3731,8 @@ test_remote_invalid_timeout_falls_back_to_default_bound() {
   [ "$elapsed" -lt 23 ] || fail "default remote timeout took too long (elapsed=${elapsed}s)"
   assert_contains "$out" "state: unknown" "default bound timeout reports unknown state"
   assert_contains "$out" "unknown-remote" "default bound timeout reports unknown-remote"
-  assert_pid_gone "$ssh_pid" "default bound ssh wrapper"
-  assert_pid_gone "$child_pid" "default bound ssh child"
+  fm_test_assert_pid_gone "$ssh_pid" "default bound ssh wrapper"
+  fm_test_assert_pid_gone "$child_pid" "default bound ssh child"
   pass "fm-crew-state remote: padded-zero timeout falls back to the 15s default bound and reaps ssh"
 }
 

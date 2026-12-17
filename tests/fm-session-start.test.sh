@@ -1832,7 +1832,7 @@ SH
 }
 
 test_endpoint_liveness_remote_secondmate_hang_is_bounded_and_reaps_ssh() {
-  local rec root home fakebin out status=0 id ssh_pid child_pid i=0
+  local rec root home fakebin out status=0 id ssh_pid child_pid
   rec=$(new_world liveness-remote-hang)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -1840,17 +1840,16 @@ EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
   make_fake_tmux "$fakebin" "no-session:no-window"
-  cat > "$fakebin/fake-ssh" <<SH
+  {
+    cat <<'SH'
 #!/usr/bin/env bash
 cat > /dev/null
-argv=\$(printf '%s' "\${!#}" | base64 -d 2>/dev/null | tr '\0' ' ')
-case "\$argv" in
+argv=$(printf '%s' "${!#}" | base64 -d 2>/dev/null | tr '\0' ' ')
+case "$argv" in
   'fm-remote-secondmate-control.sh state rsm-slow ')
-    trap '' TERM
-    printf '%s\n' "\$\$" > "$home/ssh.pid"
-    sleep 30 &
-    printf '%s\n' "\$!" > "$home/ssh-child.pid"
-    wait
+SH
+    fm_test_stalling_ssh_body "$home/ssh.pid" "$home/ssh-child.pid" 30
+    cat <<'SH'
     ;;
   'fm-remote-secondmate-control.sh state rsm-live ')
     echo alive
@@ -1860,6 +1859,7 @@ case "\$argv" in
     ;;
 esac
 SH
+  } > "$fakebin/fake-ssh"
   chmod +x "$fakebin/fake-ssh"
   mkdir -p "$root/bin"
   cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$root/bin/"
@@ -1872,7 +1872,10 @@ SH
       "$id" "$id" >> "$home/data/secondmates.md"
   done
 
-  out=$(FM_HOME_SUMMARY_TIMEOUT=5 FM_SESSION_START_ENDPOINT_TIMEOUT=2 \
+  # Leading-zero positive timeout (02) must normalize consistently across
+  # session-start and fm_backend_remote_endpoint_state so the inner bound fires
+  # first and reaps the ssh process group cleanly.
+  out=$(FM_HOME_SUMMARY_TIMEOUT=5 FM_SESSION_START_ENDPOINT_TIMEOUT=02 \
     FM_SSH_BIN="$fakebin/fake-ssh" run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
 
   ssh_pid=$(cat "$home/ssh.pid" 2>/dev/null || true)
@@ -1889,19 +1892,22 @@ SH
     "a hung remote endpoint read cost the digest its context section"
   assert_not_contains "$out" "STARTUP TRUNCATED - SESSION START" \
     "a bounded remote endpoint read raised the whole-digest truncation banner"
+  fm_test_assert_pid_gone "$ssh_pid" "session-start remote ssh wrapper"
+  fm_test_assert_pid_gone "$child_pid" "session-start remote ssh child"
 
-  [ -n "$ssh_pid" ] || fail "expected fake-ssh pid for stalled remote endpoint read"
-  while [ "$i" -lt 10 ] && { kill -0 "$ssh_pid" 2>/dev/null || { [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; }; }; do
-    sleep 0.05
-    i=$((i + 1))
-  done
-  if kill -0 "$ssh_pid" 2>/dev/null || { [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; }; then
-    [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true
-    kill -9 "$ssh_pid" 2>/dev/null || true
-    fail "a timed-out remote endpoint read in session-start left a stray ssh process behind (ssh=$ssh_pid child=$child_pid)"
-  fi
+  # Octal-looking leading-zero bound (08) must not fail Bash arithmetic when
+  # computing the crash-isolation backstop on a healthy remote seat.
+  rm -f "$home/state/rsm-slow.meta"
+  status=0
+  out=$(FM_HOME_SUMMARY_TIMEOUT=5 FM_SESSION_START_ENDPOINT_TIMEOUT=08 \
+    FM_SSH_BIN="$fakebin/fake-ssh" run_session_start "$home" "$root" "$fakebin:$BASE_PATH" 2>&1) || status=$?
+  expect_code 0 "$status" "08 endpoint timeout must not fail the digest"
+  assert_not_contains "$out" "value too great for base" \
+    "08 endpoint timeout must not trigger Bash octal arithmetic errors"
+  assert_contains "$out" "endpoint: alive (backend=tmux window=remote:rsm-live remote_host=remote-rsm-live)" \
+    "a healthy remote seat with 08 endpoint timeout must still report alive"
 
-  pass "a hung remote secondmate endpoint read in session-start is bounded, reports unknown/error, and leaves no stray ssh"
+  pass "a hung remote secondmate endpoint read in session-start is bounded (including 02/08), reports unknown/error, and leaves no stray ssh"
 }
 
 test_endpoint_read_death_is_isolated_and_reported() {

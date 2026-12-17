@@ -61,8 +61,12 @@
 #                       never abort the digest: read-only, always runs. The
 #                       per-task reads run serially, so with a wedged backend
 #                       the stage's ceiling is tasks x the per-read bound
-#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s) and
-#                       can itself reach the digest's runtime bound.
+#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s; remote
+#                       secondmate reads delegate that bound, or a tighter
+#                       FM_BACKEND_REMOTE_STATE_TIMEOUT, to
+#                       fm_backend_remote_endpoint_state inside a bound+3s
+#                       crash-isolation backstop) and can itself reach the
+#                       digest's runtime bound.
 #   7. network checks - the result of the deferred network stage started back at
 #                       step 1, harvested WITHOUT waiting for it.
 #   8. context digest - data/projects.md, data/captain.md,
@@ -519,7 +523,11 @@ case "$HELD_LIMIT" in ''|*[!0-9]*|0) HELD_LIMIT=20 ;; esac
 # runtime budget.
 ENDPOINT_TIMEOUT=${FM_SESSION_START_ENDPOINT_TIMEOUT:-10}
 case "$ENDPOINT_TIMEOUT" in ''|*[!0-9]*) ENDPOINT_TIMEOUT=10 ;; esac
-[ "$ENDPOINT_TIMEOUT" -gt 0 ] 2>/dev/null || ENDPOINT_TIMEOUT=10
+if [ "$ENDPOINT_TIMEOUT" -gt 0 ] 2>/dev/null; then
+  ENDPOINT_TIMEOUT=$((10#$ENDPOINT_TIMEOUT))
+else
+  ENDPOINT_TIMEOUT=10
+fi
 BACKLOG_FIELDS=blocked_by,hold_kind,hold_until
 
 RULE='================================================================================'
@@ -869,19 +877,22 @@ print_meta_summary() {
 # returning, while the outer fm_run_timed stays above its KILL grace as a
 # crash/hang backstop for the child bash.
 fm_session_start_endpoint_read() {  # <backend> <target> [expected-label] [remote-id]
-  local backend=$1 target=$2 label=${3:-} remote_id=${4:-} remote_bound
+  local backend=$1 target=$2 label=${3:-} remote_id=${4:-} remote_bound remote_override outer_bound
   if [ -n "$remote_id" ]; then
     remote_bound=$ENDPOINT_TIMEOUT
     case "${FM_BACKEND_REMOTE_STATE_TIMEOUT:-}" in
-      ''|0*|*[!0-9]*) ;;
+      ''|*[!0-9]*) ;;
       *)
-        if [ "$FM_BACKEND_REMOTE_STATE_TIMEOUT" -lt "$remote_bound" ] 2>/dev/null; then
-          remote_bound=$FM_BACKEND_REMOTE_STATE_TIMEOUT
+        if [ "$FM_BACKEND_REMOTE_STATE_TIMEOUT" -gt 0 ] 2>/dev/null; then
+          remote_override=$((10#$FM_BACKEND_REMOTE_STATE_TIMEOUT))
+          [ "$remote_override" -lt "$remote_bound" ] && remote_bound=$remote_override
         fi
         ;;
     esac
+    outer_bound=$((remote_bound + 3))
+    [ "$outer_bound" -gt "$remote_bound" ] 2>/dev/null || outer_bound=$remote_bound
     # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
-    fm_run_timed "$((remote_bound + 3))" env FM_HOME="$FM_HOME" \
+    fm_run_timed "$outer_bound" env FM_HOME="$FM_HOME" \
       FM_BACKEND_REMOTE_STATE_TIMEOUT="$remote_bound" bash -c '
       . "$1"
       case "$(fm_backend_remote_endpoint_state "$2")" in

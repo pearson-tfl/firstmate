@@ -1246,3 +1246,32 @@ fm_stop_process_group() {
   fi
   return 0
 }
+
+# Print the shell body for a TERM-ignoring stalling fake-ssh branch that records
+# its own PID and sleeping child PID so callers can assert process-group cleanup.
+fm_test_stalling_ssh_body() {  # <pid-file> <child-pid-file> <stall-secs> [partial-stdout]
+  local pid_file=$1 child_pid_file=$2 stall_secs=$3 partial=${4:-}
+  cat <<SH
+trap '' TERM
+printf '%s\n' "\$\$" > "$pid_file"
+${partial:+printf '%s\n' "$partial"}
+sleep "$stall_secs" &
+printf '%s\n' "\$!" > "$child_pid_file"
+wait
+SH
+}
+
+# Assert that a recorded PID has exited (allowing a short kernel-reap window)
+# and force-kill it before failing if it survived.
+fm_test_assert_pid_gone() {  # <pid> <label>
+  local pid=$1 label=$2 i=0
+  [ -n "$pid" ] || fail "$label: expected recorded pid"
+  while [ "$i" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+    fail "$label: stray process pid=$pid still alive after timeout"
+  fi
+}

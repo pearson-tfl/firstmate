@@ -5247,3 +5247,20 @@ Measured on 2026-12-17 on Linux (`hetzner-ax102`):
 | `cursor` | `2026.12.15-99da7c2` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Sets Linux `PR_SET_DUMPABLE=0` (`/proc/<pid>/environ` root-owned `EACCES`); positive-only same-session ancestor env attribution |
 | `grok` | `grok 1.0.112 (87734434fd21) [stable]` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Bare CLI launch |
 | `kimi` | Not installed on host | Unverified | Unverified | Unverified | Explicitly reported as unverified by the guard |
+
+## Bounded remote endpoint state read (2026-12-17)
+
+`fm_backend_remote_endpoint_state` in `bin/fm-backend.sh` bounds `fm-on.sh <id> fm-remote-secondmate-control.sh state <id>` with `fm_run_timed` (`FM_BACKEND_REMOTE_STATE_TIMEOUT`, default 15 s) and discards non-zero output so `bin/fm-crew-state.sh` reports `unknown-remote` (never `dead` or `alive`) and reaps the SSH process group on timeout.
+`bin/fm-session-start.sh` delegates remote endpoint timing to `fm_backend_remote_endpoint_state` (clamped to `FM_SESSION_START_ENDPOINT_TIMEOUT`) inside a `bound+3s` crash-isolation backstop so timed-out remote reads leave no stray SSH process behind.
+
+Refresh the portable regression coverage with:
+
+```sh
+bin/fm-test-run.sh tests/fm-crew-state.test.sh tests/fm-backend.test.sh tests/fm-session-start.test.sh
+```
+
+Measured on 2026-12-17 on Linux (`hetzner-ax102`, `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8`) against remote host `dell`:
+
+- Read-only `bin/fm-crew-state.sh ahrdell` over plain `/usr/bin/ssh` to live remote seat `ahrdell` on `dell` returned exit `0` in `2766 ms` with `state: unknown · source: remote-endpoint · alive on dell (an idle secondmate is healthy)`.
+- `bin/fm-crew-state.sh` with the unmodified 15 s default bound against an isolated scratch remote home on `dell` whose `fm-remote-secondmate-control.sh state` slept `45 s` inside a scratch `FM_REMOTE_JOB_STATE_ROOT` returned exit `0` in `15114 ms` with `state: unknown · source: remote-endpoint · unknown-remote: dell unreachable or endpoint unreadable (not proof of death)` and `0` stray `/usr/bin/ssh` processes.
+- Plain `/usr/bin/ssh` against a seeded scratch home under `dell`'s live remote root (`/Users/johnp/Code/firstmate-remote`) returned exit `0` in `2057 ms` with `state: unknown · source: remote-endpoint · remote endpoint missing on dell`.

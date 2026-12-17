@@ -1393,8 +1393,12 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 # remote liveness here.
 fm_backend_remote_endpoint_state() {  # <id>
   local out bound=${FM_BACKEND_REMOTE_STATE_TIMEOUT:-15} nounset=off
-  case "$bound" in ''|0*|*[!0-9]*) bound=15 ;; esac
-  [ "$bound" -gt 0 ] 2>/dev/null || bound=15
+  case "$bound" in ''|*[!0-9]*) bound=15 ;; esac
+  if [ "$bound" -gt 0 ] 2>/dev/null; then
+    bound=$((10#$bound))
+  else
+    bound=15
+  fi
   if ! declare -F fm_run_timed >/dev/null 2>&1; then
     case $- in *u*) nounset=on ;; esac
     # shellcheck source=bin/fm-timeout-lib.sh

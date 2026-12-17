@@ -141,8 +141,9 @@ Some digest work remains local but unbounded:
 So the whole digest still runs as one bounded child, default 120s via `FM_SESSION_START_TIMEOUT`.
 
 Each per-task endpoint liveness read runs serially in its own crash-isolated child, bounded by `FM_SESSION_START_ENDPOINT_TIMEOUT` (default 10s; a non-numeric or zero value falls back to the default).
+Remote secondmate reads delegate that bound (or a tighter `FM_BACKEND_REMOTE_STATE_TIMEOUT`) to `fm_backend_remote_endpoint_state` in `bin/fm-backend.sh` inside a `bound+3s` crash-isolation backstop so the SSH process group is reaped cleanly before returning.
 So a read that hangs or dies becomes that task's own `endpoint: error` line and the digest continues.
-With a wedged backend the stage's ceiling is tasks times that per-read bound and can itself reach the digest bound.
+With a wedged backend the stage's ceiling is tasks times the per-read bound (up to `bound+3s` per remote secondmate if the child backstop fires) and can itself reach the digest bound.
 
 The per-item backlog row reads inside bootstrap's reconcile and close-replay sweeps are the exception.
 Each of those reads is bounded by `FM_BACKLOG_ROW_TIMEOUT_SECS` (default 10s) through `bin/fm-backlog-transition-lib.sh`.
