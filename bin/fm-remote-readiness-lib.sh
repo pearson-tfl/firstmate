@@ -17,7 +17,9 @@
 # Read-only doctor checks retry identically once after 1s on exit 255 (discarding
 # the failed attempt's output) via fm_remote_readiness_run_readonly so a single
 # transient transport drop does not surface as a host outage while a down host
-# still fails 255 on the same pass; mutating `--fix` never retries on exit 255.
+# still fails 255 on the same pass; mutating `--fix` never retries on exit 255
+# and sets FM_REMOTE_READINESS_REPAIR_UNKNOWN=1 so liveness callers can run one
+# bounded read-only reconciliation check before declaring the host unreachable.
 # FM_REMOTE_READINESS_OUT always holds the output of the last run, which carries
 # the check lines, the remaining human: gaps, and their exact operator actions.
 
@@ -26,6 +28,8 @@
 FM_REMOTE_READINESS_OUT=
 # shellcheck disable=SC2034
 FM_REMOTE_READINESS_PROBE_OUT=
+# shellcheck disable=SC2034
+FM_REMOTE_READINESS_REPAIR_UNKNOWN=0
 
 # Run one read-only fm-on.sh command and store its output in
 # FM_REMOTE_READINESS_PROBE_OUT. On SSH transport failure (exit 255), discard
@@ -58,6 +62,7 @@ fm_remote_readiness_run_readonly() { # [--merge-stderr] <bin-dir> <fm-on-args...
 
 fm_remote_readiness_ensure() { # <bin-dir> <secondmate-id>
   local bin_dir=$1 id=$2 out rc
+  FM_REMOTE_READINESS_REPAIR_UNKNOWN=0
 
   rc=0
   fm_remote_readiness_run_readonly --merge-stderr "$bin_dir" "$id" fm-remote-doctor.sh || rc=$?
@@ -68,7 +73,10 @@ fm_remote_readiness_ensure() { # <bin-dir> <secondmate-id>
   rc=0
   out=$("$bin_dir/fm-on.sh" "$id" fm-remote-doctor.sh --fix < /dev/null 2>&1) || rc=$?
   FM_REMOTE_READINESS_OUT=$out
-  [ "$rc" -ne 255 ] || return 255
+  if [ "$rc" -eq 255 ]; then
+    FM_REMOTE_READINESS_REPAIR_UNKNOWN=1
+    return 255
+  fi
 
   rc=0
   fm_remote_readiness_run_readonly --merge-stderr "$bin_dir" "$id" fm-remote-doctor.sh || rc=$?

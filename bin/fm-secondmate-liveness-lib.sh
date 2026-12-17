@@ -52,16 +52,20 @@
 #
 # Modes:
 #   full - session-start sweep: remote routes run the full readiness repair
-#          sequence before probing, and an alive remote route is revalidated
-#          (route readable, expected backend) so the sweep reports drift.
+#          sequence before probing (with one 1s-delayed read-only doctor
+#          reconciliation if mutating `--fix` exits 255, never retrying `--fix`),
+#          and an alive remote route is revalidated (route readable, expected
+#          backend) so the sweep reports drift.
 #   poll - watcher tick: remote routes take one read-only state probe per
 #          check (with one 1s-delayed confirmation retry on SSH exit 255 via
 #          fm_remote_readiness_run_readonly); a host whose probe still fails
 #          with exit 255 is marked down in FM_SM_LIVE_DOWN_HOSTS and not asked
 #          again until the next pass, bounding a down host to 2 SSH attempts
-#          (2 * ConnectTimeout + 1s) per pass regardless of seat count. Repair
-#          still happens inside fm-spawn's launch gate only when a relaunch is
-#          actually authorized.
+#          per pass regardless of seat count (2 * ConnectTimeout + 1s for
+#          connection-setup timeouts; an established-connection drop is bounded
+#          by ServerAliveInterval * ServerAliveCountMax per bin/fm-on.sh).
+#          Repair still happens inside fm-spawn's launch gate only when a
+#          relaunch is actually authorized.
 #
 # Concurrency: fm_secondmate_liveness_lock serializes probe+kill+relaunch per
 # task across the bootstrap sweep and the watcher tick, so a concurrent
@@ -433,8 +437,10 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   if [ -n "$remote_host" ]; then
     # A confirmed transport failure (initial attempt + 1 confirmation retry)
     # answers for every other mate on that host in this pass, so a down host
-    # costs 2 attempts (2 * ConnectTimeout + 1s), not one per mate. A
-    # long-lived caller (the watcher tick) clears FM_SM_LIVE_DOWN_HOSTS per pass.
+    # costs at most 2 failed SSH attempts (2 * ConnectTimeout + 1s for
+    # connection-setup timeouts; established-connection drops follow
+    # bin/fm-on.sh's ServerAlive bound), not one per mate. A long-lived caller
+    # (the watcher tick) clears FM_SM_LIVE_DOWN_HOSTS per pass.
     case " ${FM_SM_LIVE_DOWN_HOSTS:-} " in
       *" $remote_host "*)
         FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
@@ -445,6 +451,14 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     if [ "$mode" = full ]; then
       remote_rc=0
       fm_remote_readiness_ensure "$FM_SM_LIVE_LIB_DIR" "$id" || remote_rc=$?
+      if [ "$remote_rc" -eq 255 ] && [ "${FM_REMOTE_READINESS_REPAIR_UNKNOWN:-0}" = 1 ]; then
+        # Mutating `doctor --fix` returned 255 (completion unknown) and was not
+        # retried. Reconcile once with a read-only doctor check before declaring
+        # the whole host unreachable.
+        sleep 1
+        remote_rc=0
+        FM_REMOTE_READINESS_OUT=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-doctor.sh < /dev/null 2>&1) || remote_rc=$?
+      fi
       if [ "$remote_rc" -eq 255 ]; then
         FM_SM_LIVE_DOWN_HOSTS="${FM_SM_LIVE_DOWN_HOSTS:-} $remote_host"
         FM_SM_LIVE_UNREACHABLE_HOST=$remote_host
