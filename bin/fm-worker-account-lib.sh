@@ -58,8 +58,9 @@
 # and the check refuses a provider the root has not stored, so a pinned Pi
 # launch unsets nothing.
 
+_FM_WORKER_ACCOUNT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-timeout-lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-timeout-lib.sh"
+. "$_FM_WORKER_ACCOUNT_LIB_DIR/fm-timeout-lib.sh"
 
 # fm_worker_account_orca_pin_state
 # Prints the directory that holds Orca Claude pin records for this HOME.
@@ -261,19 +262,165 @@ fm_worker_account_pin() {
   esac
 }
 
-# fm_worker_account_refuse_if_pinned <harness> <config-dir> <secondmate-id> <account>
-# Refuses an explicit Claude lane account whenever a worker-account pin file
-# applies to this seat (or cannot be inspected).
-fm_worker_account_refuse_if_pinned() {
-  local harness=$1 config=$2 mate=$3 account=$4 pin_path pin_rc=0
-  pin_path=$(fm_worker_account_pin "$harness" "$config" "$mate") || pin_rc=$?
-  if [ "$pin_rc" -eq 0 ]; then
-    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
-    return 1
-  elif [ "$pin_rc" -ne 3 ]; then
+# fm_worker_account_roots_match <root-a> <root-b>
+# Returns 0 when two resolved Claude account roots name the same store: both
+# empty (ordinary default login with CLAUDE_CONFIG_DIR unset), or both non-empty
+# paths pointing to the same folder by device/inode identity (symlinks and bind
+# mounts included).
+fm_worker_account_roots_match() {
+  local left=$1 right=$2
+  if [ -z "$left" ] && [ -z "$right" ]; then
+    return 0
+  fi
+  if [ -z "$left" ] || [ -z "$right" ]; then
     return 1
   fi
-  return 0
+  python3 "$_FM_WORKER_ACCOUNT_LIB_DIR/fm_path_identity.py" same "$left" "$right" >/dev/null 2>&1
+}
+
+# fm_worker_account_pin_matches_cswap_readonly <pin-declared> <pin-root> <num>
+# Read-only pre-check comparing a valid Claude pin against cswap account <num>
+# without invoking `cswap run` (so a disagreeing pin never prepares another
+# profile). Return codes:
+#   0  proven match (ordinary pin matches active default login <num>)
+#   1  proven mismatch (refuse immediately, no profile preparation)
+#   2  inconclusive (whoami absent or unverified; verify via profile root)
+#   3  slot match (whoami confirmed slot <num>; verify folder identity via profile)
+fm_worker_account_pin_matches_cswap_readonly() {
+  local pin_declared=$1 pin_root=$2 num=$3
+  local name list active whoami_out whoami_rc=0 verdict_row verdict cred_present cred_slot
+  local -a clean=(env -i "HOME=${HOME:-}" "PATH=${PATH:-}")
+  for name in TMPDIR USER LOGNAME; do
+    [ -z "${!name:-}" ] || clean+=("$name=${!name}")
+  done
+  list=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap list --json 2>/dev/null </dev/null) || list=
+  active=
+  if [ -n "$list" ]; then
+    active=$(printf '%s\n' "$list" | jq -r '
+      select(type == "object" and .schemaVersion == 1)
+      | .activeAccountNumber // empty | tostring
+    ' 2>/dev/null) || active=
+  fi
+  if [ "$pin_declared" = ordinary ]; then
+    [ -n "$active" ] && [ "$active" = "$num" ] && return 0
+    return 1
+  fi
+  if [ -n "$active" ] && [ "$active" = "$num" ]; then
+    # cswap launches the active default login with CLAUDE_CONFIG_DIR unset, not
+    # with an explicit CLAUDE_CONFIG_DIR path.
+    return 1
+  fi
+  whoami_out=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" \
+    "CLAUDE_CONFIG_DIR=$pin_root" cswap whoami --json 2>/dev/null </dev/null) || whoami_rc=$?
+  if [ "$whoami_rc" -eq 0 ] || [ "$whoami_rc" -eq 1 ]; then
+    verdict_row=$(printf '%s\n' "$whoami_out" | jq -r '
+      select(type == "object" and .schemaVersion == 1)
+      | "\(.verdict // "")\t\(.credentialPresent // false)\t\(.credentialSlot // "")"
+    ' 2>/dev/null) || verdict_row=
+    if [ -n "$verdict_row" ]; then
+      verdict=${verdict_row%%$'\t'*}
+      cred_present=${verdict_row#*$'\t'}
+      cred_slot=${cred_present#*$'\t'}
+      cred_present=${cred_present%%$'\t'*}
+      case "$verdict" in
+        logged_out|credential_missing|api_key) return 1 ;;
+      esac
+      if [ "$cred_present" = true ] && [ -n "$cred_slot" ]; then
+        case "$cred_slot" in
+          *[!0-9]*) ;;
+          *)
+            if [ "$cred_slot" = "$num" ]; then
+              return 3
+            fi
+            return 1
+            ;;
+        esac
+      fi
+    fi
+  fi
+  return 2
+}
+
+# fm_worker_account_refuse_if_pinned <harness> <config-dir> <secondmate-id> <account> [<executable>] [<resolved-root>]
+# Refuses an explicit Claude lane account whenever a worker-account pin file
+# applies to this seat (or cannot be inspected) and does not resolve to the
+# same Claude account root as <account>. A valid pin that names the exact same
+# store as <account> is allowed; a pin naming any other store, or a malformed
+# or unreadable pin, refuses as before.
+# When <resolved-root> is omitted and profile resolution is needed to verify
+# agreement, caches the resolved root in FM_WORKER_ACCOUNT_PIN_PROFILE_READY /
+# FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT so fm_worker_account_select prepares that
+# profile at most once.
+FM_WORKER_ACCOUNT_PIN_PROFILE_READY=0
+FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT=
+fm_worker_account_refuse_if_pinned() {
+  local harness=$1 config=$2 mate=$3 account=$4 executable=${5:-claude}
+  local has_root=0 resolved_root=''
+  if [ "$#" -ge 6 ]; then
+    has_root=1
+    resolved_root=$6
+  fi
+  FM_WORKER_ACCOUNT_PIN_PROFILE_READY=0
+  FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT=
+  local pin_path pin_rc=0 selected_config pin_sel pin_declared pin_root num ro_rc=0 cswap_root
+  pin_path=$(fm_worker_account_pin "$harness" "$config" "$mate") || pin_rc=$?
+  if [ "$pin_rc" -eq 3 ]; then
+    return 0
+  elif [ "$pin_rc" -ne 0 ]; then
+    return 1
+  fi
+  selected_config=$(dirname "$pin_path")
+  if ! pin_sel=$(fm_worker_account_resolve "$harness" "$selected_config" "$pin_path" 2>/dev/null) || [ -z "$pin_sel" ]; then
+    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    return 1
+  fi
+  pin_declared=${pin_sel%%$'\t'*}
+  pin_root=${pin_sel#*$'\t'}
+  pin_root=${pin_root%%$'\t'*}
+  case "$account" in
+    cswap:[1-9]*)
+      num=${account#cswap:}
+      case "$num" in
+        *[!0-9]*)
+          echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+          return 1
+          ;;
+      esac
+      ;;
+    *)
+      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+      return 1
+      ;;
+  esac
+  if [ "$has_root" -eq 1 ]; then
+    if fm_worker_account_roots_match "$pin_root" "$resolved_root"; then
+      return 0
+    fi
+    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    return 1
+  fi
+  fm_worker_account_pin_matches_cswap_readonly "$pin_declared" "$pin_root" "$num" || ro_rc=$?
+  case "$ro_rc" in
+    0) return 0 ;;
+    1)
+      echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+      return 1
+      ;;
+  esac
+  fm_account_rules_forbid_check "$config" "$num" || return 1
+  if [ "$ro_rc" -eq 3 ]; then
+    cswap_root=$(fm_account_rules_profile "$num" "$executable") || return 1
+  elif ! cswap_root=$(fm_account_rules_profile "$num" "$executable" 2>/dev/null); then
+    echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+    return 1
+  fi
+  if fm_worker_account_roots_match "$pin_root" "$cswap_root"; then
+    FM_WORKER_ACCOUNT_PIN_PROFILE_READY=1
+    FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT=$cswap_root
+    return 0
+  fi
+  echo "error: $pin_path pins this Claude seat; refusing explicit lane account $account" >&2
+  return 1
 }
 
 # fm_worker_account_resolve <harness> <config-dir> <setting>
@@ -393,9 +540,10 @@ fm_worker_account_check() {
 
 # fm_worker_account_select <harness> <config-dir> <model> <executable> [<raw-command>] [<secondmate-id>] [<project-name>] [<account>]
 # The whole launch-time decision. An explicit Claude lane account (`cswap:<num>`)
-# refuses whenever a per-secondmate or home-wide Claude pin file applies
-# (checked before profile preparation and re-checked after the sign-in check),
-# and otherwise passes the forbidden-account and sign-in checks. A Claude launch
+# refuses whenever a per-secondmate or home-wide Claude pin file applies and
+# does not resolve to the same account root (checked before profile preparation
+# and re-checked after the sign-in check), and otherwise passes the
+# forbidden-account and sign-in checks. A Claude launch
 # from a home with config/account-rules chooses through cswap
 # (fm_account_rules_resolve) and then passes the same raw-command guard and
 # sign-in check as a pin. Prints nothing for an unpinned runner, so
@@ -418,8 +566,13 @@ fm_worker_account_select() {
         ;;
       *) echo "error: malformed lane account $account" >&2; return 1 ;;
     esac
-    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" || return 1
-    root=$(fm_account_rules_allowed_profile "$config" "${account#cswap:}" "$executable") || return 1
+    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" "$executable" || return 1
+    if [ "${FM_WORKER_ACCOUNT_PIN_PROFILE_READY:-0}" -eq 1 ]; then
+      root=$FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT
+    else
+      root=$(fm_account_rules_allowed_profile "$config" "${account#cswap:}" "$executable") || return 1
+      fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" "$executable" "$root" || return 1
+    fi
     selection=$(printf '%s\t%s\t' "$account" "$root")
     setting="lane account $account"
   elif [ "$harness" = claude ] && { [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; }; then
@@ -474,7 +627,7 @@ fm_worker_account_select() {
   fi
   fm_worker_account_check "$harness" "$declared" "$root" "$executable" "$provider" "$setting" || return 1
   if [ "$harness" = claude ] && [ -n "$account" ]; then
-    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" || return 1
+    fm_worker_account_refuse_if_pinned "$harness" "$config" "$mate" "$account" "$executable" "$root" || return 1
   fi
   printf '%s\t%s\t%s\n' "$declared" "$root" "$provider"
 }
@@ -864,12 +1017,11 @@ fm_account_rules_profile() {
   rm -rf "$probe"
 }
 
-# fm_account_rules_allowed_profile <config-dir> <num> <claude-executable>
-# The shared pre-profile guard for ranked and explicit accounts. Explicit
-# accounts bypass preference ordering, but never a forbidden-account rule.
-# An absent rules file keeps explicit lane accounts available without rules.
-fm_account_rules_allowed_profile() {
-  local config=$1 num=$2 executable=$3 rules line
+# fm_account_rules_forbid_check <config-dir> <num>
+# Checks whether config/account-rules forbids cswap account <num> (or is
+# malformed) without preparing any profile.
+fm_account_rules_forbid_check() {
+  local config=$1 num=$2 rules line
   if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
     rules=$(fm_account_rules_parse "$config/account-rules") || return 1
     while IFS= read -r line; do
@@ -885,6 +1037,15 @@ fm_account_rules_allowed_profile() {
       esac
     done <<<"$rules"
   fi
+}
+
+# fm_account_rules_allowed_profile <config-dir> <num> <claude-executable>
+# The shared pre-profile guard for ranked and explicit accounts. Explicit
+# accounts bypass preference ordering, but never a forbidden-account rule.
+# An absent rules file keeps explicit lane accounts available without rules.
+fm_account_rules_allowed_profile() {
+  local config=$1 num=$2 executable=$3
+  fm_account_rules_forbid_check "$config" "$num" || return 1
   fm_account_rules_profile "$num" "$executable"
 }
 

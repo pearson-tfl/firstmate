@@ -469,8 +469,11 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
-# Ring best-effort. Orca requires a positively listed agent, skips a proven
-# pending composer, then types the doorbell in one `terminal send --enter`.
+# Ring best-effort. Orca requires positive live-agent proof
+# (fm_backend_orca_doorbell_agent_live: Orca's agent listing, or for an
+# unlisted local connected writable terminal a live harness process attributed
+# to that exact terminal), skips a proven pending composer, then types the
+# doorbell in one `terminal send --enter`.
 # Native orchestration mail cannot
 # wake a terminal TUI from a host-local job worker: without a caller terminal
 # it fails `no_active_sender_terminal`, and with `--from` it queues until a
@@ -501,18 +504,17 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict held
   # Orca can retain an agent-less PTY whose kernel tree is unreadable. Its
-  # absence from agent list is not permission to type a doorbell into a shell.
+  # absence from agent list is not permission to type a doorbell into a shell;
+  # fm_backend_orca_doorbell_agent_live accepts only a listed agent or a local
+  # connected writable terminal proven to hold a live harness process.
   if [ "$backend" = orca ]; then
     fm_backend_source orca || return 3
-    case "$(fm_backend_orca_agent_probe "$target" 2>/dev/null)" in
-      working|done|waiting|blocked|idle) ;;
-      *) return 3 ;;
-    esac
+    fm_backend_orca_doorbell_agent_live "$target" || return 3
     line=$(fm_task_inbox_doorbell_line "$rec") || return 2
     cstate=$(fm_backend_composer_state orca "$target" "$label" 2>/dev/null) || cstate=unknown
     [ "$cstate" != pending ] || return 1
-    # Listed-agent proof is the live-agent guard. Type the doorbell in one
-    # send so a running TUI receives it; `: ` keeps a raced shell a no-op.
+    # Positive live-agent proof is the guard. Type the doorbell in one send so
+    # a running TUI receives it; `: ` keeps a raced shell a no-op.
     fm_backend_orca_send_text_line "$target" "$line" >/dev/null 2>&1 || return 2
     return 0
   fi

@@ -4507,6 +4507,49 @@ test_account_move_refuses_pinned_claude_seat_before_stop() {
 
 test_account_move_refuses_pinned_claude_seat_before_stop
 
+test_relaunch_allows_stored_override_matching_pin() {
+  local dir id=andrew-pm out rc pin
+  dir=$(new_case relaunch-agreeing-pin "$id")
+  add_ship_task "$dir" "$id" claude
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 1:10:10 2:100:100 8:0:0
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" \
+    "$dir/home/config/secondmate-accounts/$id" "$dir/sessions/2" "$dir/sessions/8"
+  printf '{}\n' > "$dir/sessions/2/.credentials.json"
+  printf '{}\n' > "$dir/sessions/8/.credentials.json"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  pin="$dir/home/config/secondmate-accounts/$id/claude-account"
+  printf '%s\n' "$dir/sessions/2" > "$pin"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\n'
+    printf 'account=cswap:2\naccount_override=cswap:2\naccount_root=%s\n' "$dir/sessions/2"
+  } > "$dir/home/state/$id.meta"
+
+  out=$(run_control "$dir" "$id" relaunch); rc=$?
+  expect_code 0 "$rc" "fm-control relaunch must succeed when stored account_override matches the pin: $out"
+  assert_contains "$out" "relaunched $id" "agreeing pin relaunch should complete"
+  [ "$(meta_field "$dir" "$id" account)" = cswap:2 ] \
+    || fail "agreeing pin relaunch should keep account=cswap:2: $(cat "$dir/home/state/$id.meta")"
+
+  # Switching the stored override to a different login must still refuse before stopping.
+  printf 'account_override=cswap:8\n' >> "$dir/home/state/$id.meta"
+  : > "$dir/fake/literal"
+  rm -f "$dir/cswap-runs"
+  out=$(run_control "$dir" "$id" relaunch); rc=$?
+  expect_code 1 "$rc" "fm-control relaunch must refuse when stored account_override disagrees with the pin: $out"
+  assert_contains "$out" "$pin" "disagreeing relaunch refusal must name the pin"
+  assert_not_contains "$(cat "$dir/fake/literal")" '/exit' "disagreeing relaunch must not stop the agent"
+  assert_absent "$dir/cswap-runs" "disagreeing relaunch must not prepare cswap:8"
+  pass "fm-control relaunch: allows stored account_override matching the pin and refuses mismatches before stop"
+}
+
+test_relaunch_allows_stored_override_matching_pin
+
 # A fake Orca for a secondmate home entry that already holds a FOREIGN terminal
 # (term-audit) beside the seat's own. A launch sent into term-seat starts a
 # real fixture agent process carrying the resumed session on that handle, so

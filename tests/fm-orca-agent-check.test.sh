@@ -613,6 +613,18 @@ expect_code 0 "$rc" "owner resume should adopt the restored live process: $out"
 assert_contains "$out" 'already-resumed seat' 'live restore is idempotent'
 assert_grep 'terminal=term-exact' "$T/home/state/seat.meta" 'owner rebinds stale handle'
 if grep -Eq 'send|create|close' "$T/calls"; then fail 'adopting a live session must not send input or open another terminal'; fi
+out=$(check handle-pids term-exact); rc=$?
+expect_code 0 "$rc" "handle-pids should list live processes for term-exact: $out"
+printf '%s\n' "$out" | grep -qx "$pid" || fail "handle-pids missed live pid $pid: $out"
+cp "$T/claude" "$T/agy"
+ORCA_TERMINAL_HANDLE=term-agy-helper "$T/agy" --bg-updater &
+helper_pid=$!
+sleep 0.1
+out=$(check handle-pids term-agy-helper); rc=$?
+kill "$helper_pid" 2>/dev/null || true
+wait "$helper_pid" 2>/dev/null || true
+expect_code 0 "$rc" "handle-pids on helper should exit 0: $out"
+[ -z "$out" ] || fail "handle-pids must exclude agy --bg-updater helper, got: $out"
 kill "$pid" || fail 'stop fixture'
 wait "$pid" 2>/dev/null || true
 pid=

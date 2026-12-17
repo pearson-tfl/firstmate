@@ -574,6 +574,178 @@ SH
   pass 'an explicit account refuses a per-secondmate or home-wide pinned seat while keeping unpinned seats working'
 }
 
+test_explicit_account_allows_agreeing_pin_and_refuses_mismatch() {
+  local out rc mode pin link_pin copy_dir no_whoami_bin race_bin race_pin sm
+  new_case explicit-agreeing-pin
+  fm_test_cswap_accounts "$CASE" 1 1:10:10 2:100:100 8:0:0
+  mkdir -p "$CASE/sessions/2" "$CASE/sessions/8" "$HOME_DIR/config/secondmate-accounts/andrew-pm" \
+    "$HOME_DIR/user-home/.claude"
+  printf '{}\n' > "$CASE/sessions/2/.credentials.json"
+  printf '{}\n' > "$CASE/sessions/8/.credentials.json"
+  printf '{}\n' > "$HOME_DIR/user-home/.claude/.credentials.json"
+  pin="$HOME_DIR/config/secondmate-accounts/andrew-pm/claude-account"
+  printf '%s\n' "$CASE/sessions/2" > "$pin"
+  write_rules 'forbid 3' 'pool 8 2'
+
+  # Per-secondmate pin matching cswap:2 must succeed with or without account-rules.
+  for mode in rules absent; do
+    if [ "$mode" = absent ]; then rm -f "$HOME_DIR/config/account-rules"; fi
+    : > "$CASE/cswap-runs"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 0 "$rc" "an agreeing per-secondmate pin must allow cswap:2 ($mode): $out"
+    assert_equals "$(printf 'cswap:2\t%s\t' "$CASE/sessions/2")" "$out" \
+      "agreeing pin should select cswap:2 with its session root ($mode)"
+    assert_equals "2" "$(cat "$CASE/cswap-runs")" \
+      "agreeing pin should prepare cswap:2 once, not twice ($mode)"
+
+    # A different explicit account on the same pinned seat still refuses without preparing cswap:8.
+    rm -f "$CASE/cswap-runs"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 1 "$rc" "a disagreeing explicit account must refuse ($mode): $out"
+    assert_contains "$out" "$pin" "the disagreeing refusal must name the pin ($mode)"
+    assert_absent "$CASE/cswap-runs" "a disagreeing pin refusal must not prepare cswap:8 ($mode)"
+  done
+
+  # A symlink to the same session folder still agrees by folder identity.
+  link_pin="$CASE/login2-link"
+  ln -s "$CASE/sessions/2" "$link_pin"
+  printf '%s\n' "$link_pin" > "$pin"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "a symlinked agreeing pin must allow cswap:2: $out"
+  assert_equals "$(printf 'cswap:2\t%s\t' "$CASE/sessions/2")" "$out" \
+    'a symlinked agreeing pin should select cswap:2'
+
+  # A different folder carrying the same credential slot must still refuse (folder identity differs).
+  copy_dir="$CASE/copy-of-2"
+  mkdir -p "$copy_dir"
+  printf '{}\n' > "$copy_dir/.credentials.json"
+  printf '%s\n' "$copy_dir" > "$pin"
+  local spoof_bin="$CASE/spoof-bin"
+  mkdir -p "$spoof_bin"
+  cat > "$spoof_bin/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = whoami ]; then
+  printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"2","verdict":"agree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+  exit 0
+fi
+exec '$FAKEBIN/cswap' "\$@"
+SH
+  chmod +x "$spoof_bin/cswap"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$spoof_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "a non-cswap folder with copied slot-2 credentials must still refuse cswap:2: $out"
+  assert_contains "$out" "$pin" 'different folder identity must name the pin on refusal'
+
+  # Ordinary pin agrees with active login cswap:1 and refuses non-active cswap:2 without preparing it.
+  printf 'ordinary\n' > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "an ordinary pin must agree with active default login cswap:1: $out"
+  assert_equals "$(printf 'cswap:1\t\t')" "$out" 'ordinary pin matching active cswap:1 should return empty root'
+
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "an ordinary pin must refuse non-active cswap:2: $out"
+  assert_contains "$out" "$pin" 'ordinary mismatch must name the pin'
+  assert_absent "$CASE/cswap-runs" 'ordinary mismatch must not prepare cswap:2'
+
+  # Non-empty pin refuses active login cswap:1 because cswap:1 runs with CLAUDE_CONFIG_DIR unset.
+  mkdir -p "$CASE/sessions/1"
+  printf '{}\n' > "$CASE/sessions/1/.credentials.json"
+  printf '%s\n' "$CASE/sessions/1" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "an explicit path pin must refuse active default login cswap:1: $out"
+  assert_contains "$out" "$pin" 'active-vs-path mismatch must name the pin'
+  assert_absent "$CASE/cswap-runs" 'active-vs-path mismatch must not prepare cswap:1'
+
+  # Home-wide config/claude-account pin behaves identically for workers.
+  rm -f "$pin"
+  printf '%s\n' "$CASE/sessions/2" > "$HOME_DIR/config/claude-account"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "" demo cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "an agreeing home-wide pin must allow cswap:2: $out"
+  assert_equals "$(printf 'cswap:2\t%s\t' "$CASE/sessions/2")" "$out" \
+    'agreeing home-wide pin should select cswap:2'
+  rm -f "$HOME_DIR/config/claude-account"
+
+  # Older cswap without whoami still agrees on matching root and refuses on mismatch.
+  no_whoami_bin="$CASE/no-whoami-bin"
+  mkdir -p "$no_whoami_bin"
+  cat > "$no_whoami_bin/cswap" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = whoami ]; then exit 2; fi
+exec '$FAKEBIN/cswap' "\$@"
+SH
+  chmod +x "$no_whoami_bin/cswap"
+  printf '%s\n' "$CASE/sessions/2" > "$pin"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "old cswap without whoami must still allow agreeing pin: $out"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$no_whoami_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "old cswap without whoami must still refuse disagreeing pin: $out"
+  assert_contains "$out" "$pin" 'old cswap refusal must name the pin'
+
+  # Post-wait race: an agreeing pin created during sign-in check must succeed.
+  rm -f "$pin"
+  race_bin="$CASE/agree-race-bin"
+  race_pin="$HOME_DIR/config/secondmate-accounts/agree-race/claude-account"
+  mkdir -p "$race_bin"
+  cat > "$race_bin/claude" <<SH
+#!/usr/bin/env bash
+mkdir -p '$(dirname "$race_pin")'
+printf '%s\n' '$CASE/sessions/8' > '$race_pin'
+exec '$FAKEBIN/claude' "\$@"
+SH
+  chmod +x "$race_bin/claude"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$race_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "agree-race" "agree-race" cswap:8
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "an agreeing pin created during sign-in wait must succeed: $out"
+  assert_equals "$(printf 'cswap:8\t%s\t' "$CASE/sessions/8")" "$out" \
+    'post-wait agreeing pin should keep cswap:8'
+
+  # End-to-end fm-spawn.sh with stored account_override matching per-secondmate pin.
+  printf '%s\n' "$CASE/sessions/2" > "$pin"
+  sm="$CASE/homes/andrew-pm"
+  make_rules_secondmate_home "$sm" andrew-pm
+  printf 'account_override=cswap:2\n' > "$HOME_DIR/state/andrew-pm.meta"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" andrew-pm "$sm" --secondmate 2>&1); rc=$?
+  expect_code 0 "$rc" "fm-spawn with agreeing per-secondmate pin and stored account_override must succeed: $out"
+  assert_contains "$out" "account=cswap:2" "fm-spawn should launch on cswap:2"
+
+  pass 'an agreeing pin allows its matching explicit cswap account across all checks while mismatches still refuse'
+}
+
 test_modern_preparation_uses_selected_root_and_default() {
   local out rc id=modern-profile
   new_case modern-profile
@@ -1392,6 +1564,7 @@ test_dell_monitor_preserves_a_known_live_spend_block
 test_explicit_forbidden_account_refuses_before_profile_preparation
 test_explicit_allowed_account_keeps_its_choice_despite_preferences
 test_explicit_account_refuses_when_seat_is_pinned
+test_explicit_account_allows_agreeing_pin_and_refuses_mismatch
 test_launch_readback_rejects_the_served_root_not_the_requested_root
 test_readback_models_effort_and_incomplete_evidence
 test_readback_treats_default_model_and_effort_as_unrequested

@@ -36,6 +36,9 @@ terminal carries <title>; otherwise exit 1. Placement only, not agent proof.
 Tree: tree <handle> <workspace>; print shell (exit 0) when that handle's process
 tree is a login shell with no non-shell child, empty (exit 1) when no process
 names the handle, or unverified (exit 2).
+Handle PIDs: handle-pids <handle>; print live, non-stopped euid PIDs whose
+environment names ORCA_TERMINAL_HANDLE=<handle>, skipping non-interactive agy
+print/updater helpers (exit 0; never prints environments).
 Census: session-census <claude|codex> <session-id> <seat-home>; print the PID
 of every live process of that harness running the session on any endpoint, one
 per line (nothing when none), exit 0. An unreadable process, a process in
@@ -849,6 +852,25 @@ def handle_root(record, handle, workspace, precreate_path=None):
         time.sleep(0.1)
 
 
+def handle_live_pids(handle):
+    """Live, non-stopped euid PIDs naming ORCA_TERMINAL_HANDLE=<handle>."""
+    found = []
+    for pid in handle_pids(handle):
+        try:
+            item = process(pid)
+        except OSError:
+            continue
+        if not item or item['stopped']:
+            continue
+        argv = item['argv']
+        exe = Path(argv[0].lstrip('-')).name if argv else ''
+        if (exe == 'agy' and '--prompt-interactive' not in argv[1:]
+                and any(flag in ('-p', '--print', '--bg-updater') for flag in argv[1:])):
+            continue
+        found.append(pid)
+    return found
+
+
 def handle_tree(handle, workspace):
     """Classify one Orca terminal from processes that name its handle.
 
@@ -1231,6 +1253,14 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['record-shell'] and len(sys.argv) == 7:
         try:
             record_shell(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise SystemExit(2)
+        raise SystemExit(0)
+    if sys.argv[1:2] == ['handle-pids'] and len(sys.argv) == 3:
+        try:
+            pids = handle_live_pids(sys.argv[2])
+            if pids:
+                print('\n'.join(str(pid) for pid in pids))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             raise SystemExit(2)
         raise SystemExit(0)

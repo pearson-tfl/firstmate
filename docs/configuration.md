@@ -1637,9 +1637,9 @@ An empty, malformed, unreadable, or unusable per-secondmate pin refuses with its
 
 For example, `config/secondmate-accounts/work/claude-account` containing `/home/me/.claude-work` selects that existing Claude login for the local secondmate named `work`.
 Removing that file restores the primary home's account selection on the next launch.
-Every spawn, control-plane relaunch, and automatic recovery reads the durable setting again, and an explicit [in-place Claude account move](agent-control.md#claude-subscription-account-moves) refuses while a Claude pin file applies to the seat.
+Every spawn, control-plane relaunch, and automatic recovery reads the durable setting again, and an explicit [in-place Claude account move](agent-control.md#claude-subscription-account-moves) refuses when a Claude pin file names a different account for the seat.
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
-If `state/<id>.meta` still carries an `account_override=` line from an earlier account move, `relaunch` and `resume` refuse while a home-wide or per-secondmate Claude pin file exists until that `account_override=` line is removed.
+If `state/<id>.meta` still carries an `account_override=` line from an earlier account move, `relaunch` and `resume` refuse while a home-wide or per-secondmate Claude pin file names a different account until that `account_override=` line is removed; an override naming the same Claude account root as the pin is accepted.
 The relaunch checks the selected pin before stopping the current agent.
 
 Per-secondmate pins stay in the primary home and are not inherited or copied into the secondmate's home.

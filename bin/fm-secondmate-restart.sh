@@ -41,15 +41,16 @@
 # clean reload. Once a relaunch is attempted, any failed or ambiguous result is
 # reported as unknown rather than attributing it to either incarnation.
 #
-# Placement changes the transport and nothing else. A local mate is restarted
-# with bin/fm-control.sh <id> relaunch, which republishes this home's own
-# metadata directly; a remote mate is restarted with
+# Placement changes the transport and nothing else for supported routes. A local
+# mate is restarted with bin/fm-control.sh <id> relaunch, which republishes this
+# home's own metadata directly; a remote Herdr mate is restarted with
 # bin/fm-remote-secondmate-relaunch.sh, which runs that same command on its
 # host over bin/fm-on.sh and then republishes this primary's own route
 # metadata from the identity the host confirmed, since the host-local verb can
-# only rewrite its own endpoint record. The restart decision, the profile, the
-# request text, the bound, the failure vocabulary, and this report are all
-# computed here in the primary and are identical for both.
+# only rewrite its own endpoint record. A remote Orca mate has no live remote
+# relaunch path and takes the re-read nudge above. The restart decision, the
+# profile, the request text, the bound, the failure vocabulary, and this report
+# are all computed here in the primary and are identical across placements.
 #
 # Nothing here forces, stashes, or discards anything. bin/fm-control.sh owns the
 # restart transaction, its checkpoint, its journal, and its rollback; a refusal

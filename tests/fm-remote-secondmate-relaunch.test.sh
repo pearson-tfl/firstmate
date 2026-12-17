@@ -189,4 +189,21 @@ fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
 
+# --- a direct host-local relaunch still refuses a remote Orca endpoint -------
+ORCA_RHOME="$TMP/orca-rhome"
+mkdir -p "$ORCA_RHOME/state/parent-route" "$ORCA_RHOME/data" "$ORCA_RHOME/bin"
+printf 'vcpr\n' > "$ORCA_RHOME/.fm-secondmate-home"
+printf '# agents\n' > "$ORCA_RHOME/AGENTS.md"
+fm_write_meta "$ORCA_RHOME/state/parent-route/vcpr.meta" \
+  "window=fm-vcpr" "endpoint_task_id=vcpr" "worktree=$ORCA_RHOME" \
+  "project=$ORCA_RHOME" "harness=claude" "kind=secondmate" "mode=secondmate" \
+  "yolo=off" "home=$ORCA_RHOME" "backend=orca" \
+  "orca_worktree_id=repo-1::$ORCA_RHOME" "terminal=term-vcpr"
+OUT=$(FM_HOME="$ORCA_RHOME" FM_ROOT_OVERRIDE="$ROOT" \
+  "$ROOT/bin/fm-remote-secondmate-control.sh" relaunch vcpr claude default default 2>&1); RC=$?
+[ "$RC" -ne 0 ] || fail "host-local remote relaunch must refuse an Orca endpoint: $OUT"
+assert_contains "$OUT" "an Orca remote secondmate is not relaunched through Herdr" \
+  "the host-local refusal must still protect Orca endpoints directly"
+pass "host-local remote relaunch still refuses an Orca endpoint"
+
 echo "ALL TESTS PASSED"

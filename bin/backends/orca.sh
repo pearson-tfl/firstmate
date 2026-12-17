@@ -820,6 +820,10 @@ fm_backend_orca_terminal_status() {  # <terminal-id>
 #   pane             show JSON  -> "<worktree-id>\t<tab-id>:<leaf-id>"
 #   local-path       show JSON  -> the terminal's worktree folder, only when it
 #                                  runs on this machine (fails otherwise)
+#   local-live <h>   show JSON  -> "<worktree-id>\t<worktree-path>", only when
+#                                  handle <h> is local, connected, and writable
+#   sole-live <h>    terminal list JSON -> "ok" only when the non-truncated
+#                                  listing has <h> as its sole live connected terminal
 #   state <pane-key> list JSON  -> the newest terminal agent's state on that
 #                                  pane, or none when Orca lists no agent there
 #   live-terminals  terminal list JSON -> how many live-agent candidates
@@ -857,6 +861,23 @@ if (mode === "local-path") {
   const p = t.worktreePath;
   if (t.executionHostId !== "local" || typeof p !== "string" || !p.startsWith("/") || /[\t\n]/.test(p)) process.exit(1);
   process.stdout.write(p);
+  process.exit(0);
+}
+if (mode === "local-live") {
+  const t = r.terminal || {};
+  const ok = (v) => typeof v === "string" && v !== "" && !/[\t\n]/.test(v);
+  const p = t.worktreePath;
+  if (t.executionHostId !== "local" || t.connected !== true || t.writable !== true
+      || !ok(t.worktreeId) || typeof p !== "string" || !p.startsWith("/") || /[\t\n]/.test(p)) process.exit(1);
+  if (pane && t.handle !== pane) process.exit(1);
+  process.stdout.write(t.worktreeId + "\t" + p);
+  process.exit(0);
+}
+if (mode === "sole-live") {
+  if (!Array.isArray(r.terminals) || r.truncated === true || !pane) process.exit(1);
+  const live = r.terminals.filter((t) => t && typeof t === "object" && t.connected !== false);
+  if (live.length !== 1 || live[0].handle !== pane || live[0].connected !== true) process.exit(1);
+  process.stdout.write("ok");
   process.exit(0);
 }
 if (mode === "live-terminals") {
@@ -941,11 +962,12 @@ fm_backend_orca_host_descendant_pids() {
 
 # PIDs under an Orca terminal host whose working folder is <dir>.
 fm_backend_orca_folder_pids() {  # <dir>
-  local dir=$1 pids
+  local dir=$1 phys pids
   pids=$(fm_backend_orca_host_descendant_pids)
   [ -n "$pids" ] || return 1
+  phys=$(cd "$dir" 2>/dev/null && pwd -P) || phys=$dir
   lsof -a -d cwd -Fpn -p "$pids" 2>/dev/null \
-    | awk -v d="$dir" '/^p/ { p = substr($0, 2) } /^n/ && substr($0, 2) == d { print p }'
+    | awk -v d="$dir" -v p="$phys" '/^p/ { pid = substr($0, 2) } /^n/ && (substr($0, 2) == d || substr($0, 2) == p) { print pid }'
 }
 
 # fm_backend_orca_local_agent_in: whether a harness process whose working
@@ -958,6 +980,45 @@ fm_backend_orca_local_agent_in() {  # <dir>
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] && return 0
   done
   return 1
+}
+
+# fm_backend_orca_handle_agent_live: whether a live, non-stopped harness
+# process on this machine explicitly carries ORCA_TERMINAL_HANDLE=<terminal>.
+fm_backend_orca_handle_agent_live() {  # <terminal-id>
+  local pid comm args
+  for pid in $(python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" handle-pids "$1" 2>/dev/null); do
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || continue
+    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || continue
+    [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$pid")" = agent ] && return 0
+  done
+  return 1
+}
+
+# fm_backend_orca_doorbell_agent_live: whether an Orca terminal is proven to
+# hold a live agent safe for a steering-inbox doorbell. Prefers Orca's own
+# agent listing; when a reopened/slept or orphaned terminal drops out of
+# `orca agent list` (probe=none), accepts only a local, connected, writable
+# terminal with a live harness process bound to that exact handle, or the sole
+# live connected terminal in its worktree when a local Orca-host harness
+# process runs in that folder. Agent-less shells, multi-terminal ambiguity,
+# remote/disconnected/unwritable terminals, and unreadable probes still refuse.
+fm_backend_orca_doorbell_agent_live() {  # <terminal-id>
+  local terminal=$1 out info worktree dir list
+  case "$(fm_backend_orca_agent_probe "$terminal" 2>/dev/null)" in
+    working|done|waiting|blocked|idle) return 0 ;;
+    none) ;;
+    *) return 1 ;;
+  esac
+  out=$(fm_backend_orca_cli terminal show --terminal "$terminal" --json 2>/dev/null) || return 1
+  info=$(printf '%s' "$out" | fm_backend_orca_agent_json local-live "$terminal" 2>/dev/null) || return 1
+  worktree=${info%%$'\t'*}
+  dir=${info#*$'\t'}
+  if fm_backend_orca_handle_agent_live "$terminal"; then
+    return 0
+  fi
+  list=$(fm_backend_orca_cli terminal list --worktree "id:$worktree" --json 2>/dev/null) || return 1
+  printf '%s' "$list" | fm_backend_orca_agent_json sole-live "$terminal" >/dev/null 2>&1 || return 1
+  fm_backend_orca_local_agent_in "$dir"
 }
 
 # fm_backend_orca_local_shell_only_in: whether every Orca-host process working

@@ -759,11 +759,43 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
   return 0
 }
 
+# 0 when a marked local steering-inbox record for <task_id> carrying <corr_id>
+# still sits unhandled (not moved to handled/). An unacknowledged local record
+# with no observed busy turn means the doorbell has not been taken, so a pure
+# idle observation must not fabricate turn completion.
+fm_pending_reply_local_inbox_unhandled() {  # <state-dir> <task_id> <corr_id>
+  local state=$1 task_id=$2 corr=$3 inbox msg in_body marked line
+  [ -n "$state" ] && [ -n "$task_id" ] && [ -n "$corr" ] || return 1
+  inbox="$state/${task_id}.inbox"
+  [ -d "$inbox" ] || return 1
+  for msg in "$inbox"/*.msg; do
+    [ -f "$msg" ] && [ ! -L "$msg" ] || continue
+    in_body=0
+    marked=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ "$in_body" = 0 ]; then
+        [ "$line" = "--" ] && in_body=1
+        continue
+      fi
+      if [ "$marked" = 0 ]; then
+        case "$line" in
+          "$FM_FROMFIRST_MARK"*) marked=1 ;;
+          *) break ;;
+        esac
+      fi
+      if fm_pending_reply_text_has_corr "$line" "$corr"; then
+        return 0
+      fi
+    done < "$msg"
+  done
+  return 1
+}
+
 # Observe backend busy/idle evidence for the active turn without reading chat.
 # busy_state must be one of: busy | idle | unknown.
 fm_pending_reply_observe_busy() {  # <state-dir> <corr_id> <busy_state>
   local state=$1 corr=$2 busy_state=$3
-  local rec phase delivered now seen completed field_seen field_completed
+  local rec phase delivered now seen completed field_seen field_completed task_id
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -791,10 +823,19 @@ fm_pending_reply_observe_busy() {  # <state-dir> <corr_id> <busy_state>
     idle)
       if [ -z "$completed" ]; then
         # Prefer a busy->idle transition. Also accept a pure idle after delivery
-        # when the first observation already missed the busy window (fast turns).
-        if [ "$seen" = 1 ] || [ "$seen" = 0 ]; then
+        # when the first observation already missed the busy window (fast turns),
+        # unless a marked local inbox record for this correlation still sits
+        # unhandled (the doorbell was never taken; inbox_steer_check owns its
+        # retry and escalation rather than fabricating a completed turn).
+        if [ "$seen" = 1 ]; then
           now=$(fm_pending_reply_now)
           fm_pending_reply_set "$rec" "$field_completed" "$now" || return 1
+        elif [ "$seen" = 0 ]; then
+          task_id=$(fm_pending_reply_get "$rec" task_id)
+          if ! fm_pending_reply_local_inbox_unhandled "$state" "$task_id" "$corr"; then
+            now=$(fm_pending_reply_now)
+            fm_pending_reply_set "$rec" "$field_completed" "$now" || return 1
+          fi
         fi
       fi
       ;;

@@ -2347,6 +2347,91 @@ test_escalation_retry_queues_one_check_wake() {
   pass "a retried escalation queues one check wake"
 }
 
+test_unhandled_local_inbox_blocks_seen0_fabricated_completion() {
+  (
+    local home state corr rec sm_home msg_rec rec2 hook_log
+    home=$(setup_parent unhandled-inbox)
+    state="$home/state"
+    sm_home="$home/sm"
+    mkdir -p "$sm_home/state"
+    hook_log="$home/recovery.log"
+    : > "$hook_log"
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20000
+    corr=$(fm_pending_reply_create "$home" "$state" "hibit" "status check")
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    fm_pending_reply_set "$rec" grace_secs 10 || fail "grace_secs fixture failed"
+    fm_pending_reply_mark_delivered "$state" "$corr"
+    fm_write_secondmate_meta "$state/hibit.meta" "$sm_home" "fm-hibit" alpha agy
+    printf 'backend=orca\nterminal=term-unlisted\n' >> "$state/hibit.meta"
+    deliver_marked "$state" "hibit" "$corr" "status check"
+    msg_rec=$(find "$state/hibit.inbox" -maxdepth 1 -name '*.msg' | head -1)
+    [ -f "$msg_rec" ] || fail "expected unhandled local inbox record"
+
+    fm_backend_busy_state() { printf '%s' "${FM_TEST_BUSY_NATIVE:-unknown}"; }
+    fm_backend_capture() { printf '%s' "${FM_TEST_CAPTURE:-idle prompt}"; }
+    # shellcheck disable=SC2329
+    recovery_hook() {
+      printf '%s\n' "$2" >> "$hook_log"
+      deliver_marked "$state" "hibit" "$corr" "$2"
+    }
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_SEND_HOOK=recovery_hook
+
+    # 1. fallback-idle past grace with seen=0 and unhandled marked record must NOT complete.
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20030
+    fm_pending_reply_tick "$state"
+    [ -z "$(fm_pending_reply_get "$rec" request_turn_completed_epoch)" ] \
+      || fail "unhandled local inbox record must block seen=0 fallback-idle completion"
+    [ -z "$(fm_pending_reply_get "$rec" recovery_delivery_outcome)" ] \
+      || fail "must not fire recovery while original inbox record is unread"
+    [ ! -s "$hook_log" ] || fail "recovery hook must not fire while original inbox record is unread"
+
+    # 2. native=idle (stale done) with seen=0 and unhandled marked record must also NOT complete.
+    FM_TEST_BUSY_NATIVE=idle fm_pending_reply_tick "$state"
+    [ -z "$(fm_pending_reply_get "$rec" request_turn_completed_epoch)" ] \
+      || fail "unhandled local inbox record must block seen=0 native-idle completion"
+
+    # 3. An unmarked record quoting corr does not block once the marked record is handled.
+    mv "$msg_rec" "$state/hibit.inbox/handled/"
+    bash -c '. "$1"; fm_task_inbox_write "$2" hibit "quoted corr=$3 without marker" >/dev/null' \
+      _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$corr"
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20040
+    fm_pending_reply_tick "$state"
+    [ "$(fm_pending_reply_get "$rec" request_turn_completed_epoch)" = 20040 ] \
+      || fail "handled local inbox record must allow seen=0 fast-turn completion"
+
+    # 4. After grace, recovery fires (writing unhandled 002.msg). While 002.msg stays
+    #    unhandled with recovery_turn_seen_busy=0, recovery completion is NOT fabricated.
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20055
+    fm_pending_reply_tick "$state"
+    [ "$(phase_of "$state" "$corr")" = recovery_sent ] \
+      || fail "expected recovery_sent after grace on handled request"
+    rec2=$(find "$state/hibit.inbox" -maxdepth 1 -name '*.msg' | sort -V | tail -1)
+    [ -f "$rec2" ] || fail "expected unhandled recovery record"
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20080
+    fm_pending_reply_tick "$state"
+    [ -z "$(fm_pending_reply_get "$rec" recovery_turn_completed_epoch)" ] \
+      || fail "unhandled recovery inbox record must block seen=0 recovery completion"
+
+    # 5. Once a real busy->idle transition is observed (seen=1), completion IS recorded
+    #    even if the mate forgot to move the record to handled/.
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20081
+    FM_TEST_BUSY_NATIVE=busy fm_pending_reply_tick "$state"
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=20082
+    FM_TEST_BUSY_NATIVE=idle fm_pending_reply_tick "$state"
+    [ "$(fm_pending_reply_get "$rec" recovery_turn_completed_epoch)" = 20082 ] \
+      || fail "real busy->idle transition must still record completion even if record was not moved"
+  ) || fail "unhandled local inbox turn-completion guard failed"
+  pass "unhandled marked local inbox record blocks seen=0 fabricated turn completion while preserving handled fast turns and busy->idle"
+}
+
 # --- run --------------------------------------------------------------------
 
 test_normal_correlated_reply_resolves_once
@@ -2403,5 +2488,6 @@ test_escalated_undelivered_correlation_stays_retryable
 test_same_kind_escalation_reopens_after_operator_close
 test_summary_keeps_accents_and_caps_by_character
 test_escalation_retry_queues_one_check_wake
+test_unhandled_local_inbox_blocks_seen0_fabricated_completion
 
 printf 'ok - all pending-reply tests passed\n'

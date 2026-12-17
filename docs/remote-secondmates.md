@@ -657,6 +657,7 @@ The [`secondmate-provisioning` skill](../.agents/skills/secondmate-provisioning/
 ### Relaunch a live remote second mate
 
 A live remote second mate is restarted with `relaunch`, which runs the ordinary [control plane](agent-control.md) on that host.
+Live remote `relaunch` applies only to the Herdr route; a remote seat on `--backend orca` has no live remote restart path, so the update and restart passes deliver the ordinary re-read nudge instead and `fm-spawn --backend orca` replaces a dead seat.
 The endpoint record there was written by a host-local launch and carries no remote placement.
 So the transaction, its checkpoint, and its postconditions are the local ones.
 `stop` runs that plane's `exit` there; the parent reaches it through [`bin/fm-secondmate-stop.sh`](../bin/fm-secondmate-stop.sh), which also records the captain stop that keeps liveness from relaunching the mate.

@@ -18,9 +18,11 @@
 # being stopped for a launch that must be refused.
 #
 # Placement is resolved from the same remote_host= signal bin/fm-send.sh routes
-# on, and it changes only the transport: the restart itself is bin/fm-control.sh
-# <id> relaunch either way, run here for a local mate and run on the host over
-# bin/fm-on.sh for a remote one.
+# on, and it changes only the transport for supported routes: a local mate runs
+# bin/fm-control.sh <id> relaunch here, and a remote Herdr mate runs it on its
+# host over bin/fm-on.sh. Live remote relaunch is Herdr-only: a remote Orca
+# mate has no live remote relaunch path and is routed to the ordinary re-read
+# nudge instead.
 
 _FM_SECONDMATE_RESTART_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-backend.sh disable=SC1091
@@ -77,8 +79,10 @@ fm_secondmate_restart_capable() {  # <meta-file>
     FM_SECONDMATE_RESTART_PLACEMENT=remote
     FM_SECONDMATE_RESTART_HOST=$remote_host
     # A remote mate's endpoint record lives on its host; the parent's own record
-    # names the backend that launch established there, and the remote route
-    # accepts nothing but herdr.
+    # names the backend that launch established there. Live remote relaunch runs
+    # only through the host's Herdr control route; an Orca remote seat has no
+    # live remote relaunch path (bin/fm-remote-secondmate-control.sh refuses
+    # backend=orca, and the parent's fm-spawn --backend orca replaces a dead seat).
     backend=$(fm_meta_get "$meta" remote_backend)
     [ -n "$backend" ] || backend=herdr
   else
@@ -92,6 +96,14 @@ fm_secondmate_restart_capable() {  # <meta-file>
   fi
   if ! fm_control_backend_relaunch_supported "$backend"; then
     FM_SECONDMATE_RESTART_REASON="its runtime cannot launch a replacement agent (backend $backend)"
+    return 1
+  fi
+  if [ "$FM_SECONDMATE_RESTART_PLACEMENT" = remote ] && [ "$backend" != herdr ]; then
+    if [ "$backend" = orca ]; then
+      FM_SECONDMATE_RESTART_REASON="a remote second mate on backend orca has no live remote restart path; the parent's fm-spawn --backend orca replaces a dead seat"
+    else
+      FM_SECONDMATE_RESTART_REASON="a remote second mate on backend $backend has no live remote restart path"
+    fi
     return 1
   fi
   if ! family=$(fm_control_harness_family "$harness") \

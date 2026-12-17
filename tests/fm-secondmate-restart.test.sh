@@ -27,8 +27,8 @@
 #      thread and never asked to persist for a restart that cannot come.
 set -u
 
-# shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 # shellcheck source=tests/t3-fake-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/t3-fake-lib.sh"
 
@@ -1019,6 +1019,194 @@ w = { tokens: [],
   pass "T17 a T3 mate is routed to the re-read message by both passes, never restarted"
 }
 
+# --- T18: agreeing per-seat Claude pin + cswap override restarts cleanly -----
+test_agreeing_claude_pin_restarts_and_mismatched_pin_refuses() {
+  local dir out rc pin
+  dir=$(new_case agreeing-pin)
+  add_local_mate "$dir" andrew-pm
+  arm_answer "$dir" andrew-pm
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 1:10:10 2:5:5 8:0:0
+  mkdir -p "$dir/home/config/secondmate-accounts/andrew-pm" "$dir/sessions/2" "$dir/sessions/8"
+  printf '{}\n' > "$dir/sessions/2/.credentials.json"
+  printf '{}\n' > "$dir/sessions/8/.credentials.json"
+  pin="$dir/home/config/secondmate-accounts/andrew-pm/claude-account"
+  printf '%s\n' "$dir/sessions/2" > "$pin"
+  {
+    echo "account=cswap:2"
+    echo "account_override=cswap:2"
+    echo "account_root=$dir/sessions/2"
+  } >> "$dir/home/state/andrew-pm.meta"
+
+  out=$(run_restart "$dir" andrew-pm); rc=$?
+  expect_code 0 "$rc" "an agreeing per-seat Claude pin and cswap override must restart cleanly"$'\n'"$out"
+  assert_contains "$out" "restarted: andrew-pm (claude)" "the seat should report a clean restart"
+  assert_contains "$out" "summary: 1 of 1 restarted, 0 nudged, 0 unreached" \
+    "the summary should count the seat as restarted"
+
+  # A pin naming a different account from the recorded override must still refuse before stop.
+  dir=$(new_case mismatched-pin)
+  add_local_mate "$dir" andrew-pm
+  arm_answer "$dir" andrew-pm
+  fm_test_cswap_fakes "$dir/fakebin" "$dir"
+  fm_test_cswap_accounts "$dir" 1 1:10:10 2:5:5 8:0:0
+  mkdir -p "$dir/home/config/secondmate-accounts/andrew-pm" "$dir/sessions/2" "$dir/sessions/8"
+  printf '{}\n' > "$dir/sessions/2/.credentials.json"
+  printf '{}\n' > "$dir/sessions/8/.credentials.json"
+  pin="$dir/home/config/secondmate-accounts/andrew-pm/claude-account"
+  printf '%s\n' "$dir/sessions/2" > "$pin"
+  {
+    echo "account=cswap:8"
+    echo "account_override=cswap:8"
+    echo "account_root=$dir/sessions/8"
+  } >> "$dir/home/state/andrew-pm.meta"
+
+  out=$(run_restart "$dir" andrew-pm); rc=$?
+  expect_code 3 "$rc" "a disagreeing pin must still refuse the restart"$'\n'"$out"
+  assert_contains "$out" "unreached: andrew-pm:" "a disagreeing pin refusal must report unreached"
+  assert_contains "$out" "pins this Claude seat; refusing explicit lane account cswap:8" \
+    "the refusal must name the disagreeing pin and lane account"
+  assert_no_grep '^/exit$' "$dir/fake/literal" "a disagreeing pin refusal must not stop the live agent"
+  pass "T18 agreeing Claude pin + cswap override restarts cleanly while mismatches still refuse"
+}
+
+# --- T19: an Orca remote secondmate stays on the honest nudge path -----------
+# Remote relaunch runs only on the host's Herdr route: an Orca remote secondmate
+# has no live remote restart path (bin/fm-remote-secondmate-control.sh refuses
+# backend=orca, and the parent's fm-spawn --backend orca only replaces a dead
+# seat). Both the update pass and the restart pass must therefore route a live
+# Orca remote mate to the re-read nudge without asking it to persist for a
+# restart that cannot come, and never report it as unreached/unknown.
+test_remote_orca_mate_stays_on_the_nudge_path() {
+  local dir out rc restart_line nudge_line rhome fb commit
+  dir=$(new_case remote-orca-nudge)
+  add_repo_backed_mate "$dir" local-seed
+  rm -f "$dir/home/state/local-seed.meta"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/seed/bin/fm-remote-secondmate-control.sh"
+  chmod +x "$dir/seed/bin/fm-remote-secondmate-control.sh"
+  git -C "$dir/seed" add bin/fm-remote-secondmate-control.sh
+  git -C "$dir/seed" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm c2
+  git -C "$dir/seed" push -q origin main
+  git -C "$dir/fmrepo" pull -q --ff-only origin main
+  commit=$(git -C "$dir/fmrepo" rev-parse HEAD)
+  rhome="$dir/vcpr-remote-home"
+  fb="$dir/fakebin"
+  mkdir -p "$rhome/state/parent-route" "$rhome/data" "$rhome/bin"
+  printf 'vcpr\n' > "$rhome/.fm-secondmate-home"
+  printf '# agents\n' > "$rhome/AGENTS.md"
+  cat > "$rhome/state/parent-route/vcpr.meta" <<EOF
+window=fm-vcpr
+endpoint_task_id=vcpr
+worktree=$rhome
+project=$rhome
+harness=claude
+kind=secondmate
+mode=secondmate
+yolo=off
+model=default
+effort=default
+home=$rhome
+backend=orca
+orca_worktree_id=repo-1::$rhome
+terminal=term-vcpr
+EOF
+  cat > "$dir/home/state/vcpr.meta" <<EOF
+window=remote:vcpr
+endpoint_task_id=vcpr
+worktree=$rhome
+project=$rhome
+harness=claude
+kind=secondmate
+mode=secondmate
+yolo=off
+model=default
+effort=default
+home=$rhome
+remote_host=mac-host
+remote_root=$ROOT
+remote_backend=orca
+remote_orca_environment=mac-host
+remote_target=term-vcpr
+EOF
+  printf -- '- vcpr - remote orca domain (host: mac-host; root: %s; home: %s; scope: vcpr; projects: p; added 2026-10-01)\n' \
+    "$ROOT" "$rhome" > "$dir/home/data/secondmates.md"
+
+  cat > "$fb/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+set -u
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+shift 2  # host, fm-remote-entrypoint.sh
+argv_b64=$4
+decode() { printf '%s' "$1" | base64 --decode 2>/dev/null || printf '%s' "$1" | base64 -D; }
+rargs=()
+while IFS= read -r -d '' a; do rargs+=("$a"); done < <(decode "$argv_b64")
+printf '%s\n' "${rargs[*]}" >> "$FM_FAKE_SSH_LOG"
+case "${FM_FAKE_SSH_MODE:-ok}" in
+  unreachable) exit 255 ;;
+esac
+case "${rargs[1]:-}" in
+  update) printf 'current: %s\n' "$FM_FAKE_COMMIT"; exit 0 ;;
+  state) printf 'alive\n'; exit 0 ;;
+  send-stdin|relaunch)
+    FM_HOME="$FM_FAKE_REMOTE_HOME" FM_ROOT_OVERRIDE="$FM_FAKE_ROOT" \
+      "$FM_FAKE_ROOT/bin/fm-remote-secondmate-control.sh" "${rargs[@]:1}"
+    exit $?
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/fake-ssh"
+  : > "$dir/ssh.log"
+  export FM_TEST_SSH_BIN="$fb/fake-ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_COMMIT="$commit" FM_FAKE_REMOTE_HOME="$rhome" FM_FAKE_ROOT="$ROOT" \
+    FM_FAKE_SSH_MODE=ok
+
+  out=$(run_update_in_case "$dir")
+  restart_line=$(printf '%s\n' "$out" | grep '^restart-secondmates:')
+  nudge_line=$(printf '%s\n' "$out" | grep '^nudge-secondmates:')
+  assert_not_contains "$restart_line" "vcpr" \
+    "a remote Orca secondmate must stay out of the restart set: $out"
+  assert_contains "$nudge_line" "fm-vcpr" \
+    "a live remote Orca secondmate must be routed to the re-read steer: $out"
+
+  : > "$dir/ssh.log"
+  out=$(run_restart "$dir" vcpr); rc=$?
+
+  expect_code 3 "$rc" "a remote Orca secondmate must report a nudge fallback, not a reload"$'\n'"$out"
+  assert_contains "$out" "nudged: vcpr:" "a live remote Orca mate must be reported as nudged"
+  assert_contains "$out" "backend orca" "the nudge reason must name the remote Orca limit"
+  assert_not_contains "$out" "unreached: vcpr:" "a delivered Orca remote nudge must not be reported unreached"
+  assert_not_contains "$out" "restart outcome is unknown" "a remote Orca mate must never fail as unknown restart outcome"
+  assert_not_contains "$out" "restarted: vcpr" "a remote Orca mate must never be reported as restarted"
+  assert_contains "$out" "summary: 0 of 1 restarted, 1 nudged, 0 unreached" \
+    "the summary must count the remote Orca mate as nudged"
+  assert_no_grep '^fm-remote-secondmate-control.sh relaunch' "$dir/ssh.log" \
+    "the restart pass must not attempt a remote Herdr relaunch for an Orca mate"
+  assert_present "$rhome/state/parent-route/vcpr.inbox/001.msg" \
+    "the re-read nudge must land in the remote Orca mate's durable inbox"
+  assert_no_grep 'Open-record persistence' "$rhome/state/parent-route/vcpr.inbox/001.msg" \
+    "a remote Orca mate must not be asked to persist for a restart that cannot come"
+  assert_grep 're-read your AGENTS.md' "$rhome/state/parent-route/vcpr.inbox/001.msg" \
+    "the remote Orca mate must receive the ordinary re-read message"
+
+  # If the nudge itself cannot be delivered over SSH, it stays honestly unreached.
+  export FM_FAKE_SSH_MODE=unreachable
+  out=$(run_restart "$dir" vcpr); rc=$?
+  unset FM_TEST_SSH_BIN FM_FAKE_SSH_LOG FM_FAKE_COMMIT FM_FAKE_REMOTE_HOME FM_FAKE_ROOT FM_FAKE_SSH_MODE
+  expect_code 3 "$rc" "an undeliverable remote Orca nudge must stay accounted for"$'\n'"$out"
+  assert_contains "$out" "unreached: vcpr:" "an unreachable remote Orca host must report unreached"
+  assert_contains "$out" "the re-read message could not be delivered either" \
+    "the unreachable report must say delivery failed"
+  pass "T19 a live Orca remote secondmate is routed to the honest re-read nudge by both passes"
+}
+
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit 0
+fi
+
 test_persist_gates_and_asks_only_for_open_records
 test_persist_precedes_restart
 test_arrived_answer_precedes_deadline_check
@@ -1044,5 +1232,7 @@ test_result_published_while_reaping_is_honored
 test_already_current_mate_restarts_end_to_end
 test_already_current_unprovable_mate_stays_on_the_nudge_path
 test_t3_mate_stays_on_the_nudge_path
+test_agreeing_claude_pin_restarts_and_mismatched_pin_refuses
+test_remote_orca_mate_stays_on_the_nudge_path
 
 echo "# all fm-secondmate-restart tests passed"

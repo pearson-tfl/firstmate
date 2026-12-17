@@ -476,6 +476,45 @@ case "\${1:-}" in
     [ "\${2:-}" = --json ] || exit 2
     cat '$dir/cswap-list.json'
     ;;
+  whoami)
+    [ "\${2:-}" = --json ] || exit 2
+    python3 - '$dir' "\${CLAUDE_CONFIG_DIR-}" "\${HOME-}" <<'PY'
+import json, os, pathlib, sys
+case = pathlib.Path(sys.argv[1])
+preset, home = sys.argv[2], sys.argv[3]
+root = pathlib.Path(preset) if preset else pathlib.Path(home) / '.claude'
+cred_present = (root / '.credentials.json').is_file()
+verdict = 'logged_out'
+slot = None
+if cred_present:
+    verdict = 'unverified'
+    active_file = case / 'cswap-active'
+    active = active_file.read_text().strip() if active_file.is_file() else ''
+    if not preset and active:
+        slot = active
+        verdict = 'agree'
+    else:
+        sessions = case / 'sessions'
+        if sessions.is_dir():
+            for entry in sorted(sessions.iterdir()):
+                if entry.is_dir() and entry.name.isdigit():
+                    try:
+                        if os.path.samefile(root, entry):
+                            slot = entry.name
+                            verdict = 'agree'
+                            break
+                    except OSError:
+                        pass
+print(json.dumps({
+    'schemaVersion': 1,
+    'configDir': str(root),
+    'credentialPresent': cred_present,
+    'credentialSlot': slot,
+    'verdict': verdict,
+}))
+PY
+    exit 0
+    ;;
   run)
     if [ "\${2:-}" = --help ]; then echo 'usage: cswap run account --share-history'; exit 0; fi
     num=\$2

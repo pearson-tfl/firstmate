@@ -3231,12 +3231,146 @@ SH
   pass 'Orca doorbell refuses unlisted or unreadable agents without typing, skips a pending composer, and rings a listed agent through terminal send'
 }
 
+test_orca_doorbell_unlisted_local_live_agent_fallback() {
+  local out rc state rec seat_dir agy_pid
+  orca_case doorbell-unlisted-local
+  state="$CASE_DIR/state"
+  seat_dir="$CASE_DIR/seat-home"
+  mkdir -p "$state/t1.inbox/handled" "$seat_dir"
+  rec="$state/t1.inbox/001.msg"
+  printf 'please continue\n' > "$rec"
+
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'terminal read')
+    printf '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["──────────",">","──────────","? for shortcuts"]}}}\n'
+    ;;
+  'terminal show')
+    local_handle=${4:-term-seat}
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"wt-seat","executionHostId":"local","worktreePath":"%s","tabId":"tab1","leafId":"leaf1","connected":%s,"writable":%s}}}\n' \
+      "$local_handle" "$FM_RING_SEAT" "${FM_RING_CONNECTED:-true}" "${FM_RING_WRITABLE:-true}"
+    ;;
+  'agent list')
+    printf '{"ok":true,"result":{"agents":[]}}\n'
+    ;;
+  'terminal list')
+    if [ "${FM_RING_TWO_TERMS:-0}" = 1 ]; then
+      printf '{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term-seat","worktreeId":"wt-seat","connected":true},{"handle":"term-shell","worktreeId":"wt-seat","connected":true}]}}\n'
+    else
+      printf '{"ok":true,"result":{"truncated":false,"terminals":[{"handle":"term-seat","worktreeId":"wt-seat","connected":true}]}}\n'
+    fi
+    ;;
+  'terminal send')
+    printf '{"ok":true,"result":{"accepted":true}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$FB/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "-axo pid=,ppid=,comm=") awk -F'\t' '{ print $1, $2, $3 }' "$FM_FAKE_PS" ;;
+  "-o comm= -p "*)
+    if awk -F'\t' -v p="${4}" '$1 == p { print $3; f = 1 } END { exit !f }' "$FM_FAKE_PS"; then
+      exit 0
+    fi
+    exec /bin/ps "$@"
+    ;;
+  "-ww -o args= -p "*)
+    if awk -F'\t' -v p="${5}" '$1 == p { print $4; f = 1 } END { exit !f }' "$FM_FAKE_PS"; then
+      exit 0
+    fi
+    exec /bin/ps "$@"
+    ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  cat > "$FB/lsof" <<'SH'
+#!/usr/bin/env bash
+awk -v ps=",${*: -1}," '/^p/ { on = index(ps, "," substr($0, 2) ",") } on' "$FM_FAKE_LSOF"
+SH
+  chmod +x "$FB/orca" "$FB/ps" "$FB/lsof"
+
+  # 1. Sole live connected writable local terminal + live Orca-host agy process -> rings.
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
+    printf '51\t50\tzsh\t-zsh\n'
+    printf '52\t51\tagy\tagy --model gemini-4-neon-high\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 0 "$rc" "unlisted sole local Orca terminal with live agy should ring: $out"
+  assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'unlisted live agy must receive doorbell'
+
+  # 2. Sole local terminal with ONLY an idle login shell (no agent) -> refuses (rc=3).
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
+    printf '51\t50\tzsh\t-zsh\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn%s\n' "$seat_dir" > "$CASE_DIR/lsof"
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 3 "$rc" "unlisted agent-less local shell must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'agent-less shell must receive no doorbell'
+
+  # 3. Two live terminals in the worktree (ambiguous folder fallback) with no exact handle env -> refuses (rc=3).
+  {
+    printf '50\t1\tOrca Agents\t/x/Orca Agents\n'
+    printf '51\t50\tzsh\t-zsh\n'
+    printf '52\t51\tagy\tagy --model gemini-4-neon-high\n'
+  } > "$CASE_DIR/ps"
+  printf 'p51\nn%s\np52\nn%s\n' "$seat_dir" "$seat_dir" > "$CASE_DIR/lsof"
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_TWO_TERMS=1 \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-shell "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 3 "$rc" "ambiguous multi-terminal worktree without handle match must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'sibling shell must receive no doorbell'
+
+  # 4. Disconnected or unwritable terminal refuses even with a live agent in folder.
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_WRITABLE=false \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  expect_code 3 "$rc" "unwritable unlisted terminal must refuse: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal send' 'unwritable terminal must receive no doorbell'
+
+  # 5. Exact ORCA_TERMINAL_HANDLE process proof works even with two live terminals,
+  #    ringing the exact handle while refusing the sibling shell handle.
+  ORCA_TERMINAL_HANDLE=term-seat bash -c 'exec -a agy python3 -c "import time; time.sleep(120)"' &
+  agy_pid=$!
+  sleep 0.1
+  : > "$LOG"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_RING_SEAT="$seat_dir" FM_RING_TWO_TERMS=1 \
+    FM_FAKE_PS="$CASE_DIR/ps" FM_FAKE_LSOF="$CASE_DIR/lsof" \
+    bash -c 'unset ORCA_TERMINAL_HANDLE ORCA_ENVIRONMENT
+      . "$1/bin/fm-backend.sh"; . "$1/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring orca term-seat "$2"' _ "$ROOT" "$rec" 2>&1); rc=$?
+  kill "$agy_pid" 2>/dev/null || true
+  wait "$agy_pid" 2>/dev/null || true
+  expect_code 0 "$rc" "exact ORCA_TERMINAL_HANDLE live agy must ring even with a sibling terminal: $out"
+  assert_contains "$(cat "$LOG")" 'terminal send --terminal term-seat' 'exact-handle live agy must receive doorbell'
+
+  pass 'Orca doorbell rings unlisted local live agents via exact handle or sole-terminal proof while refusing shells, ambiguity, and unwritable terminals'
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
 fi
 test_pin_loss_alerts_once_without_changing_orca_placement
 test_orca_doorbell_requires_a_listed_agent
+test_orca_doorbell_unlisted_local_live_agent_fallback
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
 test_capture_reads_terminal_tail_json
 test_capture_adds_recorded_history_above_the_screen
