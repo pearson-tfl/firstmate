@@ -5251,16 +5251,48 @@ Measured on 2026-12-17 on Linux (`hetzner-ax102`):
 ## Bounded remote endpoint state read (2026-12-17)
 
 `fm_backend_remote_endpoint_state` in `bin/fm-backend.sh` bounds `fm-on.sh <id> fm-remote-secondmate-control.sh state <id>` with `fm_run_timed` (`FM_BACKEND_REMOTE_STATE_TIMEOUT`, default 15 s) and discards non-zero output so `bin/fm-crew-state.sh` reports `unknown-remote` (never `dead` or `alive`) and reaps the SSH process group on timeout.
-`bin/fm-session-start.sh` delegates remote endpoint timing to `fm_backend_remote_endpoint_state` (clamped to `FM_SESSION_START_ENDPOINT_TIMEOUT`) inside a `bound+3s` crash-isolation backstop so timed-out remote reads leave no stray SSH process behind.
+`bin/fm-session-start.sh` delegates remote endpoint timing to `fm_backend_remote_endpoint_state` (clamped to `FM_SESSION_START_ENDPOINT_TIMEOUT`, default 10 s) inside a `bound+3s` crash-isolation backstop so timed-out remote reads leave no stray SSH process behind.
 
 Refresh the portable regression coverage with:
 
 ```sh
-bin/fm-test-run.sh tests/fm-crew-state.test.sh tests/fm-backend.test.sh tests/fm-session-start.test.sh
+PATH="/usr/local/bin:$PATH" bash bin/fm-test-run.sh \
+  tests/fm-crew-state.test.sh \
+  tests/fm-backend.test.sh \
+  tests/fm-session-start.test.sh
 ```
 
 Measured on 2026-12-17 on Linux (`hetzner-ax102`, `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8`) against remote host `dell`:
 
-- Read-only `bin/fm-crew-state.sh ahrdell` over plain `/usr/bin/ssh` to live remote seat `ahrdell` on `dell` returned exit `0` in `2766 ms` with `state: unknown · source: remote-endpoint · alive on dell (an idle secondmate is healthy)`.
-- `bin/fm-crew-state.sh` with the unmodified 15 s default bound against an isolated scratch remote home on `dell` whose `fm-remote-secondmate-control.sh state` slept `45 s` inside a scratch `FM_REMOTE_JOB_STATE_ROOT` returned exit `0` in `15114 ms` with `state: unknown · source: remote-endpoint · unknown-remote: dell unreachable or endpoint unreadable (not proof of death)` and `0` stray `/usr/bin/ssh` processes.
-- Plain `/usr/bin/ssh` against a seeded scratch home under `dell`'s live remote root (`/Users/johnp/Code/firstmate-remote`) returned exit `0` in `2057 ms` with `state: unknown · source: remote-endpoint · remote endpoint missing on dell`.
+1. Read-only live healthy remote seat (`ahrdell` on `dell`, plain `/usr/bin/ssh`, scratch local `FM_HOME`):
+
+```sh
+tmp=$(mktemp -d /tmp/fm-live-healthy.XXXXXX)
+mkdir -p "$tmp/state" "$tmp/data"
+printf -- '- ahrdell - read-only check (host: dell; root: /Users/johnp/Code/firstmate-remote; home: /Users/johnp/firstmate-homes/ahrdell; scope: check; projects: ahr; added 2026-12-17)\n' > "$tmp/data/secondmates.md"
+printf 'window=remote:ahrdell\nendpoint_task_id=ahrdell\nworktree=/remote/home/never-local\nharness=claude\nkind=secondmate\nmode=secondmate\nremote_host=dell\n' > "$tmp/state/ahrdell.meta"
+FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" bash bin/fm-crew-state.sh ahrdell
+# exit 0 (2766 ms):
+# state: unknown · source: remote-endpoint · alive on dell (an idle secondmate is healthy)
+```
+
+2. Seeded scratch remote home through `dell`'s live code root (`/Users/johnp/Code/firstmate-remote`, plain `/usr/bin/ssh`, no `state/parent-route/real-missing.meta`):
+
+```sh
+# Remote home $remote_tmp/real-home seeded with AGENTS.md, bin/, and .fm-secondmate-home=real-missing;
+# local $tmp/data/secondmates.md routes real-missing to host: dell, root: /Users/johnp/Code/firstmate-remote, home: $remote_tmp/real-home.
+FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" bash bin/fm-crew-state.sh real-missing
+# exit 0 (2057 ms):
+# state: unknown · source: remote-endpoint · remote endpoint missing on dell
+```
+
+3. Stalled remote state call under the unmodified 15 s default bound (isolated scratch root + `FM_REMOTE_JOB_STATE_ROOT="$remote_tmp/job-state"` on `dell` whose tracked `bin/fm-remote-secondmate-control.sh` sleeps `45 s` for `state slow-fixed`, invoked over `/usr/bin/ssh` via a thin `FM_SSH_BIN` wrapper that prepends `env FM_REMOTE_JOB_STATE_ROOT="$remote_tmp/job-state" "$remote_tmp/stall-root/bin/fm-remote-entrypoint.sh"` without touching `dell`'s live worker):
+
+```sh
+timeout -k 1 25 env FM_HOME="$tmp" FM_STATE_OVERRIDE="$tmp/state" FM_SSH_BIN="$tmp/real-ssh-isolated-dell" \
+  bash bin/fm-crew-state.sh slow-fixed
+marker_b64=$(printf '%s' "$remote_tmp" | base64 | tr -d '\n' | cut -c1-20)
+pgrep -af "/usr/bin/ssh.*$marker_b64" | wc -l
+# exit 0 (15114 ms), stray_ssh=0:
+# state: unknown · source: remote-endpoint · unknown-remote: dell unreachable or endpoint unreadable (not proof of death)
+```

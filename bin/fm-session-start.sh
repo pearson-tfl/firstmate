@@ -200,7 +200,10 @@
 # local is not the same as bounded: tool version probes and the backlog
 # listing are unbounded subprocesses, while each per-task endpoint read runs
 # in its own crash-isolated child under FM_SESSION_START_ENDPOINT_TIMEOUT
-# (default 10s). So the whole digest still runs as ONE bounded child of this
+# (default 10s; remote secondmate reads delegate that bound, or a tighter
+# FM_BACKEND_REMOTE_STATE_TIMEOUT, to fm_backend_remote_endpoint_state inside
+# a bound+3s crash-isolation backstop). So the whole digest still runs as ONE
+# bounded child of this
 # script (FM_SESSION_START_TIMEOUT, default 120s). The deferred network stage
 # deliberately sits OUTSIDE that bound,
 # in its own process group under its own aggregate deadline, so a truncated
