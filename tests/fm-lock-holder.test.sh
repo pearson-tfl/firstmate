@@ -1050,7 +1050,7 @@ EOF
 }
 
 test_process_group_cleanup_kills_term_ignoring_descendant_and_reports_survivors() {
-  local work ready pgid child_pid err_out rc
+  local work ready pgid child_pid child_stat err_out rc
   work=$(new_home pg-cleanup)
   ready="$work/pg.ready"
 
@@ -1062,7 +1062,7 @@ import os, signal, subprocess, sys, time
 os.setsid()
 child = subprocess.Popen([
     sys.executable, '-c',
-    'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+    'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
     'open(r"""' + sys.argv[1] + '.child""", "w").write(str(os.getpid()) + "\\n"); '
     'time.sleep(60)',
 ])
@@ -1070,6 +1070,8 @@ for _ in range(100):
     if os.path.exists(sys.argv[1] + '.child'):
         break
     time.sleep(0.05)
+if not os.path.exists(sys.argv[1] + '.child') or child.poll() is not None:
+    sys.exit(2)
 with open(sys.argv[1], 'w') as fh:
     fh.write(f'{os.getpid()} {child.pid}\n')
 signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
@@ -1080,8 +1082,13 @@ PY
   local i=0
   while [ "$i" -lt 100 ] && [ ! -f "$ready" ]; do sleep 0.05; i=$((i + 1)); done
   [ -f "$ready" ] || fail "process-group cleanup fixture never became ready"
+  [ -f "$ready.child" ] || fail "term-ignoring child never wrote ready file"
   child_pid=$(awk '{print $2}' "$ready")
-  kill -0 "$child_pid" 2>/dev/null || fail "term-ignoring child never started"
+  assert_equals "$child_pid" "$(tr -d ' \n' < "$ready.child")" "ready.child must record the live descendant pid"
+  child_stat=$(LC_ALL=C ps -o stat= -p "$child_pid" 2>/dev/null | tr -d ' \t') || child_stat=''
+  case "$child_stat" in
+    ''|Z*) fail "term-ignoring child is not alive and non-zombie before cleanup (pid=$child_pid stat=$child_stat)" ;;
+  esac
   fm_stop_process_group "$pgid" || fail "fm_stop_process_group failed to terminate process group with TERM-ignoring child"
   if kill -0 "$child_pid" 2>/dev/null; then
     kill -KILL "$child_pid" 2>/dev/null || true
