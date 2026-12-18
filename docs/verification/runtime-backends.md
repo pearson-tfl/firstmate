@@ -72,7 +72,7 @@ The [agy verification record](agy.md#refreshing-this-record) owns the guard's re
 
 ## Orca unlisted local-agent doorbell
 
-Verified on 2026-12-17 on Linux x86_64 (kernel 7.0.0-48-generic, Bash 5.3.9) against real installed primary harnesses (`agy 1.6.0`, `claude 2.1.352 (Claude Code)`, `codex-cli 0.177.4`, `pi 1.6.1`) and real paired Orca `1.4.305`.
+Verified on 2026-12-18 on Linux x86_64 (kernel 7.0.0-48-generic, Bash 5.3.9) against real installed primary harnesses (`agy 1.6.0`, `claude 2.1.352 (Claude Code)`, `codex-cli 0.177.4`, `pi 1.6.1`) and real paired Orca `1.4.305` (2026-12-17).
 No standing seat or other home's terminal received input.
 
 Token-free live handle guard (`bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh`) ran against every installed primary harness with no prompts submitted, recording exact spawned PIDs and verifying termination:

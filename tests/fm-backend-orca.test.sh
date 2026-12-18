@@ -3318,6 +3318,8 @@ SH
   local helper_case helper_comm helper_args
   for helper_case in \
     $'agy\tagy --bg-updater' \
+    $'agy\tagy --prompt-interactive=hello --bg-updater' \
+    $'agy\tagy --prompt-interactive hello --bg-updater' \
     $'agy\tagy --prompt hello' \
     $'agy\tagy --prompt=hello' \
     $'agy\tagy --print=hello' \
@@ -3459,7 +3461,7 @@ SH
 
   # 6. Real-process exact-handle check for non-interactive print/prompt/codex
   #    flags and interactive prompt text containing a literal "--print" token.
-  for helper_args in '--prompt=hello' '--print=hello' '--prompt hello'; do
+  for helper_args in '--prompt=hello' '--print=hello' '--prompt hello' '--prompt-interactive=hello --bg-updater'; do
     # shellcheck disable=SC2086 # helper_args splits intentionally into CLI args.
     ORCA_TERMINAL_HANDLE=term-seat bash -c 'exec -a agy python3 -c "import time; time.sleep(120)" "$@"' _ $helper_args &
     agy_pid=$!

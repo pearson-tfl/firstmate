@@ -13,8 +13,42 @@
 # and is verified exited before moving on.
 set -u
 
+# Pure-builtin early skip so explicit opt-out (=0) or default-on absence of
+# required tools under an empty PATH skips cleanly before tests/lib.sh runs
+# external utilities (mktemp). Forced-on (=1 / FM_LIVE=1) still reaches
+# fm_live_gate so missing tools fail loudly.
+if [ "${FM_ORCA_DOORBELL_LIVE_E2E:-}" = 0 ]; then
+  printf 'skip: live: disabled by FM_ORCA_DOORBELL_LIVE_E2E=0\n'
+  exit 0
+fi
+if [ "${FM_ORCA_DOORBELL_LIVE_E2E:-}" != 1 ] && [ "${FM_LIVE:-}" = 0 ]; then
+  printf 'skip: live: disabled by FM_LIVE=0\n'
+  exit 0
+fi
+if [ "${FM_ORCA_DOORBELL_LIVE_E2E:-}" != 1 ] && [ "${FM_LIVE:-}" != 1 ]; then
+  for _req in tmux python3; do
+    if ! command -v "$_req" >/dev/null 2>&1; then
+      printf 'skip: live: %s not found\n' "$_req"
+      exit 0
+    fi
+  done
+  _any_h=0
+  for _h in agy claude codex pi; do
+    if command -v "$_h" >/dev/null 2>&1; then
+      _any_h=1
+      break
+    fi
+  done
+  if [ "$_any_h" -eq 0 ]; then
+    printf 'skip: live: no primary harness found\n'
+    exit 0
+  fi
+fi
+
+_test_dir=${BASH_SOURCE[0]%/*}
+[ "$_test_dir" != "${BASH_SOURCE[0]}" ] || _test_dir=.
 # shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_test_dir/lib.sh"
 
 # Check the live gate FIRST so explicit opt-out (=0) skips cleanly before any
 # adapter load or tool resolution.
@@ -84,23 +118,31 @@ wait_pid_exit() {  # <pid> <label>
     kill -0 "$pid" 2>/dev/null || return 0
     sleep 0.1
   done
-  kill -KILL "$pid" 2>/dev/null || true
+  if ! kill -KILL "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+    printf 'not ok - %s: kill -KILL failed for spawned PID %s\n' "$label" "$pid" >&2
+    return 1
+  fi
   for i in $(seq 1 30); do
     kill -0 "$pid" 2>/dev/null || return 0
     sleep 0.1
   done
-  fail "$label: spawned PID $pid did not exit"
+  printf 'not ok - %s: spawned PID %s did not exit\n' "$label" "$pid" >&2
+  return 1
 }
 
 stop_fixture() {  # <session> <pid> <label>
   local sess=$1 pid=$2 label=$3
-  if [ -n "$pid" ]; then
-    kill -CONT "$pid" 2>/dev/null || true
-    kill -TERM "$pid" 2>/dev/null || true
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if ! kill -CONT "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+      printf 'not ok - %s: kill -CONT failed for spawned PID %s\n' "$label" "$pid" >&2
+    fi
+    if ! kill -TERM "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+      printf 'not ok - %s: kill -TERM failed for spawned PID %s\n' "$label" "$pid" >&2
+    fi
   fi
   tmux -L "$socket" kill-session -t "$sess" 2>/dev/null || true
   if [ -n "$pid" ]; then
-    wait_pid_exit "$pid" "$label"
+    wait_pid_exit "$pid" "$label" || fail "$label: spawned PID $pid did not exit"
   fi
   tracked_pid=''
 }
@@ -121,12 +163,25 @@ read_spawned_pid() {  # <pidfile> <label>
 }
 
 cleanup() {
-  if [ -n "$tracked_pid" ]; then
-    kill -CONT "$tracked_pid" 2>/dev/null || true
-    kill -KILL "$tracked_pid" 2>/dev/null || true
+  local rc=$? pid=$tracked_pid
+  trap - EXIT
+  tracked_pid=''
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if ! kill -CONT "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+      printf 'not ok - cleanup: kill -CONT failed for spawned PID %s\n' "$pid" >&2
+      rc=1
+    fi
+    if ! kill -TERM "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+      printf 'not ok - cleanup: kill -TERM failed for spawned PID %s\n' "$pid" >&2
+      rc=1
+    fi
   fi
   tmux -L "$socket" kill-server >/dev/null 2>&1 || true
+  if [ -n "$pid" ]; then
+    wait_pid_exit "$pid" "cleanup" || rc=1
+  fi
   fm_test_cleanup
+  exit "$rc"
 }
 trap cleanup EXIT
 

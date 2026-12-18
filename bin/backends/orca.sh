@@ -993,7 +993,7 @@ fm_backend_orca_local_agent_in() {  # <dir>
 fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
   local comm=${1##*/} args=$2 pid=${3:-} argv0 base kind='' tok
   local -a argv=()
-  local i=1 argc=0 from_proc=0 skip_next=0 seen_pos=0 prev_mode=0
+  local i=1 argc=0 from_proc=0 skip_next=0 seen_pos=0 prev_mode=0 in_interactive_prompt=0
   comm=${comm#-}
   if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
     while IFS= read -r -d '' tok || [ -n "$tok" ]; do
@@ -1039,19 +1039,31 @@ fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
     esac
     case "$kind" in
       agy)
+        if [ "$in_interactive_prompt" -eq 1 ]; then
+          # In flattened non-/proc args after -i/--prompt-interactive, still
+          # scan every remaining token for non-interactive helper/server flags
+          # (e.g. `agy --prompt-interactive=hello --bg-updater` runs the updater),
+          # while tolerating bare print words inside prompt text.
+          case "$tok" in
+            --bg-updater|--bg-updater=*|--hub|-h|--help|--version)
+              return 0
+              ;;
+          esac
+          continue
+        fi
         case "$tok" in
           -p|-p=*|--print|--print=*|--prompt|--prompt=*|--bg-updater|--bg-updater=*|--hub|-h|--help|--version)
             return 0
             ;;
           -i|--prompt-interactive)
-            # Without /proc argv boundaries (macOS), multi-word interactive
-            # prompt text flattens into space-separated tokens that could match
-            # flag names; treat the session as interactive once reached.
-            [ "$from_proc" -eq 1 ] || return 1
-            skip_next=1
+            if [ "$from_proc" -eq 1 ]; then
+              skip_next=1
+            else
+              in_interactive_prompt=1
+            fi
             ;;
           -i=*|--prompt-interactive=*)
-            [ "$from_proc" -eq 1 ] || return 1
+            [ "$from_proc" -eq 1 ] || in_interactive_prompt=1
             ;;
           --model|--effort|--mode|--conversation|-r|--resume|--project|--add-dir|--agent|--log-file|--settings|--hub-port|--input-format|--output-format|--json-schema|--print-timeout)
             skip_next=1

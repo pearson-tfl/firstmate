@@ -817,7 +817,7 @@ SH
   assert_absent "$CASE/cswap-runs" 'missing-org refusal must not prepare cswap:2'
   rm -f "$CASE/whoami-missing-org"
 
-  # Control characters in JSON identity/verdict fields (e.g. "org-\n2",
+  # Control characters in valid JSON identity/verdict fields (e.g. "org-\n2",
   # "a\ngree", "a2@example.test\r") must refuse closed without preparing any
   # cswap profile, never strip control characters into a valid match.
   local ctrl_bin="$CASE/ctrl-char-bin"
@@ -827,21 +827,22 @@ SH
 case "\${1:-}" in
   list)
     if [ -f '$CASE/ctrl-list-org' ]; then
-      printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-\\n2","isOrganization":true,"active":false,"usageStatus":"ok"}]}\n'
+      printf '%s\n' '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-\\n2","isOrganization":true,"active":false,"usageStatus":"ok"}]}'
     elif [ -f '$CASE/ctrl-list-email' ]; then
-      printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test\\r","active":false,"usageStatus":"ok"}]}\n'
+      printf '%s\n' '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test\\r","active":false,"usageStatus":"ok"}]}'
     else
-      printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-2","isOrganization":true,"active":false,"usageStatus":"ok"}]}\n'
+      printf '%s\n' '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"email":"a1@example.test","active":true,"usageStatus":"ok"},{"number":2,"email":"a2@example.test","organizationUuid":"org-2","isOrganization":true,"active":false,"usageStatus":"ok"}]}'
     fi
     exit 0
     ;;
   whoami)
+    dir="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
     if [ -f '$CASE/ctrl-whoami-verdict' ]; then
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"2","verdict":"a\\ngree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"2","verdict":"%s"}\n' "\$dir" 'a\\ngree'
     elif [ -f '$CASE/ctrl-whoami-org' ]; then
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":"org-\\n2","verdict":"agree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":"%s","verdict":"agree"}\n' "\$dir" 'org-\\n2'
     else
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":"org-2","verdict":"agree"}\n' "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"a2@example.test","configOrgUuid":"org-2","verdict":"agree"}\n' "\$dir"
     fi
     exit 0
     ;;
@@ -854,6 +855,9 @@ SH
   for ctrl_case in ctrl-list-org ctrl-list-email ctrl-whoami-verdict ctrl-whoami-org; do
     rm -f "$CASE/ctrl-list-org" "$CASE/ctrl-list-email" "$CASE/ctrl-whoami-verdict" "$CASE/ctrl-whoami-org" "$CASE/cswap-runs"
     : > "$CASE/$ctrl_case"
+    # Verify the fixture itself emits syntactically valid JSON with escaped control chars.
+    "$ctrl_bin/cswap" list --json | jq empty || fail "control character case $ctrl_case emitted invalid list JSON"
+    CLAUDE_CONFIG_DIR="$CASE/sessions/2" "$ctrl_bin/cswap" whoami --json | jq empty || fail "control character case $ctrl_case emitted invalid whoami JSON"
     out=$(HOME="$HOME_DIR/user-home" PATH="$ctrl_bin:$FAKEBIN:$PATH" bash -c '
       . "$1/bin/fm-worker-account-lib.sh"
       fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
