@@ -357,58 +357,21 @@ test_receipt_readopts_across_clear_reemit_and_refuses_second_main() {
 }
 
 test_session_start_ignores_orphaned_codex_reviewer_and_refuses_interactive_second_seat() {
-  local rec root home fakebin rev_wd standin_dir codex_bin sandbox_bin pybin out
-  local orphan_exec_pid orphan_sandbox_pid live_codex_pid i
+  local rec root home fakebin rev_wd standin_dir codex_bin sandbox_bin out
+  local orphan_exec_pid orphan_sandbox_pid live_codex_pid
   rec=$(new_world codex-reviewer-orphan); IFS='|' read -r root home fakebin <<<"$rec"
   rev_wd="$TMP_ROOT/rev-1150"
   standin_dir="$TMP_ROOT/codex-standin"
   mkdir -p "$rev_wd" "$standin_dir"
-  pybin=$(command -v python3) || fail "python3 is required"
   codex_bin="$standin_dir/codex"
   sandbox_bin="$standin_dir/codex-linux-sandbox"
-  for target in "$codex_bin" "$sandbox_bin"; do
-    {
-      printf '#!%s\n' "$pybin"
-      cat <<'PY'
-import os, time
-with open(os.environ['FM_STANDIN_READY'], 'w') as fh:
-    fh.write(str(os.getpid()) + '\n')
-while True:
-    time.sleep(1)
-PY
-    } > "$target"
-    chmod +x "$target"
-  done
+  fm_make_standin_harness "$codex_bin"
+  fm_make_standin_harness "$sandbox_bin"
 
   spawn_orphan() {  # <ready> <bin> [args...]
     local ready=$1 bin=$2 pid
     shift 2
-    rm -f "$ready"
-    env -u FM_LOCK_RECEIPT -u FM_TASK_ID -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
-      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock \
-      FM_STANDIN_READY="$ready" \
-      python3 - "$rev_wd" "$bin" "$@" <<'PY'
-import os, subprocess, sys
-cwd, exe = sys.argv[1], sys.argv[2]
-extra = sys.argv[3:]
-pid = os.fork()
-if pid == 0:
-    os.setsid()
-    subprocess.Popen(
-        [exe, *extra],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    os._exit(0)
-os.waitpid(pid, 0)
-PY
-    i=0
-    while [ "$i" -lt 100 ] && [ ! -s "$ready" ]; do sleep 0.05; i=$((i + 1)); done
-    [ -s "$ready" ] || fail "orphaned stand-in failed to start ($bin)"
-    pid=$(tr -d ' \n' < "$ready")
+    pid=$(fm_start_orphaned_process "$home" "$rev_wd" "$ready" pocock "$bin" "$@") || fail "orphaned stand-in failed ($bin)"
     OWNER_PIDS+=("$pid")
     printf '%s\n' "$pid"
   }

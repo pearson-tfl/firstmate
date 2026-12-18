@@ -1469,77 +1469,9 @@ PY
   pass "uninspectable unrelated processes do not block the lock while live mains and ambiguous uninspectable processes still refuse"
 }
 
-make_standin_harness() {  # <target-path>
-  local target=$1 pybin
-  pybin=$(command -v python3) || fail "python3 is required for make_standin_harness"
-  mkdir -p "$(dirname "$target")"
-  {
-    printf '#!%s\n' "$pybin"
-    cat <<'PY'
-import ctypes, os, sys, time
-if sys.platform == 'linux':
-    rewrite = os.environ.get('FM_STANDIN_ARGV_REWRITE', '')
-    if rewrite:
-        payload = rewrite.replace('|', '\0').encode('utf-8') + b'\0'
-        raw = open('/proc/self/stat', 'rb').read()
-        fields = raw[raw.rfind(b')') + 1:].split()
-        arg_start, arg_end = int(fields[45]), int(fields[46])
-        span = arg_end - arg_start
-        assert len(payload) <= span, f'argv rewrite {len(payload)} > {span}'
-        with open('/proc/self/mem', 'r+b', buffering=0) as mem:
-            mem.seek(arg_start)
-            mem.write(payload + b'\0' * (span - len(payload)))
-    comm = os.environ.get('FM_STANDIN_COMM', '')
-    if comm:
-        assert ctypes.CDLL(None).prctl(15, comm.encode('utf-8')[:15] + b'\0', 0, 0, 0) == 0
-    if os.environ.get('FM_STANDIN_DUMP0') == '1':
-        assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0
-ready = os.environ['FM_STANDIN_READY']
-with open(ready, 'w') as fh:
-    fh.write(str(os.getpid()) + '\n')
-while True:
-    time.sleep(1)
-PY
-  } > "$target"
-  chmod +x "$target"
-}
-
-# Launch <bin> [args...] as a genuinely orphaned (double-forked, reparented
-# outside this shell's ancestry) long-lived process carrying FM_HOME and
-# FM_LOCK_HOLDER (with no FM_TASK_ID), from <cwd>. Prints the orphan's PID.
 start_orphaned_standin() {  # <home> <cwd> <ready> <holder> <bin> [args...]
-  local home=$1 cwd=$2 ready=$3 holder=$4 bin=$5 pid i=0
-  shift 5
-  rm -f "$ready"
-  mkdir -p "$cwd"
-  env -u FM_LOCK_RECEIPT -u FM_TASK_ID -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
-    -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE \
-    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$holder" \
-    FM_STANDIN_READY="$ready" \
-    python3 - "$cwd" "$bin" "$@" <<'PY'
-import os, subprocess, sys
-cwd, exe = sys.argv[1], sys.argv[2]
-extra = sys.argv[3:]
-pid = os.fork()
-if pid == 0:
-    os.setsid()
-    subprocess.Popen(
-        [exe, *extra],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    os._exit(0)
-os.waitpid(pid, 0)
-PY
-  while [ "$i" -lt 100 ] && [ ! -s "$ready" ]; do
-    sleep 0.05
-    i=$((i + 1))
-  done
-  [ -s "$ready" ] || fail "orphaned stand-in failed to start ($bin)"
-  pid=$(tr -d ' \n' < "$ready")
+  local pid
+  pid=$(fm_start_orphaned_process "$@") || fail "orphaned stand-in failed to start"
   OWNER_PIDS+=("$pid")
   printf '%s\n' "$pid"
 }
@@ -1560,13 +1492,13 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   grok_bin="$standin_dir/grok"
   agy_bin="$standin_dir/agy"
   cursor_bash="$standin_dir/cursor-agent"
-  make_standin_harness "$codex_bin"
-  make_standin_harness "$sandbox_bin"
-  make_standin_harness "$pi_bin"
-  make_standin_harness "$omp_bin"
-  make_standin_harness "$opencode_bin"
-  make_standin_harness "$grok_bin"
-  make_standin_harness "$agy_bin"
+  fm_make_standin_harness "$codex_bin"
+  fm_make_standin_harness "$sandbox_bin"
+  fm_make_standin_harness "$pi_bin"
+  fm_make_standin_harness "$omp_bin"
+  fm_make_standin_harness "$opencode_bin"
+  fm_make_standin_harness "$grok_bin"
+  fm_make_standin_harness "$agy_bin"
   ln -s /bin/bash "$cursor_bash"
 
   receipt=$(reserve "$home")
@@ -1581,6 +1513,10 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
     exec -m gpt-6.1-sol -c 'model_reasoning_effort="high"' -s workspace-write --ephemeral -)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-global-exec" pocock "$codex_bin" \
     -m gpt-6.1-sol -s workspace-write -C "$rev_wd" exec -)")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-image-eq-exec" pocock "$codex_bin" \
+    --image=a.png exec -)")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-image-then-flag-exec" pocock "$codex_bin" \
+    --image a.png -m gpt-6.1-sol exec -)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-e" pocock "$codex_bin" e "review diff")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-review" pocock "$codex_bin" review --uncommitted)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-codex-sandbox" pocock "$codex_bin" sandbox -- sleep 60)")
@@ -1591,10 +1527,13 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-pi-print" pocock "$pi_bin" -p --mode json --no-extensions)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-omp-print" pocock "$omp_bin" -p "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-opencode-run" pocock "$opencode_bin" run "review")")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-opencode-serve-stdio" pocock "$opencode_bin" serve --stdio --port 0)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-print" pocock "$grok_bin" -p "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-single-eq" pocock "$grok_bin" --single=review)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-agent" pocock "$grok_bin" agent "review")")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-resume-flag-agent" pocock "$grok_bin" --resume --always-approve agent "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-agy-prompt" pocock "$agy_bin" --prompt "review")")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-agy-print-eq" pocock "$agy_bin" --print=review)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-agy-login-status" pocock "$agy_bin" login --status)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-cursor-print" pocock "$cursor_bash" \
     -p -c 'printf "%s\n" "$$" > "$FM_STANDIN_READY"; while :; do sleep 1; done')")
@@ -1637,7 +1576,7 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   done
 
   # 2. Genuine interactive second seats MUST STILL BE REFUSED (plain rc=1 and receipt rc=74),
-  #    including tricky flag-value and post-`--` cases that must never be mistaken for helpers.
+  #    including tricky flag-value, multi-value, optional-value, and post-`--` cases.
   assert_interactive_refuses_acquire() {  # <label> <expected-msg> <bin> [args...]
     local label=$1 expected_msg=$2 bin=$3 mpid
     shift 3
@@ -1658,6 +1597,7 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   assert_interactive_refuses_acquire codex-profile-review "live main pid" "$codex_bin" -p review
   assert_interactive_refuses_acquire codex-cd-sandbox "live main pid" "$codex_bin" -C sandbox
   assert_interactive_refuses_acquire codex-model-exec "live main pid" "$codex_bin" --model exec
+  assert_interactive_refuses_acquire codex-image-multi-exec "live main pid" "$codex_bin" --no-daemon --image a.png exec
   assert_interactive_refuses_acquire codex-prompt-mentions-words "live main pid" "$codex_bin" \
     -m gpt-6.1-sol -s workspace-write "review the exec sandbox"
   assert_interactive_refuses_acquire codex-after-dd-exec "live main pid" "$codex_bin" -- exec
@@ -1666,7 +1606,11 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   assert_interactive_refuses_acquire omp-interactive "live main pid" "$omp_bin" --auto-approve
   assert_interactive_refuses_acquire opencode-model-run "live main pid" "$opencode_bin" --model run
   assert_interactive_refuses_acquire grok-interactive "live main pid" "$grok_bin" --always-approve
+  assert_interactive_refuses_acquire grok-resume-short-agent "live main pid" "$grok_bin" -r agent
+  assert_interactive_refuses_acquire grok-resume-long-agent "live main pid" "$grok_bin" --resume agent
+  assert_interactive_refuses_acquire grok-worktree-agent "live main pid" "$grok_bin" -w agent
   assert_interactive_refuses_acquire agy-interactive "live main pid" "$agy_bin" --prompt-interactive "hello"
+  assert_interactive_refuses_acquire agy-project-login "live main pid" "$agy_bin" --project login
   assert_interactive_refuses_acquire cursor-interactive-portable "live main pid" "$cursor_bash" \
     -c 'printf "%s\n" "$$" > "$FM_STANDIN_READY"; while :; do sleep 1; done'
 

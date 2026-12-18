@@ -1275,3 +1275,111 @@ fm_test_assert_pid_gone() {  # <pid> <label>
     fail "$label: stray process pid=$pid still alive after timeout"
   fi
 }
+
+# Create a direct-shebang Python stand-in harness at <target-path>.
+# Writes its PID to FM_STANDIN_READY and sleeps until signalled. On Linux,
+# optional FM_STANDIN_COMM, FM_STANDIN_ARGV_REWRITE (pipe-delimited NUL argv),
+# and FM_STANDIN_DUMP0=1 reproduce vendor comm/argv/PR_SET_DUMPABLE=0 shapes.
+fm_make_standin_harness() {  # <target-path>
+  local target=$1 pybin
+  pybin=$(command -v python3) || fail "python3 is required for fm_make_standin_harness"
+  mkdir -p "$(dirname "$target")"
+  {
+    printf '#!%s\n' "$pybin"
+    cat <<'PY'
+import ctypes, os, sys, time
+if sys.platform == 'linux':
+    rewrite = os.environ.get('FM_STANDIN_ARGV_REWRITE', '')
+    if rewrite:
+        payload = rewrite.replace('|', '\0').encode('utf-8') + b'\0'
+        raw = open('/proc/self/stat', 'rb').read()
+        fields = raw[raw.rfind(b')') + 1:].split()
+        arg_start, arg_end = int(fields[45]), int(fields[46])
+        span = arg_end - arg_start
+        assert len(payload) <= span, f'argv rewrite {len(payload)} > {span}'
+        with open('/proc/self/mem', 'r+b', buffering=0) as mem:
+            mem.seek(arg_start)
+            mem.write(payload + b'\0' * (span - len(payload)))
+    comm = os.environ.get('FM_STANDIN_COMM', '')
+    if comm:
+        assert ctypes.CDLL(None).prctl(15, comm.encode('utf-8')[:15] + b'\0', 0, 0, 0) == 0
+    if os.environ.get('FM_STANDIN_DUMP0') == '1':
+        assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0
+ready = os.environ['FM_STANDIN_READY']
+with open(ready, 'w') as fh:
+    fh.write(str(os.getpid()) + '\n')
+while True:
+    time.sleep(1)
+PY
+  } > "$target"
+  chmod +x "$target"
+}
+
+# Launch <bin> [args...] as a genuinely orphaned (double-forked, reparented
+# outside caller ancestry) session leader carrying FM_HOME and FM_LOCK_HOLDER
+# (with no FM_TASK_ID), from <cwd>. Prints the orphan's PID.
+# Options before <home>:
+#   --pid-file     launcher writes spawned PID directly (for real vendor binaries
+#                  that do not read FM_STANDIN_READY; default waits for the child
+#                  to write FM_STANDIN_READY)
+#   --hold-stdin   keep a self-held open pipe on child stdin so non-interactive
+#                  CLI modes block waiting for input without hitting EOF or APIs
+fm_start_orphaned_process() {  # [--pid-file] [--hold-stdin] <home> <cwd> <ready> <holder> <bin> [args...]
+  local write_pid=0 hold_stdin=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --pid-file) write_pid=1; shift ;;
+      --hold-stdin) hold_stdin=1; shift ;;
+      *) break ;;
+    esac
+  done
+  local home=$1 cwd=$2 ready=$3 holder=$4 bin=$5 pid i=0
+  shift 5
+  rm -f "$ready"
+  mkdir -p "$cwd"
+  env -u FM_LOCK_RECEIPT -u FM_TASK_ID -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+    -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$holder" \
+    FM_STANDIN_READY="$ready" \
+    python3 - "$cwd" "$ready" "$write_pid" "$hold_stdin" "$bin" "$@" <<'PY'
+import os, subprocess, sys
+cwd, ready, write_pid, hold_stdin, exe = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4] == '1', sys.argv[5]
+extra = sys.argv[6:]
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    stdin_arg = subprocess.DEVNULL
+    pass_fds = ()
+    r_fd = w_fd = None
+    if hold_stdin:
+        r_fd, w_fd = os.pipe()
+        os.set_inheritable(w_fd, True)
+        stdin_arg = r_fd
+        pass_fds = (w_fd,)
+    proc = subprocess.Popen(
+        [exe, *extra],
+        cwd=cwd,
+        stdin=stdin_arg,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        pass_fds=pass_fds,
+        start_new_session=True,
+    )
+    if r_fd is not None:
+        os.close(r_fd)
+    if w_fd is not None:
+        os.close(w_fd)
+    if write_pid:
+        with open(ready, 'w') as fh:
+            fh.write(str(proc.pid) + '\n')
+    os._exit(0)
+os.waitpid(pid, 0)
+PY
+  while [ "$i" -lt 100 ] && [ ! -s "$ready" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$ready" ] || fail "orphaned process failed to start ($bin)"
+  pid=$(tr -d ' \n' < "$ready")
+  printf '%s\n' "$pid"
+}

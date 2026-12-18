@@ -31,12 +31,17 @@ LOCK_SH="$ROOT/bin/fm-lock.sh"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-lock-live-main.XXXXXX") || { echo "skip: no scratch directory"; exit 0; }
 ACTIVE_LAUNCHER_PID=''
+ACTIVE_TARPIT_PID=''
 
 cleanup_all() {
   local exit_rc=$? cleanup_rc=0
   if [ -n "${ACTIVE_LAUNCHER_PID:-}" ]; then
     fm_stop_process_group "$ACTIVE_LAUNCHER_PID" || cleanup_rc=1
     ACTIVE_LAUNCHER_PID=''
+  fi
+  if [ -n "${ACTIVE_TARPIT_PID:-}" ]; then
+    fm_stop_process_group "$ACTIVE_TARPIT_PID" || cleanup_rc=1
+    ACTIVE_TARPIT_PID=''
   fi
   if [ -n "${LAB:-}" ] && ! rm -rf "$LAB"; then
     printf 'error: cleanup failed to remove scratch dir %s\n' "$LAB" >&2
@@ -134,6 +139,163 @@ PY
   printf '%s\n' "$launcher_pid"
 }
 
+# Verify a real orphaned helper invocation of <harness> carrying FM_HOME and
+# FM_LOCK_HOLDER stays alive without spending tokens and allows BOTH plain
+# acquire (exit 0) and absent-receipt re-adoption (exit 0).
+verify_live_helper_excluded() {  # <harness> <version> <home> <receipt> <label> <hold-stdin:0|1> <expect-linux-sandbox:0|1> <bin> [args...]
+  local h=$1 ver=$2 h_home=$3 h_rcpt=$4 label=$5 hold_stdin=$6 expect_lsb=$7 h_bin=$8
+  shift 8
+  local h_wd="$LAB/helper-$h-$label" h_ready="$h_home/helper-$label.ready" h_pid saw_lsb=0
+  local rc_plain=0 out_plain rc_rcpt=0 out_rcpt
+  local -a orphan_opts=(--pid-file)
+  [ "$hold_stdin" -eq 1 ] && orphan_opts+=(--hold-stdin)
+  mkdir -p "$h_wd"
+
+  # Establish absent .lock-receipt before launching helper.
+  env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+    FM_HOME="$h_home" FM_STATE_OVERRIDE="$h_home/state" FM_LOCK_HOLDER="$h" \
+    bash "$LOCK_SH" >/dev/null 2>&1 \
+    || fail "$h ($ver) [$label]: setup receipt-less acquire failed"
+  [ ! -e "$h_home/state/.lock-receipt" ] \
+    || fail "$h ($ver) [$label]: setup acquire kept .lock-receipt"
+
+  # Launch real orphaned helper with external network/API blocked so zero tokens are spent.
+  # When CURSOR_API_ENDPOINT already points to our localhost tarpit, clear proxy
+  # vars so Cursor's Node HTTP client connects directly to the local tarpit.
+  if [ -n "${CURSOR_API_ENDPOINT:-}" ]; then
+    h_pid=$(
+      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+      fm_start_orphaned_process "${orphan_opts[@]}" "$h_home" "$h_wd" "$h_ready" "$h" "$h_bin" "$@"
+    ) || fail "$h ($ver) [$label]: orphaned real helper failed to start"
+  else
+    h_pid=$(HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY='127.0.0.1,localhost' \
+      OPENAI_BASE_URL=http://127.0.0.1:1 ANTHROPIC_BASE_URL=http://127.0.0.1:1 \
+      XAI_BASE_URL=http://127.0.0.1:1 \
+      fm_start_orphaned_process "${orphan_opts[@]}" "$h_home" "$h_wd" "$h_ready" "$h" "$h_bin" "$@") \
+      || fail "$h ($ver) [$label]: orphaned real helper failed to start"
+  fi
+  ACTIVE_LAUNCHER_PID=$h_pid
+
+  if [ "$expect_lsb" -eq 1 ] && [ "$(uname -s)" = Linux ]; then
+    for _ in $(seq 1 40); do
+      if python3 - "$h_pid" <<'PY'
+import os, sys
+from pathlib import Path
+root = int(sys.argv[1])
+children = {}
+for p in Path('/proc').iterdir():
+    if not p.name.isdigit():
+        continue
+    try:
+        stat = (p / 'stat').read_bytes()
+        ppid = int(stat[stat.rfind(b')') + 1:].split()[1])
+        children.setdefault(ppid, []).append(int(p.name))
+    except OSError:
+        continue
+q = [root]
+seen = {root}
+found = False
+while q:
+    cur = q.pop(0)
+    try:
+        raw = (Path('/proc') / str(cur) / 'cmdline').read_bytes().rstrip(b'\0')
+        argv = [os.fsdecode(x) for x in raw.split(b'\0')] if raw else []
+    except OSError:
+        argv = []
+    if argv and os.path.basename(argv[0]) == 'codex-linux-sandbox':
+        found = True
+        break
+    for nxt in children.get(cur, ()):
+        if nxt not in seen:
+            seen.add(nxt)
+            q.append(nxt)
+sys.exit(0 if found else 1)
+PY
+      then
+        saw_lsb=1
+        break
+      fi
+      kill -0 "$h_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if [ "$saw_lsb" -ne 1 ]; then
+      fm_stop_process_group "$ACTIVE_LAUNCHER_PID" || true
+      ACTIVE_LAUNCHER_PID=''
+      fail "$h ($ver) [$label]: real orphaned codex sandbox did not spawn codex-linux-sandbox"
+    fi
+  else
+    # Let the binary finish exec/startup (e.g. mise shim, Node wrapper, PR_SET_DUMPABLE=0).
+    sleep 1.0
+  fi
+
+  kill -0 "$h_pid" 2>/dev/null \
+    || fail "$h ($ver) [$label]: orphaned real helper pid $h_pid exited before lock check"
+
+  out_plain=$(env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+    FM_HOME="$h_home" FM_STATE_OVERRIDE="$h_home/state" FM_LOCK_HOLDER="$h" \
+    bash "$LOCK_SH" 2>&1) || rc_plain=$?
+  out_rcpt=$(env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+    FM_HOME="$h_home" FM_STATE_OVERRIDE="$h_home/state" FM_LOCK_HOLDER="$h" \
+    FM_LOCK_RECEIPT="$h_rcpt" bash "$LOCK_SH" 2>&1) || rc_rcpt=$?
+  # Confirm helper was STILL alive after both lock checks so the pass cannot be vacuous.
+  local alive_after=0
+  kill -0 "$h_pid" 2>/dev/null && alive_after=1
+  fm_stop_process_group "$ACTIVE_LAUNCHER_PID" \
+    || fail "$h ($ver) [$label]: cleanup failed to terminate helper group $ACTIVE_LAUNCHER_PID"
+  ACTIVE_LAUNCHER_PID=''
+
+  [ "$alive_after" -eq 1 ] \
+    || fail "$h ($ver) [$label]: orphaned real helper exited during lock check (vacuous pass prevented)"
+  [ "$rc_plain" -eq 0 ] \
+    || fail "HELPER EXCLUSION DRIFT: $h ($ver) [$label] blocked plain acquire (rc=$rc_plain out=$out_plain)"
+  [ "$rc_rcpt" -eq 0 ] \
+    || fail "HELPER EXCLUSION DRIFT: $h ($ver) [$label] blocked receipt re-adoption (rc=$rc_rcpt out=$out_rcpt)"
+  [ "$(cat "$h_home/state/.lock-receipt" 2>/dev/null)" = "$h_rcpt" ] \
+    || fail "$h ($ver) [$label]: receipt re-adoption did not restore .lock-receipt"
+  if [ "$saw_lsb" -eq 1 ]; then
+    note "$h ($ver): orphaned real helper [$label] allowed plain acquire and receipt re-adoption (saw_linux_sandbox=1)"
+  else
+    note "$h ($ver): orphaned real helper [$label] allowed plain acquire and receipt re-adoption"
+  fi
+}
+
+# Start a localhost-only TCP tarpit (zero external traffic) for cursor-agent -p,
+# which connects to CURSOR_API_ENDPOINT before reading stdin. Prints "<pid> <port>".
+start_local_tarpit() {  # <port-file>
+  local port_file=$1 tpid i=0 port
+  rm -f "$port_file"
+  python3 - "$port_file" <<'PY' >/dev/null 2>&1 &
+import os, signal, socket, sys, time
+os.setsid()
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(('127.0.0.1', 0))
+srv.listen(8)
+with open(sys.argv[1], 'w') as fh:
+    fh.write(f'{srv.getsockname()[1]}\n')
+conns = []
+def stop(*_):
+    for c in conns:
+        try: c.close()
+        except OSError: pass
+    try: srv.close()
+    except OSError: pass
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+while True:
+    try:
+        c, _ = srv.accept()
+        conns.append(c)
+    except OSError:
+        time.sleep(0.1)
+PY
+  tpid=$!
+  while [ "$i" -lt 100 ] && [ ! -s "$port_file" ]; do sleep 0.05; i=$((i + 1)); done
+  [ -s "$port_file" ] || { fm_stop_process_group "$tpid" || true; return 1; }
+  port=$(tr -d ' \n' < "$port_file")
+  printf '%s %s\n' "$tpid" "$port"
+}
+
 CHECKED=0
 SKIPPED=
 
@@ -228,127 +390,65 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   [ "$(cat "$home/state/.lock-receipt" 2>/dev/null)" = "$receipt" ] \
     || fail "$harness ($version): re-adoption after exit did not restore .lock-receipt"
 
-  # Token-free live guard for Codex's real sandbox helper tree (codex sandbox +
-  # bwrap + codex-linux-sandbox): an orphaned real sandbox carrying FM_HOME and
-  # FM_LOCK_HOLDER must NOT block plain acquire or absent-receipt re-adoption.
-  if [ "$harness" = codex ]; then
-    sandbox_wd="$LAB/rev-codex-sandbox"
-    sandbox_ready="$home/sandbox.ready"
-    mkdir -p "$sandbox_wd"
-    env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
-      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
-      bash "$LOCK_SH" >/dev/null 2>&1 \
-      || fail "$harness ($version): setup receipt-less acquire before sandbox check failed"
-    [ ! -e "$home/state/.lock-receipt" ] \
-      || fail "$harness ($version): setup acquire before sandbox check kept .lock-receipt"
-
-    rm -f "$sandbox_ready"
-    env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
-      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
-      python3 - "$sandbox_wd" "$sandbox_ready" "$bin_path" <<'PY'
-import os, subprocess, sys
-cwd, ready, exe = sys.argv[1:4]
-cmd = [exe, 'sandbox', '--', 'sleep', '60']
-if sys.platform == 'darwin':
-    cmd = [exe, 'sandbox', 'macos', '--', 'sleep', '60']
-pid = os.fork()
-if pid == 0:
-    os.setsid()
-    p = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    with open(ready, 'w') as fh:
-        fh.write(str(p.pid) + '\n')
-    os._exit(0)
-os.waitpid(pid, 0)
-PY
-    s_i=0
-    while [ "$s_i" -lt 100 ] && [ ! -s "$sandbox_ready" ]; do sleep 0.05; s_i=$((s_i + 1)); done
-    [ -s "$sandbox_ready" ] || fail "$harness ($version): orphaned real codex sandbox failed to record pid"
-    sandbox_pid=$(tr -d ' \n' < "$sandbox_ready")
-    ACTIVE_LAUNCHER_PID=$sandbox_pid
-
-    # Wait briefly for the real codex-linux-sandbox descendant on Linux so both
-    # codex sandbox and codex-linux-sandbox are live during the lock check.
-    saw_linux_sandbox=0
-    if [ "$(uname -s)" = Linux ]; then
-      for _ in $(seq 1 40); do
-        if python3 - "$sandbox_pid" <<'PY'
-import os, sys
-from pathlib import Path
-root = int(sys.argv[1])
-children = {}
-for p in Path('/proc').iterdir():
-    if not p.name.isdigit():
-        continue
-    try:
-        stat = (p / 'stat').read_bytes()
-        ppid = int(stat[stat.rfind(b')') + 1:].split()[1])
-        children.setdefault(ppid, []).append(int(p.name))
-    except OSError:
-        continue
-q = [root]
-seen = {root}
-found = False
-while q:
-    cur = q.pop(0)
-    try:
-        raw = (Path('/proc') / str(cur) / 'cmdline').read_bytes().rstrip(b'\0')
-        argv = [os.fsdecode(x) for x in raw.split(b'\0')] if raw else []
-    except OSError:
-        argv = []
-    if argv and os.path.basename(argv[0]) == 'codex-linux-sandbox':
-        found = True
-        break
-    for nxt in children.get(cur, ()):
-        if nxt not in seen:
-            seen.add(nxt)
-            q.append(nxt)
-sys.exit(0 if found else 1)
-PY
-        then
-          saw_linux_sandbox=1
-          break
-        fi
-        kill -0 "$sandbox_pid" 2>/dev/null || break
-        sleep 0.1
-      done
-    else
-      sleep 0.3
-    fi
-    kill -0 "$sandbox_pid" 2>/dev/null \
-      || fail "$harness ($version): real orphaned codex sandbox pid $sandbox_pid exited before lock check"
-    if [ "$(uname -s)" = Linux ] && [ "$saw_linux_sandbox" -ne 1 ]; then
-      fm_stop_process_group "$ACTIVE_LAUNCHER_PID" || true
-      ACTIVE_LAUNCHER_PID=''
-      fail "$harness ($version): real orphaned codex sandbox did not spawn codex-linux-sandbox before lock check"
-    fi
-
-    rc_sb_plain=0
-    out_sb_plain=$(env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
-      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
-      bash "$LOCK_SH" 2>&1) || rc_sb_plain=$?
-    rc_sb_rcpt=0
-    out_sb_rcpt=$(env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
-      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
-      FM_LOCK_RECEIPT="$receipt" bash "$LOCK_SH" 2>&1) || rc_sb_rcpt=$?
-    fm_stop_process_group "$ACTIVE_LAUNCHER_PID" \
-      || fail "$harness ($version): cleanup failed to terminate real sandbox group $ACTIVE_LAUNCHER_PID"
-    ACTIVE_LAUNCHER_PID=''
-
-    [ "$rc_sb_plain" -eq 0 ] \
-      || fail "SANDBOX HELPER DRIFT: $harness ($version) orphaned real codex sandbox blocked plain acquire (rc=$rc_sb_plain out=$out_sb_plain)"
-    [ "$rc_sb_rcpt" -eq 0 ] \
-      || fail "SANDBOX HELPER DRIFT: $harness ($version) orphaned real codex sandbox blocked receipt re-adoption (rc=$rc_sb_rcpt out=$out_sb_rcpt)"
-    [ "$(cat "$home/state/.lock-receipt" 2>/dev/null)" = "$receipt" ] \
-      || fail "$harness ($version): receipt re-adoption with real codex sandbox did not restore .lock-receipt"
-    note "$harness ($version): orphaned real codex sandbox (saw_linux_sandbox=$saw_linux_sandbox) allowed plain acquire and receipt re-adoption"
-  fi
+  # Token-free live helper drift guards: every installed harness's non-interactive
+  # or sandbox helper mode runs orphaned carrying FM_HOME and FM_LOCK_HOLDER and
+  # must allow both plain acquire (exit 0) and absent-receipt re-adoption (exit 0).
+  case "$harness" in
+    claude)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "claude-print" 1 0 "$bin_path" -p
+      ;;
+    codex)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "codex-exec" 1 0 \
+        "$bin_path" exec -s workspace-write --ephemeral -
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "codex-review" 1 0 \
+        "$bin_path" review -
+      if [ "$(uname -s)" = Darwin ]; then
+        verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "codex-sandbox" 0 0 \
+          "$bin_path" sandbox macos -- sleep 60
+      else
+        verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "codex-sandbox" 0 1 \
+          "$bin_path" sandbox -- sleep 60
+      fi
+      ;;
+    opencode)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "opencode-run" 1 0 "$bin_path" run
+      ;;
+    pi)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "pi-print" 1 0 \
+        "$bin_path" -p --mode json --no-extensions
+      ;;
+    omp)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "omp-print" 1 0 "$bin_path" -p
+      ;;
+    agy)
+      # If agy is wrapped by a stdin-buffering launcher, invoke sibling agy.vendor
+      # so --input-format stream-json blocks directly on the vendor binary's stdin.
+      agy_helper_bin=$bin_path
+      if [ -x "$(dirname "$bin_path")/agy.vendor" ]; then
+        agy_helper_bin="$(dirname "$bin_path")/agy.vendor"
+      elif command -v agy.vendor >/dev/null 2>&1; then
+        agy_helper_bin=$(command -v agy.vendor)
+      fi
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "agy-print" 1 0 \
+        "$agy_helper_bin" -p "" --input-format stream-json --output-format stream-json
+      ;;
+    cursor)
+      tarpit_info=$(start_local_tarpit "$home/cursor-tarpit.port") \
+        || fail "$harness ($version): failed to start localhost tarpit for cursor -p check"
+      ACTIVE_TARPIT_PID=${tarpit_info%% *}
+      tarpit_port=${tarpit_info##* }
+      CURSOR_API_KEY=dummy-zero-token-live-guard CURSOR_API_ENDPOINT="http://127.0.0.1:$tarpit_port" \
+        verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "cursor-print" 1 0 \
+        "$bin_path" -p --trust --sandbox enabled --output-format text
+      fm_stop_process_group "$ACTIVE_TARPIT_PID" \
+        || fail "$harness ($version): cleanup failed to stop localhost tarpit"
+      ACTIVE_TARPIT_PID=''
+      ;;
+    grok)
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "grok-print" 1 0 "$bin_path" -p
+      verify_live_helper_excluded "$harness" "$version" "$home" "$receipt" "grok-agent" 1 0 "$bin_path" agent
+      ;;
+  esac
 
   note "$harness ($version): receipt_refusal='$out_receipt' plain_refusal='$out_plain'"
   pass "lock live main: $harness ($version) detected and refused competing acquires, then re-adopted after exit"

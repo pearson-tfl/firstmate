@@ -83,8 +83,8 @@
 #     as codex exec/e/review/sandbox, codex-linux-sandbox, omp worker daemons
 #     and -p/--print, claude/pi/cursor-agent -p/--print, agy -p/--print/--prompt/
 #     --bg-updater and non-interactive subcommands (e.g. login/usage/models),
-#     opencode run, and grok -p/--single/--prompt-file/--prompt-json/agent); if
-#     proven to be the sole live main, it re-adopts its
+#     opencode run / serve --stdio, and grok -p/--single/--prompt-file/
+#     --prompt-json/agent); if proven to be the sole live main, it re-adopts its
 #     receipt into state/.lock-receipt instead of locking itself out read-only.
 #     Another live main (including a parent/child nested main), a different or
 #     unsafe receipt pathname, or unreadable kernel process inspection (including
@@ -597,6 +597,7 @@ CODEX_VALUE_FLAGS = frozenset((
     '-m', '--model', '--local-provider', '-p', '--profile',
     '-s', '--sandbox', '-C', '--cd', '--add-dir', '-a', '--ask-for-approval',
 ))
+CODEX_MULTI_VALUE_FLAGS = frozenset(('-i', '--image'))
 CLAUDE_VALUE_FLAGS = frozenset((
     '--add-dir', '--agent', '--agents', '--allowedTools', '--allowed-tools',
     '--append-system-prompt', '--autocompact', '--betas', '--debug-file',
@@ -634,6 +635,9 @@ OPENCODE_VALUE_FLAGS = frozenset((
     '--server', '--session', '-s', '--prompt', '--log-level', '--completions',
     '-m', '--model',
 ))
+OPENCODE_SERVE_VALUE_FLAGS = frozenset((
+    '--hostname', '--port', '--cors', '--completions', '--log-level',
+))
 GROK_VALUE_FLAGS = frozenset((
     '--add-dir', '--agent', '--agents', '--allow', '--allowedTools',
     '--allowed-tools', '--cwd', '--debug-file', '--deny', '--disallowedTools',
@@ -643,6 +647,7 @@ GROK_VALUE_FLAGS = frozenset((
     '--system-prompt-file', '--system-prompt-override', '--tools',
     '--worktree-ref', '--ref',
 ))
+GROK_OPT_VALUE_FLAGS = frozenset(('-r', '--resume', '-w', '--worktree'))
 HELPER_BASENAME_MAP = {
     'codex-linux-sandbox': 'codex-sandbox',
     'codex-linux-san': 'codex-sandbox',
@@ -694,20 +699,39 @@ def has_cli_flag(args, target_flags, prefix_flags=(), value_flags=()):
     return False
 
 
-def first_subcommand(args, value_flags):
+def first_subcommand_with_index(args, value_flags, multi_value_flags=(), optional_value_flags=()):
     skip_next = False
-    for tok in args:
+    skip_multi = False
+    skip_opt = False
+    for idx, tok in enumerate(args):
         if skip_next:
             skip_next = False
             continue
         if tok == '--':
-            return ''
+            return '', -1
         if tok.startswith('-'):
-            if '=' not in tok and tok in value_flags:
-                skip_next = True
+            skip_multi = False
+            skip_opt = False
+            if '=' not in tok:
+                if tok in multi_value_flags:
+                    skip_next = True
+                    skip_multi = True
+                elif tok in value_flags:
+                    skip_next = True
+                elif tok in optional_value_flags:
+                    skip_opt = True
             continue
-        return tok
-    return ''
+        if skip_multi:
+            continue
+        if skip_opt:
+            skip_opt = False
+            continue
+        return tok, idx
+    return '', -1
+
+
+def first_subcommand(args, value_flags, multi_value_flags=(), optional_value_flags=()):
+    return first_subcommand_with_index(args, value_flags, multi_value_flags, optional_value_flags)[0]
 
 
 def cursor_entrypoint_index(args):
@@ -792,12 +816,14 @@ def is_helper_subprocess(comm, argv, exe=''):
         if has_cli_flag(harness_args, ('--apply-seccomp-then-exec', '--sandbox-policy-cwd'),
                         ('--sandbox-policy-cwd=',), CODEX_VALUE_FLAGS):
             return True
-        return first_subcommand(harness_args, CODEX_VALUE_FLAGS) in ('exec', 'e', 'review', 'sandbox')
+        return first_subcommand(harness_args, CODEX_VALUE_FLAGS, CODEX_MULTI_VALUE_FLAGS) in (
+            'exec', 'e', 'review', 'sandbox',
+        )
     if kind == 'claude':
         return has_cli_flag(harness_args, ('-p', '--print'), (), CLAUDE_VALUE_FLAGS)
     if kind == 'agy':
         if has_cli_flag(harness_args, ('-p', '--print', '--prompt', '--bg-updater'),
-                        ('--prompt=',), AGY_VALUE_FLAGS):
+                        ('-p=', '--print=', '--prompt='), AGY_VALUE_FLAGS):
             return True
         return first_subcommand(harness_args, AGY_VALUE_FLAGS) in (
             'login', 'logout', 'models', 'usage', 'help', 'update', 'changelog',
@@ -811,12 +837,17 @@ def is_helper_subprocess(comm, argv, exe=''):
         cursor_args = harness_args[cursor_entry_idx + 1:] if cursor_entry_idx >= 0 else harness_args
         return has_cli_flag(cursor_args, ('-p', '--print'), (), CURSOR_VALUE_FLAGS)
     if kind == 'opencode':
-        return first_subcommand(harness_args, OPENCODE_VALUE_FLAGS) == 'run'
+        sub, sub_idx = first_subcommand_with_index(harness_args, OPENCODE_VALUE_FLAGS)
+        if sub == 'run':
+            return True
+        if sub == 'serve' and sub_idx >= 0:
+            return has_cli_flag(harness_args[sub_idx + 1:], ('--stdio',), (), OPENCODE_SERVE_VALUE_FLAGS)
+        return False
     if kind == 'grok':
         if has_cli_flag(harness_args, ('-p', '--single', '--prompt-file', '--prompt-json'),
                         ('--single=', '--prompt-file=', '--prompt-json='), GROK_VALUE_FLAGS):
             return True
-        return first_subcommand(harness_args, GROK_VALUE_FLAGS) == 'agent'
+        return first_subcommand(harness_args, GROK_VALUE_FLAGS, (), GROK_OPT_VALUE_FLAGS) == 'agent'
     return False
 
 
