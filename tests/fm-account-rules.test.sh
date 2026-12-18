@@ -104,7 +104,7 @@ if [ "\${1:-}" = run ]; then
   if [ -f '$CASE/cswap-profiles.json' ]; then
     root=\$(jq -er --arg n "\$num" '.[\$n]' '$CASE/cswap-profiles.json') || exit 1
   fi
-  if [ "\$num" = "\$(cat '$CASE/cswap-active')" ]; then root='';
+  if [ "\$num" = "\$(cat '$CASE/cswap-active')" ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then root='';
   else
     mkdir -p "\$root"
     [ -e '$CASE/signed-out-'"\$num" ] || printf '{}\n' > "\$root/.credentials.json"
@@ -666,7 +666,9 @@ SH
   assert_contains "$out" "$pin" 'ordinary mismatch must name the pin'
   assert_absent "$CASE/cswap-runs" 'ordinary mismatch must not prepare cswap:2'
 
-  # Non-empty pin refuses active login cswap:1 because cswap:1 runs with CLAUDE_CONFIG_DIR unset.
+  # Explicit session-dir pin agrees with active login cswap:1 via isolated session
+  # profile resolution, while an explicit path pin to ~/.claude still refuses
+  # without preparing cswap:1 (ordinary is the only valid default-login pin).
   mkdir -p "$CASE/sessions/1"
   printf '{}\n' > "$CASE/sessions/1/.credentials.json"
   printf '%s\n' "$CASE/sessions/1" > "$pin"
@@ -675,9 +677,19 @@ SH
     . "$1/bin/fm-worker-account-lib.sh"
     fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
   ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
-  expect_code 1 "$rc" "an explicit path pin must refuse active default login cswap:1: $out"
-  assert_contains "$out" "$pin" 'active-vs-path mismatch must name the pin'
-  assert_absent "$CASE/cswap-runs" 'active-vs-path mismatch must not prepare cswap:1'
+  expect_code 0 "$rc" "an agreeing session-dir pin must allow active login cswap:1: $out"
+  assert_equals "$(printf 'cswap:1\t%s\t' "$CASE/sessions/1")" "$out" \
+    'agreeing session-dir pin for active cswap:1 must stay on its isolated session root'
+
+  printf '%s\n' "$HOME_DIR/user-home/.claude" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:1
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "an explicit ~/.claude path pin must still refuse active default login cswap:1: $out"
+  assert_contains "$out" "$pin" 'explicit default-dir refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'explicit default-dir refusal must not prepare cswap:1'
 
   # Home-wide config/claude-account pin behaves identically for workers.
   rm -f "$pin"
@@ -897,6 +909,209 @@ SH
     fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" andrew-pm "$sm" --secondmate 2>&1); rc=$?
   expect_code 0 "$rc" "fm-spawn with agreeing per-secondmate pin and stored account_override must succeed: $out"
   assert_contains "$out" "account=cswap:2" "fm-spawn should launch on cswap:2"
+
+  # Real-shaped ~/.claude-swap-backup/sessions/2-andrew.a.pain_googlemail.com pin:
+  # rotated OAuth token (offline whoami verdict=unverified, credentialSlot=null,
+  # matching configEmail) AND activeAccountNumber=2 must succeed in both modern
+  # (--prepare-only) and legacy cswap modes, while non-cswap folders, missing
+  # org UUID, duplicate emails, bad verdicts, sentinel-echoing cswap, and forbid
+  # rules all refuse closed before preparing any profile.
+  local real_sess2="$CASE/.claude-swap-backup/sessions/2-andrew.a.pain_googlemail.com"
+  local rot_bin="$CASE/rotated-cswap-bin" rot_mode
+  mkdir -p "$real_sess2" "$rot_bin"
+  printf '{}\n' > "$real_sess2/.credentials.json"
+  cat > "$rot_bin/cswap" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  list)
+    if [ -f '$CASE/rot-org' ]; then
+      printf '{"schemaVersion":1,"activeAccountNumber":2,"accounts":[{"number":1,"email":"a1@example.test","active":false,"usageStatus":"ok"},{"number":2,"email":"andrew.a.pain@googlemail.com","organizationUuid":"org-2","isOrganization":true,"active":true,"usageStatus":"ok"}]}\n'
+    elif [ -f '$CASE/rot-dup-email' ]; then
+      printf '{"schemaVersion":1,"activeAccountNumber":2,"accounts":[{"number":1,"email":"andrew.a.pain@googlemail.com","active":false,"usageStatus":"ok"},{"number":2,"email":"andrew.a.pain@googlemail.com","active":true,"usageStatus":"ok"}]}\n'
+    else
+      printf '{"schemaVersion":1,"activeAccountNumber":2,"accounts":[{"number":1,"email":"a1@example.test","active":false,"usageStatus":"ok"},{"number":2,"email":"andrew.a.pain@googlemail.com","organizationUuid":"","isOrganization":false,"active":true,"usageStatus":"ok"}]}\n'
+    fi
+    exit 0
+    ;;
+  whoami)
+    dir="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+    verdict='unverified'
+    slot='null'
+    org='null'
+    [ ! -f '$CASE/rot-whoami-verdict' ] || verdict=\$(cat '$CASE/rot-whoami-verdict')
+    [ ! -f '$CASE/rot-whoami-slot' ] || slot=\$(cat '$CASE/rot-whoami-slot')
+    [ ! -f '$CASE/rot-whoami-org' ] || org=\$(cat '$CASE/rot-whoami-org')
+    printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":%s,"configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":%s,"verdict":"%s"}\n' \
+      "\$dir" "\$slot" "\$org" "\$verdict"
+    [ "\$verdict" = disagree ] && exit 1
+    exit 0
+    ;;
+  run)
+    if [ "\${2:-}" = --help ]; then
+      if [ -f '$CASE/rot-modern' ]; then
+        printf 'usage: cswap run account\n  --prepare-only --json\n'
+      else
+        echo 'usage: cswap run account --share-history'
+      fi
+      exit 0
+    fi
+    num=\$2
+    printf '%s\n' "\$num" >> '$CASE/cswap-runs'
+    if [ -f '$CASE/rot-echo-sentinel' ]; then
+      if [ -f '$CASE/rot-modern' ]; then
+        jq -cn --arg root "\${CLAUDE_CONFIG_DIR:-}" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
+        exit 0
+      fi
+      shift 2; [ "\${1:-}" = --share-history ] && shift; [ "\${1:-}" = -- ] && shift
+      exec claude "\$@"
+    fi
+    if [ -f '$CASE/rot-modern' ]; then
+      [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ] || exit 2
+      if [ "\$num" = 2 ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
+        root=''
+      else
+        root='$real_sess2'
+      fi
+      jq -cn --arg root "\$root" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
+      exit 0
+    fi
+    shift 2; [ "\${1:-}" = --share-history ] && shift; [ "\${1:-}" = -- ] && shift
+    if [ "\$num" = 2 ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
+      exec claude "\$@"
+    fi
+    CLAUDE_CONFIG_DIR='$real_sess2' exec claude "\$@"
+    ;;
+esac
+exit 2
+SH
+  chmod +x "$rot_bin/cswap"
+  printf '%s\n' "$real_sess2" > "$pin"
+  for rot_mode in modern legacy; do
+    rm -f "$CASE/rot-modern" "$CASE/rot-org" "$CASE/rot-dup-email" \
+      "$CASE/rot-whoami-verdict" "$CASE/rot-whoami-slot" "$CASE/rot-whoami-org" \
+      "$CASE/rot-echo-sentinel" "$CASE/cswap-runs"
+    [ "$rot_mode" != modern ] || : > "$CASE/rot-modern"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 0 "$rc" "active+rotated session pin must succeed ($rot_mode): $out"
+    assert_equals "$(printf 'cswap:2\t%s\t' "$real_sess2")" "$out" \
+      "active+rotated session pin must select the pinned session root ($rot_mode)"
+    assert_equals "2" "$(cat "$CASE/cswap-runs")" \
+      "active+rotated session pin should prepare cswap:2 once ($rot_mode)"
+
+    # Echoing the sentinel CLAUDE_CONFIG_DIR must fail closed.
+    : > "$CASE/rot-echo-sentinel"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 1 "$rc" "sentinel-echoing cswap must fail closed ($rot_mode): $out"
+    assert_contains "$out" "sentinel CLAUDE_CONFIG_DIR" "sentinel refusal should explain the fault ($rot_mode)"
+    rm -f "$CASE/rot-echo-sentinel"
+  done
+
+  # Non-cswap directory with matching email and unverified verdict refuses with ZERO cswap run.
+  : > "$CASE/rot-modern"
+  printf '%s\n' "$other_email_dir" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "non-cswap folder with unverified matching email must refuse: $out"
+  assert_contains "$out" "$pin" 'non-cswap unverified refusal must name the pin'
+  assert_absent "$CASE/cswap-runs" 'non-cswap unverified refusal must not prepare cswap:2'
+
+  # Symlink inside sessions/2-spoof pointing to non-cswap dir also refuses with ZERO cswap run.
+  local spoof_sess="$CASE/.claude-swap-backup/sessions/2-spoof"
+  ln -s "$other_email_dir" "$spoof_sess"
+  printf '%s\n' "$spoof_sess" > "$pin"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "symlink in sessions/2-* targeting non-cswap dir must refuse: $out"
+  assert_absent "$CASE/cswap-runs" 'spoofed symlink refusal must not prepare cswap:2'
+
+  # Org account with missing org UUID under unverified refuses; matching org UUID succeeds.
+  printf '%s\n' "$real_sess2" > "$pin"
+  : > "$CASE/rot-org"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "org account with missing configOrgUuid under unverified must refuse: $out"
+  assert_absent "$CASE/cswap-runs" 'missing org under unverified must not prepare cswap:2'
+  printf '"org-2"\n' > "$CASE/rot-whoami-org"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 0 "$rc" "org account with matching configOrgUuid under unverified must succeed: $out"
+  rm -f "$CASE/rot-org" "$CASE/rot-whoami-org"
+
+  # Duplicate-email non-org slots under unverified refuse with ZERO cswap run.
+  : > "$CASE/rot-dup-email"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "duplicate-email non-org slot under unverified must refuse: $out"
+  assert_absent "$CASE/cswap-runs" 'duplicate-email refusal must not prepare cswap:2'
+  rm -f "$CASE/rot-dup-email"
+
+  # Disagree, keychain_unreadable, and non-empty credentialSlot under unverified refuse closed.
+  local bad_v
+  for bad_v in disagree keychain_unreadable credential_missing api_key; do
+    printf '%s\n' "$bad_v" > "$CASE/rot-whoami-verdict"
+    rm -f "$CASE/cswap-runs"
+    out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+      . "$1/bin/fm-worker-account-lib.sh"
+      fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+    ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+    expect_code 1 "$rc" "whoami verdict $bad_v must refuse closed: $out"
+    assert_absent "$CASE/cswap-runs" "verdict $bad_v must not prepare cswap:2"
+  done
+  rm -f "$CASE/rot-whoami-verdict"
+  printf '"2"\n' > "$CASE/rot-whoami-slot"
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "unverified verdict with non-empty credentialSlot must refuse closed: $out"
+  assert_absent "$CASE/cswap-runs" 'malformed unverified slot must not prepare cswap:2'
+  rm -f "$CASE/rot-whoami-slot"
+
+  # forbid 2 still refuses an agreeing active+rotated pin with ZERO cswap run.
+  write_rules 'forbid 2'
+  rm -f "$CASE/cswap-runs"
+  out=$(HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" bash -c '
+    . "$1/bin/fm-worker-account-lib.sh"
+    fm_worker_account_select claude "$2/config" "" claude "" "andrew-pm" "andrew-pm" cswap:2
+  ' _ "$ROOT_DIR" "$HOME_DIR" 2>&1); rc=$?
+  expect_code 1 "$rc" "forbid 2 must still refuse an agreeing active+rotated pin: $out"
+  assert_contains "$out" "config/account-rules forbids cswap account 2" 'forbid refusal should name account 2'
+  assert_absent "$CASE/cswap-runs" 'forbid refusal must not prepare cswap:2'
+  rm -f "$HOME_DIR/config/account-rules"
+
+  # End-to-end fm-spawn.sh + synthetic pane execution for active=2 + rotated session pin:
+  # the launched Claude worker must actually run under the pinned session store, not ~/.claude.
+  rm -f "$CASE/rot-modern" "$CASE/claude-worker" "$HOME_DIR/state/andrew-pm.meta" "$FAKEBIN/.spawn-window"
+  printf 'account_override=cswap:2\n' > "$HOME_DIR/state/andrew-pm.meta"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$rot_bin:$FAKEBIN" andrew-pm "$sm" --secondmate 2>&1); rc=$?
+  expect_code 0 "$rc" "fm-spawn with active+rotated session pin must succeed: $out"
+  assert_contains "$out" "account=cswap:2" 'fm-spawn should report cswap:2'
+  env -i HOME="$HOME_DIR/user-home" PATH="$rot_bin:$FAKEBIN:$PATH" TERM=xterm \
+    bash -c "$(cat "$CASE/launch.log")" || fail "active+rotated recorded launch failed in synthetic pane"
+  assert_grep "CLAUDE_CONFIG_DIR=$real_sess2" "$CASE/claude-worker" \
+    "when activeAccountNumber=2, the launched worker must still run under the pinned session dir, not ~/.claude"
 
   pass 'an agreeing pin allows its matching explicit cswap account across all checks while mismatches still refuse'
 }

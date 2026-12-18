@@ -3998,18 +3998,23 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] \
     WORKER_ACCOUNT_PROVIDER=
     WORKER_ACCOUNT=${WORKER_ACCOUNT:-$'ordinary\t\t'}
   else
-    WORKER_ACCOUNT_ROOT=$FM_CONTROL_RESUME_CONFIG_DIR
-    case "$WORKER_ACCOUNT_DECLARED" in
-      cswap:*)
-        profile_root=$(fm_account_rules_profile "${WORKER_ACCOUNT_DECLARED#cswap:}" claude) \
-          || profile_root=
-        if [ -z "$profile_root" ] ||
-           ! python3 "$SCRIPT_DIR/fm_path_identity.py" same "$profile_root" "$WORKER_ACCOUNT_ROOT"; then
-          WORKER_ACCOUNT_DECLARED=ordinary
-          WORKER_ACCOUNT_PROVIDER=
-        fi
-        ;;
-    esac
+    if [ -n "$WORKER_ACCOUNT_ROOT" ] \
+       && python3 "$SCRIPT_DIR/fm_path_identity.py" same "$WORKER_ACCOUNT_ROOT" "$FM_CONTROL_RESUME_CONFIG_DIR"; then
+      WORKER_ACCOUNT_ROOT=$FM_CONTROL_RESUME_CONFIG_DIR
+    else
+      WORKER_ACCOUNT_ROOT=$FM_CONTROL_RESUME_CONFIG_DIR
+      case "$WORKER_ACCOUNT_DECLARED" in
+        cswap:*)
+          profile_root=$(fm_account_rules_profile "${WORKER_ACCOUNT_DECLARED#cswap:}" claude session) \
+            || profile_root=
+          if [ -z "$profile_root" ] ||
+             ! python3 "$SCRIPT_DIR/fm_path_identity.py" same "$profile_root" "$WORKER_ACCOUNT_ROOT"; then
+            WORKER_ACCOUNT_DECLARED=ordinary
+            WORKER_ACCOUNT_PROVIDER=
+          fi
+          ;;
+      esac
+    fi
   fi
 fi
 # config/compact-adviser (header): a secondmate-only opt-in naming the key file.
@@ -8467,7 +8472,13 @@ esac
 if [ "$HARNESS" = claude ] && [ "$BACKEND" != t3code ]; then
   claude_command=claude
   case "$WORKER_ACCOUNT_DECLARED" in
-    cswap:*) claude_command="env -u CLAUDE_CONFIG_DIR cswap run ${WORKER_ACCOUNT_DECLARED#cswap:} --share-history --" ;;
+    cswap:*)
+      if [ -n "$WORKER_ACCOUNT_ROOT" ]; then
+        claude_command="cswap run ${WORKER_ACCOUNT_DECLARED#cswap:} --share-history --"
+      else
+        claude_command="env -u CLAUDE_CONFIG_DIR cswap run ${WORKER_ACCOUNT_DECLARED#cswap:} --share-history --"
+      fi
+      ;;
   esac
   LAUNCH=${LAUNCH//__CLAUDEBIN__/$claude_command}
   # Claude's editor parser splits on spaces without shell unquoting. Give it

@@ -296,6 +296,27 @@ _fm_worker_account_identity_matches() {
   return 0
 }
 
+# _fm_worker_account_is_cswap_session_dir <dir> <num>
+# Returns 0 when <dir>'s physical folder is a cswap session profile directory
+# for slot <num> (parent directory `sessions`, basename `<num>` or `<num>-*`).
+# Used only as a read-only pre-filter for rotated-token `whoami` `unverified`
+# results so arbitrary non-cswap folders carrying the same email refuse before
+# any `cswap run` preparation; final agreement still requires exact device/inode
+# identity against `fm_account_rules_profile`.
+_fm_worker_account_is_cswap_session_dir() {
+  local dir=$1 num=$2 canon base parent
+  canon=$(cd -- "$dir" 2>/dev/null && pwd -P) || return 1
+  canon=${canon%/}
+  base=${canon##*/}
+  parent=${canon%/*}
+  parent=${parent##*/}
+  [ "$parent" = sessions ] || return 1
+  case "$base" in
+    "$num" | "${num}-"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # fm_worker_account_pin_matches_cswap_readonly <pin-declared> <pin-root> <num>
 # Read-only pre-check comparing a valid Claude pin against cswap account <num>
 # without invoking `cswap run` (so a disagreeing or unproven pin never prepares
@@ -378,9 +399,9 @@ EOF
     [ -n "$active" ] && [ "$active" = "$num" ] && return 0
     return 1
   fi
-  if [ -n "$active" ] && [ "$active" = "$num" ]; then
-    # cswap launches the active default login with CLAUDE_CONFIG_DIR unset, not
-    # with an explicit CLAUDE_CONFIG_DIR path.
+  # An explicit path pin naming the default ~/.claude directory is never a
+  # cswap session store (and differs from `ordinary` on macOS Keychain hashing).
+  if [ -n "${HOME:-}" ] && fm_worker_account_roots_match "$pin_root" "$HOME/.claude"; then
     return 1
   fi
   if [ "$slot_found" != 1 ]; then
@@ -433,21 +454,39 @@ EOF
 $w_lines
 EOF
   [ "$w_marker" = ok ] || return 1
-  [ "$verdict" = agree ] && [ "$cred_present" = true ] || return 1
+  [ "$cred_present" = true ] || return 1
   if [ -n "$cfg_dir" ] && ! fm_worker_account_roots_match "$pin_root" "$cfg_dir"; then
     return 1
   fi
-  if [ -n "$cred_slot" ]; then
-    case "$cred_slot" in
-      *[!0-9]*) return 1 ;;
-      *)
-        [ "$cred_slot" = "$num" ] && return 3
-        return 1
-        ;;
-    esac
-  fi
-  _fm_worker_account_identity_matches "$cfg_email" "$cfg_org" "$target_email" "$target_org" "$target_is_org" "$same_email_count" && return 3
-  return 1
+  case "$verdict" in
+    agree)
+      if [ -n "$cred_slot" ]; then
+        case "$cred_slot" in
+          *[!0-9]*) return 1 ;;
+          *)
+            [ "$cred_slot" = "$num" ] && return 3
+            return 1
+            ;;
+        esac
+      fi
+      _fm_worker_account_identity_matches "$cfg_email" "$cfg_org" "$target_email" "$target_org" "$target_is_org" "$same_email_count" && return 3
+      return 1
+      ;;
+    unverified)
+      # A live cswap session rotates OAuth tokens in place without syncing back
+      # to backup, so offline `cswap whoami` reports `unverified` with no
+      # credentialSlot while still confirming credentialPresent and config
+      # identity. Require a slot-<num> session directory plus unambiguous
+      # email/org identity so non-cswap directories refuse before preparation.
+      [ -z "$cred_slot" ] || return 1
+      _fm_worker_account_is_cswap_session_dir "$pin_root" "$num" || return 1
+      _fm_worker_account_identity_matches "$cfg_email" "$cfg_org" "$target_email" "$target_org" "$target_is_org" "$same_email_count" && return 3
+      return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 _fm_worker_account_refuse_pinned_err() {  # <pin-path> <account>
@@ -521,7 +560,7 @@ fm_worker_account_refuse_if_pinned() {
       ;;
   esac
   fm_account_rules_forbid_check "$config" "$num" || return 1
-  cswap_root=$(fm_account_rules_profile "$num" "$executable") || return 1
+  cswap_root=$(fm_account_rules_profile "$num" "$executable" session) || return 1
   if fm_worker_account_roots_match "$pin_root" "$cswap_root"; then
     FM_WORKER_ACCOUNT_PIN_PROFILE_READY=1
     FM_WORKER_ACCOUNT_PIN_PROFILE_ROOT=$cswap_root
@@ -1060,12 +1099,20 @@ fm_account_rules_stored_login_refused() {
   [ "$status" = stored_credential_stale ]
 }
 
-# fm_account_rules_profile <num> <claude-executable>
+# fm_account_rules_profile <num> <claude-executable> [session]
 # Prints the Claude config root `cswap run <num>` launches that account on,
-# empty when it is the default login. On failure prints one error, return 1.
+# empty when it is the default login. Passing `session` as the third argument
+# resolves <num>'s isolated session profile even when <num> is currently the
+# active default login, by setting CLAUDE_CONFIG_DIR to an empty probe-local
+# sentinel path that cswap never treats as ~/.claude and that can never equal
+# any caller pin root. On failure prints one error, return 1.
 # A stale stored login is refused before `cswap run`.
 fm_account_rules_profile() {
-  local num=$1 executable=$2 real probe rc name help root
+  local num=$1 executable=$2 mode=${3:-} real probe rc name help root preset=''
+  if [ -n "$mode" ] && [ "$mode" != session ]; then
+    echo "error: fm_account_rules_profile unknown mode '$mode'" >&2
+    return 1
+  fi
   if fm_account_rules_stored_login_refused "$num"; then
     echo "error: config/account-rules chose cswap account $num, but its stored login is refused (usageStatus=stored_credential_stale)" >&2
     return 1
@@ -1079,6 +1126,11 @@ fm_account_rules_profile() {
   for name in TMPDIR USER LOGNAME; do
     [ -z "${!name:-}" ] || clean+=("$name=${!name}")
   done
+  if [ "$mode" = session ]; then
+    preset="$probe/preset"
+    mkdir -p "$preset" || { rm -rf "$probe"; return 1; }
+    clean+=("CLAUDE_CONFIG_DIR=$preset")
+  fi
   # Capability absence alone permits the legacy interception. A broken help
   # command, failed preparation or malformed response must never fall back.
   help=$(fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" cswap run --help 2>&1 </dev/null)
@@ -1121,6 +1173,13 @@ fm_account_rules_profile() {
       fm_run_timed "$FM_ACCOUNT_RULES_CSWAP_SECONDS" "${clean[@]}" "PATH=$probe:${PATH:-}" cswap run "$num" --share-history -- \
         >/dev/null 2>"$probe/err" </dev/null
       rc=$?
+    fi
+  fi
+  if [ "$rc" -eq 0 ] && [ "$mode" = session ] && [ -f "$probe/root" ]; then
+    root=$(cat "$probe/root")
+    if [ -n "$root" ] && fm_worker_account_roots_match "$root" "$preset"; then
+      echo 'cswap run echoed sentinel CLAUDE_CONFIG_DIR instead of resolving a session profile' > "$probe/err"
+      rc=1
     fi
   fi
   if [ "$rc" -ne 0 ] || [ ! -f "$probe/root" ]; then
