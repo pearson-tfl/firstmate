@@ -986,18 +986,22 @@ fm_backend_orca_local_agent_in() {  # <dir>
 # non-interactive print/batch/subcommand/helper invocation rather than an
 # interactive seat TUI eligible to receive a terminal doorbell.
 # Prefers exact NUL-delimited /proc/<pid>/cmdline argv tokens when readable so
-# quoted prompt text cannot look like a flag; falls back to flattened args.
+# quoted prompt text cannot look like a flag; on non-/proc platforms (macOS),
+# flattened ps args stop scanning once an interactive prompt flag (-i /
+# --prompt-interactive) is reached so prompt words like "--print" are never
+# misread as non-interactive flags.
 fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
   local comm=${1##*/} args=$2 pid=${3:-} argv0 base kind='' tok
   local -a argv=()
-  local i=1 argc=0 skip_next=0 seen_pos=0 prev_mode=0
+  local i=1 argc=0 from_proc=0 skip_next=0 seen_pos=0 prev_mode=0
   comm=${comm#-}
   if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
     while IFS= read -r -d '' tok || [ -n "$tok" ]; do
       argv+=("$tok")
     done < "/proc/$pid/cmdline" 2>/dev/null || argv=()
+    [ "${#argv[@]}" -eq 0 ] || from_proc=1
   fi
-  if [ "${#argv[@]}" -gt 0 ]; then
+  if [ "$from_proc" -eq 1 ]; then
     argv0=${argv[0]}
   else
     argv0=${args%%[[:space:]]*}
@@ -1039,7 +1043,17 @@ fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
           -p|-p=*|--print|--print=*|--prompt|--prompt=*|--bg-updater|--bg-updater=*|--hub|-h|--help|--version)
             return 0
             ;;
-          -i|--prompt-interactive|--model|--effort|--mode|--conversation|-r|--resume|--project|--add-dir|--agent|--log-file|--settings|--hub-port|--input-format|--output-format|--json-schema|--print-timeout)
+          -i|--prompt-interactive)
+            # Without /proc argv boundaries (macOS), multi-word interactive
+            # prompt text flattens into space-separated tokens that could match
+            # flag names; treat the session as interactive once reached.
+            [ "$from_proc" -eq 1 ] || return 1
+            skip_next=1
+            ;;
+          -i=*|--prompt-interactive=*)
+            [ "$from_proc" -eq 1 ] || return 1
+            ;;
+          --model|--effort|--mode|--conversation|-r|--resume|--project|--add-dir|--agent|--log-file|--settings|--hub-port|--input-format|--output-format|--json-schema|--print-timeout)
             skip_next=1
             ;;
           -*) ;;
@@ -1106,7 +1120,7 @@ fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
           -h|--help|-V|--version)
             return 0
             ;;
-          -c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir)
+          -c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-C|--cd|--add-dir|-a|--ask-for-approval)
             skip_next=1
             ;;
           -*) ;;
@@ -1114,7 +1128,7 @@ fm_backend_orca_is_noninteractive_agent() {  # <comm> <args> [pid]
             if [ "$seen_pos" -eq 0 ]; then
               seen_pos=1
               case "$tok" in
-                exec|login|logout|mcp|completion|features|help)
+                e|exec|review|login|logout|mcp|plugin|app-server|remote-control|completion|update|doctor|sandbox|debug|queue|archive|delete|migrate-rollouts|migrate-nfs-db|unarchive|exec-server|features|help)
                   return 0
                   ;;
               esac

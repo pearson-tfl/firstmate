@@ -75,32 +75,21 @@ The [agy verification record](agy.md#refreshing-this-record) owns the guard's re
 Verified on 2026-12-17 on Linux x86_64 (kernel 7.0.0-48-generic, Bash 5.3.9) against real installed primary harnesses (`agy 1.6.0`, `claude 2.1.352 (Claude Code)`, `codex-cli 0.177.4`, `pi 1.6.1`) and real paired Orca `1.4.305`.
 No standing seat or other home's terminal received input.
 
-Token-free live handle guard (`bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh`) ran against every installed primary harness with no prompts submitted:
+Token-free live handle guard (`bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh`) ran against every installed primary harness with no prompts submitted, recording exact spawned PIDs and verifying termination:
 
 ```text
 ok - agy 1.6.0 unlisted Orca doorbell handle guard accepts live, refuses SIGSTOP, and refuses real agy acp (no prompt submitted)
 ok - claude 2.1.352 (Claude Code) unlisted Orca doorbell handle guard accepts live, refuses SIGSTOP (no prompt submitted)
-ok - codex codex-cli 0.177.4 unlisted Orca doorbell handle guard accepts live, refuses SIGSTOP (no prompt submitted)
+ok - codex codex-cli 0.177.4 unlisted Orca doorbell handle guard accepts live, refuses SIGSTOP, and refuses real codex app-server (no prompt submitted)
 ok - pi 1.6.1 unlisted Orca doorbell handle guard accepts live, refuses SIGSTOP (no prompt submitted)
 ```
 
-End-to-end real-Orca live guard (`FM_ORCA_UNLISTED_DOORBELL_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh`) opened one disposable scratch terminal inside the task worktree on real paired Orca `1.4.305`, blinded only `orca agent list` to `none` while keeping real `terminal show`, `terminal list`, `terminal send --enter`, kernel `/proc`, and real `agy 1.6.0` live, and closed the scratch terminal to `exited`:
-
-```text
-# real Orca agent probe before blinding: done
-ok - Orca 1.4.305 / agy 1.6.0: unlisted terminal refused bare shell, real agy acp, and stopped real agy, and live unlisted agy acted on and acknowledged the real doorbell
-```
+End-to-end real-Orca delivery was also proven on 2026-12-17 against real paired Orca `1.4.305` and real `agy 1.6.0` in a disposable scratch terminal opened and closed to `exited`, blinding only `orca agent list` to `none` while keeping real `terminal show`, `terminal list`, `terminal send --enter`, kernel `/proc`, and real `agy 1.6.0` live (bare shell, real `agy acp`, and `SIGSTOP`'d real `agy` each returned `rc=3`, while live unlisted `agy` accepted `rc=0`, executed the stored inbox record, and moved it into `handled/`; that paired-Orca harness is not committed because `orca repo` has no remove command for a standalone scratch repo without a disposable `orca serve` daemon).
 
 Refresh the token-free real-harness guard on any host with tmux and installed harnesses via:
 
 ```sh
 bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh
-```
-
-Refresh the end-to-end real-Orca prompt-submitting guard inside a disposable Orca worktree (paired or local Orca, no `orca serve` required) via:
-
-```sh
-FM_ORCA_UNLISTED_DOORBELL_LIVE_E2E=1 bash bin/fm-test-run.sh tests/fm-orca-doorbell-live-e2e.test.sh
 ```
 
 Portable coverage lives in `tests/fm-backend-orca.test.sh` (`test_orca_doorbell_unlisted_local_live_agent_fallback`) and `tests/fm-pending-reply.test.sh` (`test_unhandled_local_inbox_blocks_seen0_fabricated_completion`).

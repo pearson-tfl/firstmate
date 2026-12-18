@@ -321,21 +321,35 @@ fm_worker_account_pin_matches_cswap_readonly() {
   same_email_count=0
   if [ -n "$list" ]; then
     list_lines=$(printf '%s\n' "$list" | jq -r --argjson n "$num" '
+      def opt_clean_str:
+        if . == null then ""
+        elif type == "string" and ((explode | any(. < 32 or . == 127)) | not) then .
+        else error("invalid string")
+        end;
+      def opt_pos_int:
+        if . == null then ""
+        elif (type == "number") and (. == floor) and (. >= 1) then tostring
+        else error("invalid int")
+        end;
+      def opt_bool:
+        if . == null then "false"
+        elif type == "boolean" then tostring
+        else error("invalid bool")
+        end;
       select(type == "object" and .schemaVersion == 1)
-      | (if (.activeAccountNumber | type) == "number" and (.activeAccountNumber == (.activeAccountNumber | floor)) and .activeAccountNumber >= 1
-         then (.activeAccountNumber | tostring) else "" end) as $a
+      | (.activeAccountNumber | opt_pos_int) as $a
       | if (.accounts | type) == "array" then
           ((.accounts | map(select(type == "object" and .number == $n)) | .[0]) // null) as $m
           | if $m == null then ["ok", $a, "0", "", "", "false", "0"]
             else
-              ((if ($m.email | type) == "string" then $m.email else "" end) | ascii_downcase) as $em
-              | (if ($m.organizationUuid | type) == "string" then $m.organizationUuid else "" end) as $org
-              | (.accounts | map(select(type == "object" and ((if (.email | type) == "string" then .email else "" end) | ascii_downcase) == $em and $em != "")) | length | tostring) as $cnt
-              | ["ok", $a, "1", $em, $org, (if $m.isOrganization == true then "true" else "false" end), $cnt]
+              (($m.email | opt_clean_str) | ascii_downcase) as $em
+              | ($m.organizationUuid | opt_clean_str) as $org
+              | ($m.isOrganization | opt_bool) as $is_org
+              | (.accounts | map(select(type == "object" and (.email | type) == "string" and ((.email | ascii_downcase) == $em) and $em != "")) | length | tostring) as $cnt
+              | ["ok", $a, "1", $em, $org, $is_org, $cnt]
             end
         else ["ok", $a, "unknown", "", "", "false", "0"]
         end
-      | map(tostring | gsub("[\r\n]"; ""))
       | join("\n")
     ' 2>/dev/null) || list_lines=
     if [ -n "$list_lines" ]; then
@@ -378,17 +392,32 @@ EOF
     return 1
   fi
   w_lines=$(printf '%s\n' "$whoami_out" | jq -r '
+    def opt_clean_str:
+      if . == null then ""
+      elif type == "string" and ((explode | any(. < 32 or . == 127)) | not) then .
+      else error("invalid string")
+      end;
+    def opt_slot:
+      if . == null then ""
+      elif type == "string" then opt_clean_str
+      elif (type == "number") and (. == floor) and (. >= 1) then tostring
+      else error("invalid slot")
+      end;
+    def opt_bool:
+      if . == null then "false"
+      elif type == "boolean" then tostring
+      else error("invalid bool")
+      end;
     select(type == "object" and .schemaVersion == 1)
     | [
         "ok",
-        (if (.verdict | type) == "string" then .verdict else "" end),
-        (if .credentialPresent == true then "true" else "false" end),
-        (if (.credentialSlot | type) == "string" or (.credentialSlot | type) == "number" then (.credentialSlot | tostring) else "" end),
-        (if (.configDir | type) == "string" then .configDir else "" end),
-        ((if (.configEmail | type) == "string" then .configEmail else "" end) | ascii_downcase),
-        (if (.configOrgUuid | type) == "string" then .configOrgUuid else "" end)
+        (.verdict | opt_clean_str),
+        (.credentialPresent | opt_bool),
+        (.credentialSlot | opt_slot),
+        (.configDir | opt_clean_str),
+        ((.configEmail | opt_clean_str) | ascii_downcase),
+        (.configOrgUuid | opt_clean_str)
       ]
-    | map(tostring | gsub("[\r\n]"; ""))
     | join("\n")
   ' 2>/dev/null) || w_lines=
   [ -n "$w_lines" ] || return 1
