@@ -3251,16 +3251,15 @@ Some built-in sources carry the captain's answer to a captain-held task, and wha
 - An unbound built-in source, a built-in adapter without the corresponding command, and a failure on either side all leave the capture untouched and still announced.
 - External binding responses never enter either authority-bearing intake.
 
-**Machine-wide source ownership**
+**Source ownership**
 
-Ownership is machine-wide per canonical source by default, because separate homes can share one underlying source store.
+Ownership is machine-wide per canonical source by default, because separate homes can share one underlying source store; the `bin/fm-procevent.sh` header owns the `home-scoped` adapter exception, pre-upgrade legacy-claim recognition, and `list` foreign-owner reporting contract.
 
-- Claims live under `$XDG_STATE_HOME/firstmate/procevent-claims` (override with `FM_PROCEVENT_CLAIM_ROOT`).
-- A built-in adapter that exits 0 for `bin/fm-procevent-<adapter>.sh home-scoped` instead scopes its claims and source locks to each home's `state/procevent/claims`, so non-destructive per-home sources (such as `remote-reply`) do not contend across homes; pre-upgrade own-home claims in the machine-wide root remain recognized for that home until retired or replaced, while foreign claims there do not block another home.
+- Machine-wide claims live under `$XDG_STATE_HOME/firstmate/procevent-claims` (override with `FM_PROCEVENT_CLAIM_ROOT`), while `home-scoped` built-in adapters such as `remote-reply` store their claims under each home's `state/procevent/claims`.
 - Each claim binds its caller-reported home and runner PID to a process identity, unique claim generation, exact registration-file generation, and resolved state-root identity.
 - Registration, acquisition, replacement, retirement, and generation-bound release are serialized at that source's claim boundary.
 - A live identity-matched owner is never displaced, and release removes only the exact generation the caller acquired.
-- `bin/fm-procevent.sh list` reports `live` only when this home owns the live claim; when another home owns it, `list` prints `other:<home>` (or `other:<state>` when two distinct state roots share `FM_HOME`) rather than bare `live`.
+- `bin/fm-procevent.sh list` reports `live` only when this home owns the live claim, naming the owning home instead when another home holds it.
 
 **Prove ownership before stopping a runner**
 

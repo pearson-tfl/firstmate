@@ -5260,4 +5260,30 @@ FM_HOME="$HF_OWN" FM_STATE_OVERRIDE="$HF_ALT_STATE" \
   "$ROOT/bin/fm-procevent.sh" retire foreign-list-src >/dev/null
 pass "list names the owning home for foreign claims and reconcile does not mistake them for local ownership"
 
+# --- unsafe home-scoped claim entries refuse sweep preflight and sweep ------
+HBAD_SWEEP="$TMP_ROOT/hbad-sweep"
+new_home "$HBAD_SWEEP"
+mkdir -p "$HBAD_SWEEP/state/procevent/claims"
+ln -s "$TMP_ROOT/nonexistent-claim-target" "$HBAD_SWEEP/state/procevent/claims/bad-home.claim"
+bad_pre_rc=0
+bad_pre_out=$(pe "$HBAD_SWEEP" sweep-home --preflight 2>&1) || bad_pre_rc=$?
+[ "$bad_pre_rc" -ne 0 ] || fail "sweep-home --preflight accepted a dangling home claim symlink: $bad_pre_out"
+assert_contains "$bad_pre_out" "home sweep preflight failed" \
+  "dangling home claim symlink preflight did not explain refusal: $bad_pre_out"
+bad_sw_rc=0
+bad_sw_out=$(pe "$HBAD_SWEEP" sweep-home 2>&1) || bad_sw_rc=$?
+[ "$bad_sw_rc" -ne 0 ] || fail "sweep-home succeeded with a dangling home claim symlink: $bad_sw_out"
+[ -L "$HBAD_SWEEP/state/procevent/claims/bad-home.claim" ] \
+  || fail "refused sweep-home removed the dangling home claim symlink"
+rm -f -- "$HBAD_SWEEP/state/procevent/claims/bad-home.claim"
+mkdir -p "$HBAD_SWEEP/state/procevent/claims/bad-home.claim"
+bad_dir_rc=0
+bad_dir_out=$(pe "$HBAD_SWEEP" sweep-home --preflight 2>&1) || bad_dir_rc=$?
+[ "$bad_dir_rc" -ne 0 ] || fail "sweep-home --preflight accepted a directory home claim: $bad_dir_out"
+rmdir "$HBAD_SWEEP/state/procevent/claims/bad-home.claim"
+clean_sw_out=$(pe "$HBAD_SWEEP" sweep-home)
+assert_contains "$clean_sw_out" "swept: attempted=0" \
+  "clean home sweep failed after removing unsafe home claim entry: $clean_sw_out"
+pass "unsafe home-scoped claim entries fail sweep preflight and sweep closed"
+
 printf '\nall procevent tests passed\n'

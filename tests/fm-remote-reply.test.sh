@@ -1635,4 +1635,38 @@ leg_a_after=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" list \
 two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" retire "$LEG_SID" >/dev/null
 pass "upgraded parents coexist with pre-upgrade machine-wide remote-reply claims and retire them cleanly"
 
+# An unreadable/corrupt legacy machine-wide claim cannot prove foreign ownership,
+# so a home-scoped source must fail closed across list, reconcile, start, and retire.
+two_parent_env "$LEG_A" "$ADAPTER" arm legmate >/dev/null
+printf 'truncated-legacy-claim\n' > "$CLAIMS/$LEG_SID.claim"
+chmod 600 "$CLAIMS/$LEG_SID.claim"
+corrupt_list=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" list \
+  | awk -v id="$LEG_SID" 'NR > 1 && $1 == id { print $3; exit }')
+[ "$corrupt_list" = uncertain ] \
+  || fail "corrupt legacy claim did not report uncertain in list: $corrupt_list"
+corrupt_rec=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" reconcile)
+assert_contains "$corrupt_rec" "started=0" \
+  "reconcile launched beside an unreadable legacy claim: $corrupt_rec"
+assert_contains "$corrupt_rec" "uncertain=1" \
+  "reconcile did not count an unreadable legacy claim as uncertain: $corrupt_rec"
+assert_absent "$LEG_A/state/procevent/claims/$LEG_SID.claim" \
+  "reconcile created a home-scoped claim beside an unreadable legacy claim"
+corrupt_start_rc=0
+corrupt_start_out=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" start "$LEG_SID" 2>&1) || corrupt_start_rc=$?
+[ "$corrupt_start_rc" -ne 0 ] \
+  || fail "start succeeded beside an unreadable legacy claim: $corrupt_start_out"
+assert_contains "$corrupt_start_out" "cannot safely read or displace legacy source ownership" \
+  "start did not explain refusal on an unreadable legacy claim: $corrupt_start_out"
+corrupt_retire_rc=0
+corrupt_retire_out=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" retire "$LEG_SID" 2>&1) || corrupt_retire_rc=$?
+[ "$corrupt_retire_rc" -ne 0 ] \
+  || fail "retire succeeded beside an unreadable legacy claim: $corrupt_retire_out"
+assert_contains "$corrupt_retire_out" "cannot safely read source ownership" \
+  "retire did not explain refusal on an unreadable legacy claim: $corrupt_retire_out"
+assert_present "$LEG_A/state/procevent/$LEG_SID.source" \
+  "refused retire removed the registration beside an unreadable legacy claim"
+rm -f -- "$CLAIMS/$LEG_SID.claim"
+two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" retire "$LEG_SID" >/dev/null
+pass "unreadable legacy machine-wide claims fail closed across list, reconcile, start, and retire"
+
 echo "ALL TESTS PASSED"

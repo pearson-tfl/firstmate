@@ -469,12 +469,14 @@ source_is_home_scoped() {  # <source-id>
 }
 
 # Inspect a pre-upgrade machine-wide claim for a home-scoped source owned by
-# THIS home. Ignores absent claims and claims owned by any other home.
+# THIS home. Ignores absent claims and claims proved to belong to another home.
+# An unreadable, corrupt, or non-regular legacy claim cannot prove foreign
+# ownership, so it fails closed as uncertain (state 2, return 0).
 # Caller must NOT hold the home-scoped lock (global order: machine-wide first).
 # Mode `reclaim` cleans up a provably dead own-home legacy claim and returns 1;
 # mode `readonly` reports no active claim (return 1) for a dead claim without
 # modifying it. Returns 0 when an active, stranded, terminal, or uncertain
-# own-home legacy claim stands, populating LEGACY_OWN_CLAIM_*.
+# legacy claim stands, populating LEGACY_OWN_CLAIM_*.
 LEGACY_OWN_CLAIM_STATE=1
 LEGACY_OWN_CLAIM_UNDISPLACEABLE=0
 LEGACY_OWN_CLAIM_HOME=
@@ -494,19 +496,25 @@ legacy_own_claim_check() {  # <source-id> <readonly|reclaim>
   [ "$(fm_procevent_home_claim_root "$STATE")" != "$FM_PROCEVENT_ACTIVE_CLAIM_ROOT" ] || return 1
   claim_path=$(fm_procevent_claim_path "$id")
   [ -e "$claim_path" ] || [ -L "$claim_path" ] || return 1
-  fm_procevent_source_lock_acquire "$id" || return 1
+  if ! fm_procevent_source_lock_acquire "$id"; then
+    LEGACY_OWN_CLAIM_STATE=2
+    return 0
+  fi
   if [ ! -e "$claim_path" ] && [ ! -L "$claim_path" ]; then
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
+  if ! fm_procevent_claim_load_locked "$id" 2>/dev/null; then
+    LEGACY_OWN_CLAIM_STATE=2
+    fm_procevent_source_lock_release "$id"
+    return 0
+  fi
+  if ! fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
     fm_procevent_source_lock_release "$id"
     return 1
   fi
   fm_procevent_claim_state_locked "$id"
   state=$?
-  # An unreadable machine-wide claim cannot prove which home owns it, so leave
-  # it alone rather than attributing another home's claim to this home.
-  if [ "$state" -eq 2 ] || ! fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
-    fm_procevent_source_lock_release "$id"
-    return 1
-  fi
   LEGACY_OWN_CLAIM_STATE=$state
   LEGACY_OWN_CLAIM_HOME=$FM_PROCEVENT_CLAIM_HOME
   LEGACY_OWN_CLAIM_PID=$FM_PROCEVENT_CLAIM_PID
@@ -681,37 +689,60 @@ extension_registration_replacement_safe_locked() {  # <source-id>
 }
 
 # Acquire/release source locks across machine and home claim roots in a single
-# global order (machine before home, release in reverse) and never double-lock
-# if both paths resolve to the same directory.
-acquire_scoped_source_locks() {  # <source-id> <machine-root> <home-root> <lock-machine> <lock-home>
-  local id=$1 machine_root=$2 home_root=$3 lock_machine=$4 lock_home=$5
+# global order (machine before home, release in reverse), storing the acquired
+# lock context so callers release with one parameterless call and never
+# double-lock when both roots resolve to the same directory.
+SCOPED_LOCK_ID=
+SCOPED_LOCK_MACHINE_ROOT=
+SCOPED_LOCK_HOME_ROOT=
+SCOPED_LOCK_MACHINE=0
+SCOPED_LOCK_HOME=0
+acquire_scoped_source_locks() {  # <source-id> <lock-machine> <lock-home>
+  local id=$1 lock_machine=$2 lock_home=$3 machine_root home_root
   local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  if [ "$home_root" = "$machine_root" ] && [ "$lock_home" -eq 1 ]; then
+    lock_machine=1
+    lock_home=0
+  fi
+  SCOPED_LOCK_ID=$id
+  SCOPED_LOCK_MACHINE_ROOT=$machine_root
+  SCOPED_LOCK_HOME_ROOT=$home_root
+  SCOPED_LOCK_MACHINE=0
+  SCOPED_LOCK_HOME=0
   if [ "$lock_machine" -eq 1 ]; then
     FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
     fm_procevent_source_lock_acquire "$id" || return 1
+    SCOPED_LOCK_MACHINE=1
   fi
-  if [ "$lock_home" -eq 1 ] && [ "$home_root" != "$machine_root" ]; then
+  if [ "$lock_home" -eq 1 ]; then
     FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root
     if ! fm_procevent_source_lock_acquire "$id"; then
-      [ "$lock_machine" -eq 0 ] || FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root fm_procevent_source_lock_release "$id"
+      release_scoped_source_locks
       return 1
     fi
+    SCOPED_LOCK_HOME=1
   fi
   return 0
 }
 
-release_scoped_source_locks() {  # <source-id> <machine-root> <home-root> <lock-machine> <lock-home>
-  local id=$1 machine_root=$2 home_root=$3 lock_machine=$4 lock_home=$5
-  if [ "$lock_home" -eq 1 ] && [ "$home_root" != "$machine_root" ]; then
-    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root fm_procevent_source_lock_release "$id"
+release_scoped_source_locks() {
+  if [ "$SCOPED_LOCK_HOME" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$SCOPED_LOCK_HOME_ROOT fm_procevent_source_lock_release "$SCOPED_LOCK_ID"
   fi
-  if [ "$lock_machine" -eq 1 ]; then
-    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root fm_procevent_source_lock_release "$id"
+  if [ "$SCOPED_LOCK_MACHINE" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$SCOPED_LOCK_MACHINE_ROOT fm_procevent_source_lock_release "$SCOPED_LOCK_ID"
   fi
+  SCOPED_LOCK_ID=
+  SCOPED_LOCK_MACHINE_ROOT=
+  SCOPED_LOCK_HOME_ROOT=
+  SCOPED_LOCK_MACHINE=0
+  SCOPED_LOCK_HOME=0
 }
 
 cmd_register() {
-  local adapter=${1-} id=${2-} sep=${3-} owner_task='' existing_adapter='' machine_root home_root target_root
+  local adapter=${1-} id=${2-} sep=${3-} owner_task='' existing_adapter='' target_root
   local lock_machine=0 lock_home=0 ext_state=1
   local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   shift 3 2>/dev/null || usage
@@ -725,49 +756,42 @@ cmd_register() {
   done
   [ -f "$(adapter_script "$adapter")" ] || die "no installed adapter for: $adapter"
   state_root_bind create || die "cannot safely prepare the process-event state root"
-  machine_root=$(fm_procevent_machine_claim_root)
-  home_root=$(fm_procevent_home_claim_root "$STATE")
   target_root=$(claim_root_for_adapter "$adapter")
   existing_adapter=$(read_adapter "$id" 2>/dev/null || true)
-  if [ "$target_root" = "$machine_root" ] \
+  if ! adapter_home_scoped "$adapter" \
     || { [ -n "$existing_adapter" ] && ! adapter_home_scoped "$existing_adapter"; }; then
     lock_machine=1
   fi
-  if [ "$target_root" = "$home_root" ] \
+  if adapter_home_scoped "$adapter" \
     || { [ -n "$existing_adapter" ] && adapter_home_scoped "$existing_adapter"; }; then
     lock_home=1
   fi
-  if [ "$home_root" = "$machine_root" ] && [ "$lock_home" -eq 1 ]; then
-    lock_machine=1
-    lock_home=0
-  fi
-  acquire_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home" \
-    || die "cannot lock the source"
+  acquire_scoped_source_locks "$id" "$lock_machine" "$lock_home" || die "cannot lock the source"
   if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
     owner_task=$(source_owner_task "$id")
-    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+    release_scoped_source_locks
     die "cannot arm task-owned Lavish source $id owned by task $owner_task; steer that task to re-arm its board"
   fi
-  if [ "$lock_machine" -eq 1 ]; then
-    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
+  if [ "$SCOPED_LOCK_MACHINE" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$SCOPED_LOCK_MACHINE_ROOT
     if ! extension_registration_replacement_safe_locked "$id"; then
-      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      release_scoped_source_locks
       die "cannot replace extension registration while its prior runner remains active: $id"
     fi
   elif [ -e "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
     fm_procevent_extension_registration_load_locked "$STATE" "$id"
     ext_state=$?
     if [ "$ext_state" -ne 1 ]; then
-      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      release_scoped_source_locks
       die "cannot replace extension registration while its prior runner remains active: $id"
     fi
   fi
   FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$target_root
   if ! fm_procevent_registration_publish_locked "$STATE" "$adapter" "$id" "$@"; then
-    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+    release_scoped_source_locks
     die "cannot publish the registration"
   fi
-  release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+  release_scoped_source_locks
   owner_lease_refresh
   printf 'registered: %s (%s)\n' "$id" "$adapter"
 }
@@ -1233,6 +1257,8 @@ cmd_start() {
   peek_adapter=$(read_adapter "$id" 2>/dev/null || true)
   if adapter_home_scoped "$peek_adapter"; then
     if legacy_own_claim_check "$id" reclaim; then
+      [ "$LEGACY_OWN_CLAIM_STATE" -eq 0 ] \
+        || die "cannot safely read or displace legacy source ownership: $id"
       printf 'already owned: %s\n' "$id"
       exit 0
     fi
@@ -1256,6 +1282,8 @@ cmd_start() {
     fm_procevent_source_lock_release "$id"
     if adapter_home_scoped "$adapter"; then
       if legacy_own_claim_check "$id" reclaim; then
+        [ "$LEGACY_OWN_CLAIM_STATE" -eq 0 ] \
+          || die "cannot safely read or displace legacy source ownership: $id"
         printf 'already owned: %s\n' "$id"
         exit 0
       fi
@@ -2533,14 +2561,13 @@ cmd_handled() {
 # Stop and reclaim a claim in the active claim root when owned by this home.
 # Caller holds the source lock for that root. Sets RETIRE_CLAIM_ERROR on failure.
 RETIRE_CLAIM_ERROR=
-retire_claim_in_active_root_locked() {  # <source-id> <extension-binding-digest> <allow-unreadable-foreign>
-  local id=$1 extension_binding_digest=$2 allow_unreadable_foreign=$3
+retire_claim_in_active_root_locked() {  # <source-id> <extension-binding-digest>
+  local id=$1 extension_binding_digest=$2
   local owner pid token identity stop_state claim_path
   RETIRE_CLAIM_ERROR=
   claim_path=$(fm_procevent_claim_path "$id")
-  if [ -e "$claim_path" ]; then
+  if [ -e "$claim_path" ] || [ -L "$claim_path" ]; then
     if ! fm_procevent_claim_load_locked "$id" 2>/dev/null; then
-      [ "$allow_unreadable_foreign" = 1 ] && return 0
       RETIRE_CLAIM_ERROR="cannot safely read source ownership: $id"
       return 1
     fi
@@ -2576,7 +2603,7 @@ retire_claim_in_active_root_locked() {  # <source-id> <extension-binding-digest>
 
 cmd_retire() {
   local id=${1-} condition=${2-} adapter='' sep='' expected_owner='' owner_state
-  local extension_binding_digest='' round_owner='' machine_root home_root home_scoped=0
+  local extension_binding_digest='' round_owner='' machine_root home_root
   local lock_machine=0 lock_home=0
   local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
@@ -2602,7 +2629,6 @@ cmd_retire() {
   machine_root=$(fm_procevent_machine_claim_root)
   home_root=$(fm_procevent_home_claim_root "$STATE")
   if source_is_home_scoped "$id" || [ -e "$home_root/$id.claim" ] || [ -L "$home_root/$id.claim" ]; then
-    home_scoped=1
     lock_home=1
     if [ -e "$machine_root/$id.claim" ] || [ -L "$machine_root/$id.claim" ]; then
       lock_machine=1
@@ -2610,15 +2636,10 @@ cmd_retire() {
   else
     lock_machine=1
   fi
-  if [ "$home_root" = "$machine_root" ] && [ "$lock_home" -eq 1 ]; then
-    lock_machine=1
-    lock_home=0
-  fi
-  acquire_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home" \
-    || die "cannot lock source: $id"
+  acquire_scoped_source_locks "$id" "$lock_machine" "$lock_home" || die "cannot lock source: $id"
   if source_retirement_blocked_locked "$id"; then
     round_owner=$(source_owner_task "$id")
-    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+    release_scoped_source_locks
     die "cannot retire task-owned source $id while a captured round for task $round_owner is unacknowledged; acknowledge it with bin/fm-procevent.sh handled $id <sequence>"
   fi
   if [ -e "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
@@ -2627,23 +2648,23 @@ cmd_retire() {
       owner_state=$?
       case "$owner_state" in
         0)
-          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+          release_scoped_source_locks
           die "extension registration requires its exact --if-owner token: $id"
           ;;
         2)
-          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+          release_scoped_source_locks
           die "cannot safely read extension registration ownership: $id"
           ;;
       esac
     fi
     case "$condition" in
       --if-absent)
-        release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+        release_scoped_source_locks
         die "source registration does not match the expected owner: $id"
         ;;
       --if-matches)
         if ! fm_procevent_registration_matches_locked "$STATE" "$adapter" "$id" "$@"; then
-          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+          release_scoped_source_locks
           die "source registration does not match the expected owner: $id"
         fi
         ;;
@@ -2652,7 +2673,7 @@ cmd_retire() {
         owner_state=$?
         if [ "$owner_state" -ne 0 ] \
           || [ "$FM_PROCEVENT_EXTENSION_REGISTRATION_TOKEN" != "$expected_owner" ]; then
-          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+          release_scoped_source_locks
           die "source registration does not match the expected owner: $id"
         fi
         extension_binding_digest=$FM_PROCEVENT_EXTENSION_BINDING_DIGEST
@@ -2661,20 +2682,20 @@ cmd_retire() {
   elif [ "$condition" = --if-owner ] \
     && { [ -e "$machine_root/$id.claim" ] || [ -L "$machine_root/$id.claim" ] \
       || [ -e "$home_root/$id.claim" ] || [ -L "$home_root/$id.claim" ]; }; then
-    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+    release_scoped_source_locks
     die "source owner cannot be proved after its registration disappeared: $id"
   fi
-  if [ "$lock_home" -eq 1 ]; then
-    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root
-    if ! retire_claim_in_active_root_locked "$id" "" 0; then
-      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+  if [ "$SCOPED_LOCK_HOME" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$SCOPED_LOCK_HOME_ROOT
+    if ! retire_claim_in_active_root_locked "$id" ""; then
+      release_scoped_source_locks
       die "$RETIRE_CLAIM_ERROR"
     fi
   fi
-  if [ "$lock_machine" -eq 1 ]; then
-    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
-    if ! retire_claim_in_active_root_locked "$id" "$extension_binding_digest" "$home_scoped"; then
-      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+  if [ "$SCOPED_LOCK_MACHINE" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$SCOPED_LOCK_MACHINE_ROOT
+    if ! retire_claim_in_active_root_locked "$id" "$extension_binding_digest"; then
+      release_scoped_source_locks
       die "$RETIRE_CLAIM_ERROR"
     fi
   fi
@@ -2684,7 +2705,7 @@ cmd_retire() {
   rm -f -- "$(launch_failed_file "$id")"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
-  release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+  release_scoped_source_locks
   # A retired source produces no further answer, so drop any decision binding it
   # carried. Generic and idempotent: the binding owner is asked to forget this
   # source id, and an unbound source is unaffected.
@@ -2705,7 +2726,10 @@ sweep_relevant_claims_in_root() {  # <claim-root>
   local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
   [ -d "$root" ] || return 1
   for path in "$root"/*.claim; do
-    [ -f "$path" ] && [ ! -L "$path" ] || continue
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    if [ ! -f "$path" ] || [ -L "$path" ]; then
+      return 0
+    fi
     owner=${path##*/}; owner=${owner%.claim}
     fm_procevent_source_id_valid "$owner" || return 0
     fm_procevent_source_lock_acquire "$owner" || return 0
@@ -2803,7 +2827,11 @@ sweep_collect_claims_in_root() {  # <claim-root>
   local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
   [ -d "$root" ] || return 0
   for path in "$root"/*.claim; do
-    [ -f "$path" ] && [ ! -L "$path" ] || continue
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    if [ ! -f "$path" ] || [ -L "$path" ]; then
+      failed=$((failed + 1))
+      continue
+    fi
     id=${path##*/}; id=${id%.claim}
     if ! fm_procevent_source_id_valid "$id"; then
       failed=$((failed + 1))

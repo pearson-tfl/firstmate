@@ -29,8 +29,8 @@
 # runner as at-least-once, no-loss, or lossless, and never claim generic
 # exactly-once effects from the handled acknowledgement alone.
 
-# Machine-wide claim root. Homes can share one underlying source store, so the
-# "one owner per canonical source" rule cannot live inside a single home.
+# Default machine-wide claim root for adapters whose separate homes share one
+# underlying source store.
 fm_procevent_machine_claim_root() {
   printf '%s\n' "${FM_PROCEVENT_CLAIM_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/procevent-claims}"
 }

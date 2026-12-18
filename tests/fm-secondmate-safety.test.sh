@@ -34,7 +34,7 @@ case "${1:-}" in
     fi
     [ "$#" -eq 1 ] || exit 2
     printf '%s\n' "$FM_HOME" >> "$FM_FAKE_PROCEVENT_SWEEP_LOG"
-    rm -f -- "$FM_HOME"/state/procevent/*.source "$FM_HOME"/state/procevent/*.runner
+    rm -f -- "$FM_HOME"/state/procevent/*.source "$FM_HOME"/state/procevent/*.runner "$FM_HOME"/state/procevent/claims/*.claim
     ;;
   reconcile)
     printf '%s\n' "$FM_HOME" >> "$FM_FAKE_PROCEVENT_REARM_LOG"

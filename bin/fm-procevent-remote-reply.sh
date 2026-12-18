@@ -15,12 +15,11 @@
 #
 # `arm` registers one blocking, non-destructive delta source for the remote
 # home's state/parent-replies.status log. The process-event runner owns blocking,
-# capture, publication, and ownership. Because this log is append-only and each
-# parent reads it non-destructively from its own cursor into its own status file,
-# `home-scoped` tells the runner to scope this adapter's claim to the parent
-# home rather than machine-wide, so two parent homes registering the same remote
-# seat each mirror replies independently instead of one parent starving the other.
-# Each captured delta is
+# capture, publication, and ownership (see bin/fm-procevent.sh for `home-scoped`
+# claim rules). Because this log is append-only and each parent mirrors it
+# non-destructively from its own cursor into its own status file, this adapter
+# answers exit 0 to `home-scoped` so multiple parents registering the same remote
+# seat each mirror replies independently. Each captured delta is
 # terminal for that exact registration; `handle` validates and idempotently
 # ingests it, acknowledges the captured generation, then registers the next
 # cursor-anchored source. `relisten` tells that runner to poll again in the same
