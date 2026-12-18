@@ -3462,16 +3462,16 @@ This does not claim a move on the macOS Orca app, or for a Codex seat.
 
 Verified on 2026-12-18 on hetzner-ax102 (Linux x86_64) against an isolated disposable `orcad` 1.4.305 runtime (`ORCA_USER_DATA` and `ORCA_USER_DATA_PATH` pointed at a scratch directory, verified by matching `runtimeId` before any command) with a scratch primary home, a scratch `signal-pm` secondmate home registered as an Orca folder project, a companion `signalscreens` terminal in the same workspace, and a stand-in interactive `claude` executable that runs real `bin/fm-lock.sh`, renders a Claude composer, answers persist doorbells, and exits on `/exit`.
 
-Two consecutive `bin/fm-secondmate-restart.sh signal-pm` runs succeeded (`restarted: signal-pm (claude)`), rotating `term_b2e1a93d` -> `term_dfc792c5` -> `term_ba80fd51` in the same workspace while acquiring `bin/fm-lock.sh` via `handoff-legacy` on restart 1 and `handoff-receipt` on restart 2, closing only each superseded terminal with `--tab`, and keeping `signalscreens` (`term_44ae163a`) open and untouched with exactly two terminals after every restart.
-A third run with a simulated replacement crash (`endpoint reads 'dead'`) rolled back `state/signal-pm.meta`, closed the unconfirmed replacement terminal (`term_4ef675a0`), preserved the live `term_ba80fd51` Claude process (`alive`), and kept `signalscreens` intact.
+Two consecutive `bin/fm-secondmate-restart.sh signal-pm` runs succeeded (`restarted: signal-pm (claude)`), rotating `term_b702a143` -> `term_d2b00b30` -> `term_7d1c0099` in the same workspace while acquiring `bin/fm-lock.sh` via `handoff-legacy` on restart 1 and `handoff-receipt` on restart 2, closing only each superseded terminal (pane-only on headless `orcad` where no visual layout is exposed), and keeping `signalscreens` (`term_28362ab7`) open and untouched with exactly two terminals after every restart.
+A third run with a simulated replacement crash (`endpoint reads 'dead'`) rolled back `state/signal-pm.meta`, closed the unconfirmed replacement terminal (`term_7d710f6a`), preserved the live `term_7d1c0099` stand-in Claude process (`alive`), and kept `signalscreens` intact.
 
-Portable coverage for both shell-surviving and shell-exiting modes, rollback, split-tab pane-only close safety, post-replacement retire failure, non-Claude (`pi`) relaunch, direct `fm-spawn --relaunch` refusal, `fm-lock.sh handoff-receipt`, and `replace-close-mode`:
+Portable coverage for both shell-surviving and shell-exiting modes, rollback (including partial-restore failure retention), split-tab and missing-layout pane-only close safety, post-replacement retire failure, non-Claude (`pi`) relaunch, direct `fm-spawn --relaunch` refusal, `fm-lock.sh handoff-receipt`, and `replace-close-mode`:
 
 ```sh
 bash bin/fm-test-run.sh tests/fm-secondmate-restart.test.sh tests/fm-backend-orca.test.sh tests/fm-lock-holder.test.sh tests/fm-orca-agent-check.test.sh
 ```
 
-This proves live `orcad` 1.4.305 terminal creation, lock handoff, exit, `--tab` closure, and rollback on Linux with a stand-in `claude` process; it does not claim a live run with a real Claude Code binary on macOS desktop Orca.
+This proves live `orcad` 1.4.305 terminal creation, lock handoff, exit, pane-only closure, and rollback on Linux with a stand-in `claude` process; it does not claim a live run with a real Claude Code binary on macOS desktop Orca (`--tab` closure with desktop `visualLayouts` is covered by the portable stand-in tests).
 
 ### Orca drawn-screen read
 

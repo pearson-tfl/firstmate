@@ -340,43 +340,25 @@ def agents(harness):
             continue
         pid, _, command = fields
         name = Path(command).name
-        # Native binaries (including ~/.local/share/claude/versions/<ver>) plus
-        # the documented npm launchers. Inspect the executable script position
-        # only, never a prompt mentioning an agent.
-        versioned_comm = '/claude/versions/' in command
-        versioned_linux = bool(re.fullmatch(r'\d+\.\d+(?:\.\d+)*', name))
-        if name not in ('claude', 'codex', 'node', 'node-MainThread', 'bun') and not versioned_comm and not versioned_linux:
+        # Native binaries plus the documented npm launchers. Inspect the
+        # executable script position only, never a prompt mentioning an agent.
+        if name not in ('claude', 'codex', 'node', 'bun'):
             continue
         try:
             item = process(int(pid))
         except OSError:
-            if versioned_linux and not versioned_comm:
-                continue
             yield None, None
             continue
         if not item:
             continue
         argv = item['argv']
         executable = Path(argv[0]).name
-        exe_path = ''
-        if versioned_linux and sys.platform == 'linux':
-            try:
-                exe_path = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')
-            except OSError:
-                exe_path = ''
-        versioned_claude = (versioned_comm
-                            or (bool(argv) and '/claude/versions/' in argv[0])
-                            or '/claude/versions/' in exe_path)
-        if versioned_linux and not versioned_claude:
-            continue
         if executable in ('node', 'bun'):
             executable = Path(argv[1]).name if len(argv) > 1 else ''
-        if (name not in ('claude', 'codex') and not versioned_claude
-                and executable not in ('claude', 'codex', 'claude.js', 'codex.js')):
+        if name not in ('claude', 'codex') and executable not in ('claude', 'codex', 'claude.js', 'codex.js'):
             yield item, ''
             continue
-        is_claude = versioned_claude or 'claude' in (name, executable.removesuffix('.js'))
-        yield item, 'claude' if is_claude else 'codex'
+        yield item, 'claude' if 'claude' in (name, executable.removesuffix('.js')) else 'codex'
 
 
 def named_session(item, harness):
@@ -1225,7 +1207,10 @@ def replace_close_mode(handle, workspace, path):
     layouts = [v for v in r.get('visualLayouts', []) if v['worktreeId'] == workspace
                and same_folder(v['worktreePath'], path) and v['root'] is not None]
     if not layouts:
-        print('tab\t' + tab)
+        # Without visual layout proof (for example headless orcad or an omitted
+        # renderer layout), a terminal-only inventory cannot exclude a non-terminal
+        # sibling such as a browser pane in the same tab. Fail closed to pane-only.
+        print('pane')
         return
     tabs = [v for layout in layouts for v in objects(layout['root'])
             if v.get('tabId') == tab and 'panes' in v]

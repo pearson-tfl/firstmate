@@ -1412,24 +1412,26 @@ while True:
 cleanup(0, None)
 PY
 
-  cat > "$d/claude.js" <<'JS'
-const { spawnSync } = require("child_process");
-const fs = require("fs");
-if (process.env.FM_TEST_LOCK_SH && process.env.FM_TEST_LOCK_LOG) {
-  const res = spawnSync("bash", [process.env.FM_TEST_LOCK_SH], {
-    env: process.env,
-    encoding: "utf8",
-  });
-  fs.writeFileSync(
-    process.env.FM_TEST_LOCK_LOG,
-    `rc=${res.status}\nstdout=${res.stdout || ""}\nstderr=${res.stderr || ""}\n`
-  );
-}
-if (process.env.FM_TEST_READY_FILE) {
-  fs.writeFileSync(process.env.FM_TEST_READY_FILE, String(process.pid) + "\n");
-}
-setInterval(() => {}, 1000);
-JS
+  cat > "$d/claude" <<'PY'
+#!/usr/bin/python3
+import os, pathlib, subprocess, sys, time
+
+if os.environ.get("FM_TEST_LOCK_SH") and os.environ.get("FM_TEST_LOCK_LOG"):
+    res = subprocess.run(
+        ["bash", os.environ["FM_TEST_LOCK_SH"]],
+        env=os.environ,
+        capture_output=True,
+        text=True,
+    )
+    pathlib.Path(os.environ["FM_TEST_LOCK_LOG"]).write_text(
+        f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}\n"
+    )
+if os.environ.get("FM_TEST_READY_FILE"):
+    pathlib.Path(os.environ["FM_TEST_READY_FILE"]).write_text(f"{os.getpid()}\n")
+while True:
+    time.sleep(1)
+PY
+  chmod +x "$d/claude"
 
   start_orca_term() {  # <handle> <tab> <leaf> <title> <mode>
     local h=$1 tab=$2 leaf=$3 title=$4 mode=$5
@@ -1458,7 +1460,7 @@ JS
       FM_LOCK_HOLDER="$id" FM_TEST_LOCK_SH="$ROOT/bin/fm-lock.sh" \
       FM_TEST_LOCK_LOG="$d/lock-acquire.$old_handle" \
       FM_TEST_READY_FILE="$d/terms/$old_handle.agent_ready" \
-      node "$d/claude.js" --session-id "$old_sid" >/dev/null 2>&1 &
+      "$d/claude" --session-id "$old_sid" >/dev/null 2>&1 &
     printf '%s\n' "$!" > "$d/terms/$old_handle.agent_pid"
   )
   local wait_i=0
@@ -1671,7 +1673,7 @@ PY
               FM_LOCK_HOLDER="${holder:-$id}" FM_TEST_LOCK_SH="$FM_TEST_ROOT/bin/fm-lock.sh" \
               FM_TEST_LOCK_LOG="$D/lock-acquire.$h" \
               FM_TEST_READY_FILE="$D/terms/$h.agent_ready" \
-              node "$D/claude.js" --session-id "$sid" >/dev/null 2>&1 &
+              "$D/claude" --session-id "$sid" >/dev/null 2>&1 &
             printf '%s\n' "$!" > "$D/terms/$h.agent_pid"
           )
           i=0
@@ -1927,7 +1929,64 @@ test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
     fail "signalscreens must stay open after rollback"
   }
   cleanup_orca_secondmate_fixture "$dir"
-  pass "T21 failed replacement rolls back cleanly and keeps the live old Orca seat untouched"
+
+  # Also prove a partial rollback failure is never concealed and retains its snapshot.
+  local dir2 smhome2 out2 rc2
+  dir2=$(new_case orca-sm-rollback-partial)
+  add_local_mate "$dir2" signal-pm claude orca
+  smhome2="$dir2/signal-pm-home"
+  {
+    echo "window=fm-signal-pm"
+    echo "endpoint_task_id=signal-pm"
+    echo "worktree=$smhome2"
+    echo "project=$smhome2"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$smhome2"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-home::$smhome2"
+    echo "terminal=$old_h"
+    echo "agent_session_id=$old_sid"
+  } > "$dir2/home/state/signal-pm.meta"
+  make_orca_secondmate_fixture "$dir2" signal-pm "$smhome2" "$old_h" shell-surviving
+  mv "$dir2/fakebin/orca-ide" "$dir2/fakebin/orca-ide-real"
+  # Break snapshot readability right when replacement fails launch so rollback restore fails.
+  cat > "$dir2/fakebin/orca-ide" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = 'terminal send' ]; then
+  case "$*" in
+    *launch.*.sh*)
+      chmod 000 "$FM_PARTIAL_SNAP_DIR"/file.* 2>/dev/null || true
+      ;;
+  esac
+fi
+exec "$FM_PARTIAL_ORIG_ORCA" "$@"
+SH
+  chmod +x "$dir2/fakebin/orca-ide"
+  ln -sf orca-ide "$dir2/fakebin/orca"
+  out2=$(env PATH="$dir2/fakebin:$PATH" FM_HOME="$dir2/home" FM_FAKE_DIR="$dir2/fake" \
+    FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_FAIL_LAUNCH=1 \
+    FM_PARTIAL_ORIG_ORCA="$dir2/fakebin/orca-ide-real" \
+    FM_PARTIAL_SNAP_DIR="$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" \
+    FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
+    bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc2=$?
+  chmod -R u+rwX "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" 2>/dev/null || true
+  if [ "$rc2" -eq 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir2"
+    fail "partial rollback failure must fail loudly: $out2"
+  fi
+  assert_grep 'rollback=partial-restore-failed' "$dir2/home/state/signal-pm.control-relaunch" \
+    "partial rollback failure must be recorded in the relaunch journal"
+  [ -d "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" ] || {
+    cleanup_orca_secondmate_fixture "$dir2"
+    fail "partial rollback failure must retain its recovery snapshot directory"
+  }
+  cleanup_orca_secondmate_fixture "$dir2"
+  pass "T21 failed replacement rolls back cleanly, keeps the live old Orca seat untouched, and surfaces partial rollback failures"
 }
 
 # --- T22: split-tab pane-only close safety & post-replacement retire failure ---

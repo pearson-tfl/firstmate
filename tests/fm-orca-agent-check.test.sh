@@ -665,8 +665,8 @@ expect_code 0 "$rc" "Orca 1.4.310 split-group sole tab permits --tab: $out"
 [ "$out" = $'tab\ttab1' ] || fail "expected tab\\ttab1 for split-group layout, got '$out'"
 
 out=$(rcm_list "$t_old,$t_sib" "" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
-expect_code 0 "$rc" "headless no-layout sole tabId permits --tab: $out"
-[ "$out" = $'tab\ttab1' ] || fail "expected headless tab\\ttab1, got '$out'"
+expect_code 0 "$rc" "missing visualLayouts must fail closed to pane-only: $out"
+[ "$out" = pane ] || fail "expected pane when visualLayouts is absent, got '$out'"
 
 out=$(rcm_list "$t_old,$t_split" "" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
 expect_code 0 "$rc" "shared tabId in terminals must fall back to pane-only: $out"

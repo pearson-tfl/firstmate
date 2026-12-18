@@ -141,7 +141,7 @@ Keep the backup until recovery is complete; it is not a prompt to submit.
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Stop the old agent** through the `exit` verb, with its postcondition.
-   A live local `kind=secondmate` fresh `relaunch` on Orca reverses steps 4 and 5: it mints a cooperative session-lock receipt on the seat home, opens and confirms the replacement terminal in the seat's existing Orca workspace first, and exits and closes only the superseded terminal afterward (rolling back the record, sidecars, wiring, and lock if replacement fails before confirmation, and leaving companion tabs untouched).
+   For a live local `kind=secondmate` fresh `relaunch` on Orca, [`docs/orca-backend.md#exit-and-relaunch`](orca-backend.md#exit-and-relaunch) owns the replace-before-exit order, lock handoff, rollback, and superseded-terminal closure.
 5. **Launch the replacement** through its single owner, `bin/fm-spawn.sh --relaunch`, which reuses the recorded worktree instead of creating one, adopts the recorded endpoint when it still exists, clears the previous harness's per-task wiring, and arms a fresh busy generation.
    When the recorded endpoint is [proven gone](#reclaiming-a-task-whose-endpoint-is-gone) rather than merely idle or unreachable, the launch owner creates one fresh endpoint in that same worktree and republishes the binding.
 6. **Preserve runtime-bound status authority where supported.**

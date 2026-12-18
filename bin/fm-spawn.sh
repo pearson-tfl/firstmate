@@ -98,22 +98,27 @@
 #   positional, and batch pairs are all refused alongside it; only harness,
 #   model, and effort may change, which is what makes a harness switch one
 #   ordinary relaunch. Without --harness it also keeps the recorded model and
-#   effort unless --model/--effort name new ones. It refuses unless the recorded endpoint is positively
-#   agent-free on a backend with both a recovery-grade agent-state classifier
-#   and replacement-agent support (tmux or herdr), and clears the previous
-#   harness's per-task wiring before arming the new incarnation. T3 Code has
+#   effort unless --model/--effort name new ones. It refuses unless the recorded
+#   endpoint is positively agent-free on a backend with both a recovery-grade
+#   agent-state classifier and replacement-agent support (tmux, herdr, rex, or
+#   orca), and clears the previous harness's per-task wiring before arming the
+#   new incarnation. The one live-endpoint exception is an fm-control-owned
+#   Orca secondmate fresh relaunch under the delegated control lock
+#   (FM_CONTROL_ORCA_REPLACE_LIVE=1), which opens a replacement terminal in the
+#   seat's workspace first and exports the cooperative FM_LOCK_RECEIPT so
+#   fm-control can retire and close the superseded terminal once the replacement
+#   is proven running. T3 Code has
 #   the classifier but refuses relaunch because a thread keeps its conversation
 #   across turns and provider changes. Two verdicts are agent-free: a `dead`
-#   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
-#   worktree and the republished record rebinds the task to it. That proof is
+#   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in
+#   the recorded worktree (or a secondmate home's own workspace) and the
+#   republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
 #   merely unreachable from here. fm_control_endpoint_absence_verdict owns
 #   the backend-specific proof, including tmux's recorded socket/window id
 #   and reboot fallback. An endpoint that turns out to have survived refuses
 #   too. The worktree is reused untouched either way; a
-#   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
-#   secondmate whose endpoint is gone is respawned by its own owner
-#   (`--secondmate`, driven by the session-start liveness sweep).
+#   rebind is a recovery, never a teardown.
 #   --relaunch --resume-session --backend <name> moves a recorded secondmate to
 #   another backend on its session (bin/fm-control.sh resume --backend owns the
 #   transaction): the agent-free recorded endpoint is kept, not adopted, and a
