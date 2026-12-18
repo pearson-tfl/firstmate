@@ -30,7 +30,6 @@ LOCK_SH="$ROOT/bin/fm-lock.sh"
 . "$ROOT/bin/fm-cursor-lib.sh"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-lock-live-main.XXXXXX") || { echo "skip: no scratch directory"; exit 0; }
-LAB_TOKEN="fm-lock-live-$$-$(basename "$LAB")"
 ORIG_HOME=${HOME:-}
 ORIG_MISE_DATA_DIR=${MISE_DATA_DIR:-${ORIG_HOME:+$ORIG_HOME/.local/share/mise}}
 ORIG_MISE_CONFIG_DIR=${MISE_CONFIG_DIR:-${ORIG_HOME:+$ORIG_HOME/.config/mise}}
@@ -47,90 +46,6 @@ fi
 ACTIVE_LAUNCHER_PID=''
 ACTIVE_TARPIT_PID=''
 
-# Terminate any detached child process (for example opencode's setsid
-# `serve --service` daemon) that carries this run's unique LAB_TOKEN.
-# Never inspects or signals any process without exact FM_LOCK_LIVE_E2E_TOKEN.
-cleanup_lab_processes() {
-  [ -n "${LAB_TOKEN:-}" ] || return 0
-  python3 - "$ROOT/bin" "$LAB_TOKEN" "$$" <<'PY'
-import ctypes, os, signal, sys, time
-from pathlib import Path
-
-bin_dir, token, caller_pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
-sys.path.insert(0, bin_dir)
-import fm_helm_process as processes
-
-def list_pids():
-    if sys.platform == 'linux':
-        return [int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()]
-    if sys.platform == 'darwin':
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        libc.proc_listallpids.restype = ctypes.c_int
-        n = libc.proc_listallpids(None, 0)
-        if n <= 0:
-            return []
-        buf = (ctypes.c_int * max(n * 2, 1024))()
-        got = libc.proc_listallpids(buf, ctypes.sizeof(buf))
-        return [buf[i] for i in range(max(got, 0)) if buf[i] > 0]
-    return []
-
-def read_env(pid):
-    if sys.platform == 'linux':
-        try:
-            raw = (Path('/proc') / str(pid) / 'environ').read_bytes()
-            return processes.pairs(raw.split(b'\0')) if raw and not raw.startswith(b'\0') else {}
-        except OSError:
-            return {}
-    if sys.platform == 'darwin':
-        try:
-            _, env = processes.mac_args(pid)
-            return env
-        except OSError:
-            return {}
-    return {}
-
-skip = {os.getpid(), caller_pid}
-cur = os.getpid()
-for _ in range(64):
-    k = processes.kernel(cur)
-    if not k or k['ppid'] <= 1 or k['ppid'] in skip:
-        break
-    cur = k['ppid']
-    skip.add(cur)
-
-uid = os.geteuid()
-def find_matching():
-    found = []
-    for pid in list_pids():
-        if pid in skip:
-            continue
-        k = processes.kernel(pid)
-        if not k or k['uid'] != uid:
-            continue
-        if read_env(pid).get('FM_LOCK_LIVE_E2E_TOKEN') == token:
-            found.append(pid)
-    return found
-
-victims = find_matching()
-for sig, rounds in ((signal.SIGTERM, 10), (signal.SIGKILL, 20)):
-    if not victims:
-        break
-    for pid in victims:
-        try:
-            os.kill(pid, sig)
-        except OSError:
-            pass
-    for _ in range(rounds):
-        time.sleep(0.1)
-        victims = find_matching()
-        if not victims:
-            break
-
-sys.exit(1 if victims else 0)
-PY
-}
-
 cleanup_all() {
   local exit_rc=$? cleanup_rc=0
   if [ -n "${ACTIVE_LAUNCHER_PID:-}" ]; then
@@ -141,7 +56,6 @@ cleanup_all() {
     fm_stop_process_group "$ACTIVE_TARPIT_PID" || cleanup_rc=1
     ACTIVE_TARPIT_PID=''
   fi
-  cleanup_lab_processes || cleanup_rc=1
   if [ -n "${LAB:-}" ] && ! rm -rf "$LAB"; then
     printf 'error: cleanup failed to remove scratch dir %s\n' "$LAB" >&2
     cleanup_rc=1
@@ -182,7 +96,7 @@ export_isolated_profile_env() {  # <profile-dir>
   export GROK_HOME="$p/grok" CURSOR_CONFIG_DIR="$p/cursor"
   export OPENCODE_CONFIG_DIR="$p/opencode" ANTIGRAVITY_APP_DATA_DIR="$p/agy"
   export MISE_STATE_DIR="$p/mise-state" MISE_CACHE_DIR="$p/mise-cache"
-  export FM_LOCK_LIVE_E2E_TOKEN="$LAB_TOKEN" DISABLE_AUTOUPDATER=1
+  export DISABLE_AUTOUPDATER=1
   [ -n "$ORIG_MISE_DATA_DIR" ] && export MISE_DATA_DIR="$ORIG_MISE_DATA_DIR"
   [ -n "$ORIG_MISE_CONFIG_DIR" ] && export MISE_CONFIG_DIR="$ORIG_MISE_CONFIG_DIR"
   [ -n "$ORIG_MISE_TRUSTED" ] && export MISE_TRUSTED_CONFIG_PATHS="$ORIG_MISE_TRUSTED"
@@ -383,8 +297,6 @@ PY
   fm_stop_process_group "$ACTIVE_LAUNCHER_PID" \
     || fail "$h ($ver) [$label]: cleanup failed to terminate helper group $ACTIVE_LAUNCHER_PID"
   ACTIVE_LAUNCHER_PID=''
-  cleanup_lab_processes \
-    || fail "$h ($ver) [$label]: cleanup failed to terminate detached helper children"
 
   [ "$alive_after" -eq 1 ] \
     || fail "$h ($ver) [$label]: orphaned real helper exited during lock check (vacuous pass prevented)"
@@ -474,6 +386,7 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
 
   extra_args=()
   [ "$harness" = cursor ] && extra_args=(--trust)
+  [ "$harness" = opencode ] && extra_args=(--standalone)
   launcher_pid=$(start_bare_harness_pty "$home" "$cwd" "$home/harness.ready" "$bin_path" ${extra_args[@]+"${extra_args[@]}"}) \
     || fail "$harness ($version): failed to start bare PTY process"
   ACTIVE_LAUNCHER_PID=$launcher_pid
@@ -535,8 +448,6 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
     || fail "$harness ($version): re-adoption after real harness exit failed (rc=$rc_after out=$out_after)"
   [ "$(cat "$home/state/.lock-receipt" 2>/dev/null)" = "$receipt" ] \
     || fail "$harness ($version): re-adoption after exit did not restore .lock-receipt"
-  cleanup_lab_processes \
-    || fail "$harness ($version): cleanup failed to terminate detached background children"
 
   # Token-free live helper drift guards: every installed harness's non-interactive
   # or sandbox helper mode runs orphaned carrying FM_HOME and FM_LOCK_HOLDER and
@@ -564,6 +475,7 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
       ;;
     opencode)
       verify_live_helper_excluded "opencode-run" 1 0 "$bin_path" run
+      verify_live_helper_excluded "opencode-serve-service" 0 0 "$bin_path" serve --service
       ;;
     pi)
       verify_live_helper_excluded "pi-print" 1 0 \
