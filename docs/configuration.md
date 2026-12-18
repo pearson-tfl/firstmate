@@ -1662,13 +1662,13 @@ A secondmate also matches a `project secondmates` line when no line names that h
 A `# limit` or `# pool` comment is still that directive, so an older file that only commented them still steers launches.
 For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and put accounts 5 and 4 first for that project.
 Other allowed logins follow when those are spent.
-`limit 2 20` moves other seats off Andrew's login 2 at 20% instead of 95%.
+`limit 2 20` moves all work off Andrew's login 2 at 20% instead of 95%, including Andrew's multi-login project worker lists.
 `pool 8 9 10 5 6 7 4 1 2` is the allowed set and the default order when a project has no line.
 A project line sets that project's preference order among the allowed set without caging out other allowed logins when its preferred logins are spent.
 It does not add a login the pool omitted, and it does not exclude other pool logins.
 When there is no pool, every login except `forbid` is allowed, and the project line orders them (with a direct single-login pin also keeping the 95% headroom mark below).
 A reached `limit` excludes a login for pool launches, multi-login project preferences, and `project secondmates`.
-A direct single-login `project <name> <num>` pin keeps the standard 95% headroom mark for that login instead of the other-seats `limit` cap, so projects and seats assigned to login 2 (such as `project andrew-new-website 2` or `project andrew-pm 2`) keep choosing it until 95%.
+A direct single-login `project <name> <num>` pin keeps the standard 95% headroom mark for that login instead of a lower `limit` cap, so exempt seats assigned to login 2 (such as `project andrew-pm 2` or `project andrew-assistant 2`) keep choosing it until 95%.
 Andrew's seats prefer login 2 because a `project andrew-pm` or `project andrew-assistant` line names that home folder, so they do not take `project secondmates` (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
 A pool that merely starts with 2 still falls through when login 2 is spent.
 Isolation to login 2 alone needs that home's pool to name only 2.

@@ -846,8 +846,8 @@ fm_account_rules_list() {
 # chooses). A `project` line sets preference order among the allowed set
 # without admitting logins outside `pool` or excluding other allowed logins
 # when its preferred logins are spent; a direct single-login `project <name> <num>`
-# pin also keeps the ordinary 95% headroom mark for that login instead of an
-# other-seats `limit` cap. A `pool` is the allowed set when present; without
+# pin also keeps the ordinary 95% headroom mark for that login instead of a
+# lower `limit` cap. A `pool` is the allowed set when present; without
 # a pool, every login except `forbid` is allowed. Only `forbid`, a `pool`
 # omission, a reached applicable `limit` (for pool launches, multi-login
 # project lists, and `project secondmates`), the 95% headroom mark, an org
@@ -906,7 +906,7 @@ fm_account_rules_ranked() {
     # when present, is the allowed set; project numbers outside it are not
     # added. Isolation to one login needs that login as the whole pool, not
     # merely first. A direct single-login project pin still keeps the standard
-    # 95% mark instead of an other-seats `limit` cap. Andrew's seats prefer
+    # 95% mark instead of a lower `limit` cap. Andrew's seats prefer
     # login 2 via a home-folder project line so they do not take project
     # secondmates (John, 9 Dec 2026). Without a pool, ranked jq treats empty
     # $only as every login except forbid.
