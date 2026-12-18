@@ -5038,6 +5038,27 @@ This live proof covers the watcher and queue boundary; it does not establish liv
 `bin/fm-test-run.sh tests/fm-daemon.test.sh` exercises that consumer routing separately with portable regressions for busy escalation and busy-bookkeeping failures in away and quiet mode.
 Repeat the hooked-worker check above before publication if watcher or task-inbox busy code changes; `bin/fm-test-run.sh tests/fm-task-inbox.test.sh` refreshes the portable ladder regressions.
 
+Re-verified on 2026-12-18 against real Orca `1.4.305`, Claude Code `2.1.352 (Claude Code)`, and `codex-cli 0.177.4` using the repeatable opt-in live guard `tests/fm-task-inbox-busy-live-e2e.test.sh` inside a disposable scratch workspace and isolated tmux server, with `bin/fm-busy-event.sh` hooks (`UserPromptSubmit`, `Stop`, `StopFailure`, `SessionEnd`) and `FM_TASK_INBOX_GRACE_SECS=2 FM_TASK_INBOX_BUSY_MAX=2`:
+
+```
+$ FM_TASK_INBOX_BUSY_LIVE=1 FM_TASK_INBOX_BUSY_LIVE_ORCA_WORKTREE="path:<worktree>" bash bin/fm-test-run.sh tests/fm-task-inbox-busy-live-e2e.test.sh
+# live harness: claude 2.1.352 (Claude Code)
+ok - claude 2.1.352 (Claude Code) (tmux): post-write read without doorbell stays busy across 2 due polls with 0 wakes, then handles record
+ok - claude 2.1.352 (Claude Code) (tmux): mid-turn read during already-running turn stays busy across 2 due polls with 0 wakes, then handles record
+ok - claude 2.1.352 (Claude Code) (tmux): unrelated post-write busy turn leaving 001.msg unread raises stuck-busy after 2 due polls
+# live backend: Orca 1.4.305 (workspace=/tmp/fm-task-inbox-busy-live.jwO5Gc/workspace)
+ok - claude 2.1.352 (Claude Code) (orca): post-write read without doorbell stays busy across 2 due polls with 0 wakes, then handles record
+ok - claude 2.1.352 (Claude Code) (orca): mid-turn read during already-running turn stays busy across 2 due polls with 0 wakes, then handles record
+ok - claude 2.1.352 (Claude Code) (orca): unrelated post-write busy turn leaving 001.msg unread raises stuck-busy after 2 due polls
+# live harness: codex codex-cli 0.177.4
+ok - codex codex-cli 0.177.4: real Codex read advances kernel atime and satisfies fm_task_inbox_record_was_read
+ok - codex codex-cli 0.177.4: real Codex unrelated turn leaves unread record failing closed
+# verified 3 live harness/backend matrix runs (scope: claude, codex; uncovered: pi, omp, opencode, agy, kiro, grok)
+```
+
+This live guard is scoped explicitly to Claude and Codex, the two harnesses with a live prompt driver here; `pi` (no configured LLM provider on this host), `omp`, `opencode`, `agy`, and `grok` (no configured live non-interactive driver in this guard), and `kiro` (not installed on this host) are uncovered live and covered through the harness-independent portable regressions in `tests/fm-task-inbox.test.sh`.
+`FM_TASK_INBOX_BUSY_LIVE=1 bash bin/fm-test-run.sh tests/fm-task-inbox-busy-live-e2e.test.sh` refreshes the isolated tmux Claude and Codex guard (add `FM_TASK_INBOX_BUSY_LIVE_ORCA_WORKTREE="path:<wt>"` for the Orca terminal pass); `bin/fm-test-run.sh tests/fm-task-inbox.test.sh` refreshes the portable `.delivery-index`, kernel-read, and fail-closed guardrail regressions.
+
 ## OpenCode 2 launch and brief delivery
 
 Verified on 2026-10-15 on Linux x86_64 against OpenCode 2.0.11 and 2.0.22, each installed into a scratch npm prefix with scratch `HOME`, XDG directories, and `OPENCODE_DB`, while the host's global OpenCode 1.18 stayed in place.

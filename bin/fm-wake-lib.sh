@@ -181,6 +181,35 @@ fm_path_mtime() {
   fi
 }
 
+# Subsecond stat timestamp normalized to "<sec>.<9digits>" for ordering.
+_fm_path_stat_ns() {  # <gnu-fmt> <bsd-fmt> <path>
+  local raw sec frac
+  if [ "$_FM_UNAME" = Darwin ]; then
+    raw=$(LC_ALL=C /usr/bin/stat -f "$2" "$3" 2>/dev/null) || return 1
+  else
+    raw=$(LC_ALL=C stat -c "$1" "$3" 2>/dev/null) || return 1
+  fi
+  case "$raw" in
+    *.*) sec=${raw%%.*}; frac=${raw#*.} ;;
+    ''|*[!0-9]*) return 1 ;;
+    *) sec=$raw; frac=0 ;;
+  esac
+  case "$sec:$frac" in
+    :*|*:|*[!0-9:]*) return 1 ;;
+  esac
+  frac="${frac}000000000"
+  frac="${frac:0:9}"
+  printf '%s.%s' "$sec" "$frac"
+}
+
+fm_path_mtime_ns() {
+  _fm_path_stat_ns '%.9Y' '%Fm' "$1"
+}
+
+fm_path_atime_ns() {
+  _fm_path_stat_ns '%.9X' '%Fa' "$1"
+}
+
 fm_path_age() {
   local path=$1 m now
   m=$(fm_path_mtime "$path") || { echo 999999; return; }

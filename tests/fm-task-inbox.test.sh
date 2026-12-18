@@ -738,9 +738,46 @@ test_idempotent_write_prefilter_preserves_exact_bodies() {
 }
 
 test_idempotent_write_prefilter_error_preserves_retry() {
-  local state rec result
-  state="$TMP_ROOT/idem-prefilter-error/state"
-  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry after grep error')
+  local state rec handled result
+  # 1. Pending digest prefilter failure with writable .delivery-index:
+  #    safely marks unread pending record untracked before fallback scan,
+  #    dedups without duplicating, and fails closed on worker-read detection.
+  state="$TMP_ROOT/idem-prefilter-error-digest/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry after digest error')
+  result=$(FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_task_inbox_body_sha256() { return 1; }
+    fm_task_inbox_write_idempotent "$2" t1 "retry after digest error"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
+    || fail "digest prefilter error prevented a safe retry"
+  [ "$result" = "$rec" ] || fail "digest prefilter error duplicated the request: $result"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+    || fail "fallback scan after digest prefilter error falsely marked unread record read"
+
+  # 2. Pending digest prefilter failure with read-only .delivery-index:
+  #    refuses safely without opening or duplicating the unread tracked record.
+  state="$TMP_ROOT/idem-prefilter-error-ro/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry ro index')
+  chmod 0444 "$state/t1.inbox/.delivery-index"
+  if FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_task_inbox_body_sha256() { return 1; }
+    fm_task_inbox_write_idempotent "$2" t1 "retry ro index"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" >/dev/null 2>&1; then
+    chmod 0644 "$state/t1.inbox/.delivery-index"
+    fail "digest fallback proceeded despite read-only .delivery-index"
+  fi
+  chmod 0644 "$state/t1.inbox/.delivery-index"
+  [ "$(find "$state/t1.inbox" -name '*.msg' | wc -l | tr -d ' ')" = 1 ] \
+    || fail "refused digest fallback duplicated the record"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+    || fail "refused digest fallback opened the unread tracked record"
+
+  # 3. Handled-dir grep prefilter error (exit 2) falls back without duplicating.
+  state="$TMP_ROOT/idem-prefilter-error-handled/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry after handled grep error')
+  mv "$rec" "$state/t1.inbox/handled/"
+  handled="$state/t1.inbox/handled/${rec##*/}"
   result=$(FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     grep() {
@@ -749,28 +786,97 @@ test_idempotent_write_prefilter_error_preserves_retry() {
         *) command grep "$@" ;;
       esac
     }
-    fm_task_inbox_write_idempotent "$2" t1 "retry after grep error"
+    fm_task_inbox_write_idempotent "$2" t1 "retry after handled grep error"
   ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
-    || fail "prefilter error prevented a safe retry"
-  [ "$result" = "$rec" ] || fail "prefilter error duplicated the request"
-  pass "inbox: a prefilter error falls back without duplicating an exact retry"
+    || fail "handled grep prefilter error prevented a safe retry"
+  [ "$result" = "$handled" ] || fail "handled grep prefilter error duplicated the request: $result"
+
+  # 4. Unindexed legacy pending record + grep prefilter error (exit 2) falls back safely.
+  state="$TMP_ROOT/idem-prefilter-error-legacy/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry after legacy grep error')
+  rm -f "$state/t1.inbox/.delivery-index"
+  result=$(FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    grep() {
+      case "$1" in
+        -lFx) return 2 ;;
+        *) command grep "$@" ;;
+      esac
+    }
+    fm_task_inbox_write_idempotent "$2" t1 "retry after legacy grep error"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
+    || fail "legacy grep prefilter error prevented a safe retry"
+  [ "$result" = "$rec" ] || fail "legacy grep prefilter error duplicated the request: $result"
+  pass "inbox: digest and grep prefilter errors fall back or refuse safely without duplicating an exact retry"
 }
 
 test_idempotent_write_follows_ack_before_prefilter_open() {
   local state dir mode rec handled result text log before after count
-  text=$'acknowledge before grep opens pending\nexact body\n\n'
+  text=$'acknowledge before prefilter resolves pending\nexact body\n\n'
   for mode in '' fire-and-forget; do
+    # A. Indexed pending prefilter: worker acknowledges right before the pending
+    #    glob/join runs -> pending scan precedes handled/ grep and finds handled/.
+    state="$TMP_ROOT/idem-ack-before-index-${mode:-ordinary}/state"
+    dir="$state/t1.inbox"
+    mkdir -p "$dir/handled"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "$text" "$mode") \
+      || fail "indexed prefilter race fixture write failed"
+    handled="$dir/handled/${rec##*/}"
+    inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated pending' >/dev/null
+    result=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated handled')
+    mv "$result" "$dir/handled/"
+    before=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
+    log="$state/prefilter-order"
+    result=$(FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      pending=$4
+      handled="$pending"
+      handled="${pending%/*}/handled/${pending##*/}"
+      log=$6
+      eval "$(declare -f fm_task_inbox_body_sha256 | sed "1s/fm_task_inbox_body_sha256/_orig_sha256/")"
+      eval "$(declare -f fm_task_inbox_index_join_pending | sed "1s/fm_task_inbox_index_join_pending/_orig_join/")"
+      fm_task_inbox_body_sha256() {
+        # Acknowledge right before pending glob/index scan so the pending
+        # prefilter misses the moved file and handled/ grep must find it.
+        [ -f "$pending" ] && [ ! -e "$handled" ] || return 99
+        mv "$pending" "$handled" || return 99
+        printf "ack-before-pending-glob\n" >> "$log"
+        _orig_sha256 "$@"
+      }
+      fm_task_inbox_index_join_pending() {
+        printf "pending-index\n" >> "$log"
+        _orig_join "$@"
+      }
+      grep() {
+        [ "${1:-}" = -lFx ] || { command grep "$@"; return $?; }
+        printf "handled-grep\n" >> "$log"
+        command grep "$@"
+      }
+      fm_task_inbox_write_idempotent "$2" t1 "$3" "$5"
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$text" "$rec" "$mode" "$log") \
+      || fail "indexed retry failed during ack before pending prefilter ($mode)"
+    [ "$(cat "$log")" = $'ack-before-pending-glob\npending-index\nhandled-grep' ] \
+      || fail "indexed prefilter did not run pending index before handled grep ($mode): $(cat "$log")"
+    [ "$result" = "$handled" ] || fail "indexed retry did not return acknowledged record ($mode): $result"
+    inbox_lib "$state" fm_task_inbox_body "$handled" > "$state/body"
+    printf '%s' "$text" > "$state/expected-body"
+    cmp -s "$state/expected-body" "$state/body" || fail "indexed ack race changed exact body ($mode)"
+    count=$(find "$dir" -name '*.msg' | wc -l | tr -d ' ')
+    [ "$count" = 3 ] || fail "indexed ack race created or removed a record ($mode): $count"
+    after=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
+    [ "$before" = "$after" ] || fail "indexed ack race changed durable record history ($mode)"
+
+    # B. Unindexed legacy inbox: pending grep precedes handled grep across ack-before-open.
     state="$TMP_ROOT/idem-ack-before-grep-${mode:-ordinary}/state"
     dir="$state/t1.inbox"
     mkdir -p "$dir/handled"
     rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "$text" "$mode") \
-      || fail "prefilter race fixture write failed"
+      || fail "legacy prefilter race fixture write failed"
     handled="$dir/handled/${rec##*/}"
-    # Keep unrelated history in both directories so even a reversed scan has
-    # real files to inspect. Compare record bytes independently of the ack move.
     inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated pending' >/dev/null
     result=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated handled')
     mv "$result" "$dir/handled/"
+    rm -f "$dir/.delivery-index"
     before=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
     log="$state/prefilter-order"
     result=$(FM_STATE_OVERRIDE="$state" bash -c '
@@ -791,8 +897,6 @@ test_idempotent_write_follows_ack_before_prefilter_open() {
         done
         printf "%s\n" "$location" >> "$log"
         if [ "$location" = pending ]; then
-          # The actual grep argument list already contains the pending path,
-          # but command grep has not opened it yet. Acknowledge at that boundary.
           [ "$saw_pending" = 1 ] && [ -f "$pending" ] && [ ! -e "$handled" ] || return 99
           mv "$pending" "$handled" || return 99
           printf "ack-before-open\n" >> "$log"
@@ -805,27 +909,46 @@ test_idempotent_write_follows_ack_before_prefilter_open() {
       }
       fm_task_inbox_write_idempotent "$2" t1 "$3" "$5"
     ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$text" "$rec" "$mode" "$log") \
-      || fail "retry failed during acknowledgement before prefilter open ($mode)"
+      || fail "legacy retry failed during ack before prefilter open ($mode)"
     [ "$(cat "$log")" = $'pending\nack-before-open\npending-open-missed\nhandled' ] \
-      || fail "prefilter did not scan pending before handled across the ack boundary ($mode): $(cat "$log")"
-    [ "$result" = "$handled" ] || fail "retry did not return the acknowledged record ($mode): $result"
-    inbox_lib "$state" fm_task_inbox_body "$handled" > "$state/body"
-    printf '%s' "$text" > "$state/expected-body"
-    cmp -s "$state/expected-body" "$state/body" || fail "ack race changed the exact body ($mode)"
+      || fail "legacy prefilter did not scan pending before handled ($mode): $(cat "$log")"
+    [ "$result" = "$handled" ] || fail "legacy retry did not return acknowledged record ($mode): $result"
     count=$(find "$dir" -name '*.msg' | wc -l | tr -d ' ')
-    [ "$count" = 3 ] || fail "ack race created or removed a record ($mode): $count"
+    [ "$count" = 3 ] || fail "legacy ack race created or removed a record ($mode): $count"
     after=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
-    [ "$before" = "$after" ] || fail "ack race changed durable record history ($mode)"
+    [ "$before" = "$after" ] || fail "legacy ack race changed durable record history ($mode)"
   done
-  pass "inbox: pending prefilter precedes handled and finds an ack before grep opens the record in both modes"
+  pass "inbox: pending prefilter (indexed digest and legacy grep) precedes handled and follows ack races in both modes"
 }
 
 test_idempotent_write_follows_concurrent_ack() {
   local state rec result count text
-  state="$TMP_ROOT/idem-ack-race/state"; mkdir -p "$state"
   text="acknowledge while dedup scans"
+  # A. Indexed pending record moved to handled/ during the .delivery-index join.
+  state="$TMP_ROOT/idem-ack-race-indexed/state"; mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text") \
+    || fail "indexed race fixture write failed"
+  result=$(FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    eval "$(declare -f fm_task_inbox_index_join_pending | sed "1s/fm_task_inbox_index_join_pending/_orig_join/")"
+    pending=$4
+    fm_task_inbox_index_join_pending() {
+      mv "$pending" "${pending%/*}/handled/" || return 1
+      _orig_join "$@"
+    }
+    fm_task_inbox_write_idempotent "$2" t1 "$3"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$text" "$rec") \
+    || fail "indexed idempotent enqueue failed during concurrent ack"
+  [ "$result" = "$state/t1.inbox/handled/${rec##*/}" ] \
+    || fail "indexed dedup did not follow concurrently acknowledged record: $result"
+  count=$(find "$state/t1.inbox" -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "indexed concurrent ack created a duplicate record"
+
+  # B. Unindexed legacy pending record moved to handled/ during fm_task_inbox_body.
+  state="$TMP_ROOT/idem-ack-race/state"; mkdir -p "$state"
   rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text") \
     || fail "race fixture write failed"
+  rm -f "$state/t1.inbox/.delivery-index"
   result=$(FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     eval "$(declare -f fm_task_inbox_body | sed "1s/fm_task_inbox_body/_original_fm_task_inbox_body/")"
@@ -840,12 +963,12 @@ test_idempotent_write_follows_concurrent_ack() {
     }
     fm_task_inbox_write_idempotent "$2" t1 "$3"
   ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$text") \
-    || fail "idempotent enqueue failed while acknowledgement moved its candidate"
+    || fail "legacy idempotent enqueue failed while acknowledgement moved its candidate"
   [ "$result" = "$state/t1.inbox/handled/${rec##*/}" ] \
-    || fail "dedup did not follow the concurrently acknowledged record: $result"
+    || fail "legacy dedup did not follow concurrently acknowledged record: $result"
   count=$(find "$state/t1.inbox" -name '*.msg' | wc -l | tr -d ' ')
-  [ "$count" = 1 ] || fail "acknowledgement racing dedup created a duplicate record"
-  pass "inbox: idempotent enqueue follows a record concurrently moved to handled"
+  [ "$count" = 1 ] || fail "legacy acknowledgement racing dedup created a duplicate record"
+  pass "inbox: idempotent enqueue follows a record concurrently moved to handled (indexed and legacy)"
 }
 
 test_handled_mv_dedups_by_sequence() {
@@ -1657,3 +1780,724 @@ test_composer_block_recovery() {
 }
 test_composer_block_recovery
 test_settled_only_for_an_escalated_oldest_record
+
+# Stubbed Orca backend + helpers for testing when a busy seat is actively
+# working a record it already read vs genuinely stuck busy.
+make_orca_watch_stub() {  # <dir> -> echoes fakebin dir
+  local dir=$1 fb="$1/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  "status "*)
+    printf '%s\n' '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}'
+    exit 0 ;;
+  "terminal show")
+    printf '%s\n' '{"ok":true,"result":{"terminal":{"handle":"term_523b3194","worktreeId":"wt_1","tabId":"tab_1","leafId":"leaf_1","status":"running","connected":true,"writable":true,"executionHostId":"local","worktreePath":"/tmp"}}}'
+    exit 0 ;;
+  "agent list")
+    if [ "${FM_FAKE_ORCA_AGENT_STATE:-working}" = FAIL ]; then
+      exit 1
+    elif [ "${FM_FAKE_ORCA_AGENT_STATE:-working}" = none ]; then
+      printf '%s\n' '{"ok":true,"result":{"agents":[]}}'
+    else
+      printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab_1:leaf_1","state":"%s","updatedAt":1797553600000}]}}\n' "${FM_FAKE_ORCA_AGENT_STATE:-working}"
+    fi
+    exit 0 ;;
+  "terminal read")
+    if [ "${FM_FAKE_ORCA_READ_EMPTY:-0}" = 1 ]; then
+      printf '%s\n' '{"ok":true,"result":{"terminal":{"status":"running","source":"stream","tail":[]}}}'
+    elif [ -n "${FM_FAKE_ORCA_CAPTURE:-}" ] && [ -f "$FM_FAKE_ORCA_CAPTURE" ]; then
+      python3 -c '
+import json, sys
+lines = open(sys.argv[1]).read().splitlines()
+print(json.dumps({"ok": True, "result": {"terminal": {"status": "running", "source": "screen", "tail": lines}}}))
+' "$FM_FAKE_ORCA_CAPTURE"
+    else
+      printf '%s\n' '{"ok":true,"result":{"terminal":{"status":"running","source":"screen","tail":["Working on record..."]}}}'
+    fi
+    exit 0 ;;
+  "terminal send")
+    printf 'SEND: %s\n' "$*" >> "${FM_SEND_LOG:-/dev/null}"
+    printf '%s\n' '{"ok":true,"result":{}}'
+    exit 0 ;;
+esac
+printf '%s\n' '{"ok":true,"result":{}}'
+exit 0
+SH
+  chmod +x "$fb/orca"
+  ln -sf orca "$fb/orca-ide"
+  printf '%s\n' "$fb"
+}
+
+set_path_unread_ns() {  # <path> <epoch-sec> [nanosec]
+  python3 -c '
+import os, sys
+m = int(sys.argv[2]) * 1_000_000_000 + int(sys.argv[3])
+os.utime(sys.argv[1], ns=(m - 1_000_000_000, m))
+' "$1" "$2" "${3:-0}"
+}
+
+set_path_times_ns() {  # <path> <atime-sec> <atime-ns> <mtime-sec> <mtime-ns>
+  python3 -c '
+import os, sys
+a = int(sys.argv[2]) * 1_000_000_000 + int(sys.argv[3])
+m = int(sys.argv[4]) * 1_000_000_000 + int(sys.argv[5])
+os.utime(sys.argv[1], ns=(a, m))
+' "$1" "$2" "$3" "$4" "$5"
+}
+
+write_busy_record_at() {  # <state> <task> <gen> <state-word> <source> <event> <epoch-sec>
+  local state=$1 task=$2 gen=$3 st=$4 src=$5 ev=$6 ep=$7
+  local rec="$state/$task.busy-state"
+  printf 'v1 gen=%s seq=2 state=%s source=%s event=%s ts=%s\n' "$gen" "$st" "$src" "$ev" "$ep" > "$rec"
+  set_path_times_ns "$rec" "$ep" 0 "$ep" 0
+}
+
+# Shared Orca busy fixture setup: echoes "<case-dir> <gen>".
+setup_orca_busy_case() {  # <name> <task> [kind] [harness] [busy-epoch]
+  local name=$1 task=$2 kind=${3:-secondmate} harness=${4:-claude} busy_ep=${5:-}
+  local dir="$TMP_ROOT/$name" state gen
+  state="$dir/state"
+  mkdir -p "$state"
+  make_orca_watch_stub "$dir" >/dev/null
+  fm_write_meta "$state/$task.meta" "backend=orca" "window=term_523b3194" "kind=$kind" "harness=$harness"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task")
+  if [ -n "$busy_ep" ]; then
+    write_busy_record_at "$state" "$task" "$gen" busy claude-hook user-prompt-submit "$busy_ep"
+  fi
+  printf '%s %s' "$dir" "$gen"
+}
+
+orca_steer_check() {  # <case-dir> <task> [grace] [busy-max] [turn-max] [agent-state] [capture] [read-empty]
+  local dir=$1 task=$2 grace=${3:-90} bmax=${4:-2} tmax=${5:-3600} astate=${6:-working} cap=${7:-} empty=${8:-0}
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" \
+    FM_SEND_LOG="$dir/send.log" FM_FAKE_ORCA_AGENT_STATE="$astate" \
+    FM_FAKE_ORCA_CAPTURE="$cap" FM_FAKE_ORCA_READ_EMPTY="$empty" \
+    FM_TASK_INBOX_GRACE_SECS="$grace" FM_TASK_INBOX_BUSY_MAX="$bmax" \
+    FM_BUSY_TURN_MAX_SECS="$tmax" \
+    bash -c '. "$1" && inbox_steer_check term_523b3194 "$2"' _ "$WATCH" "$task" > "$dir/check.out" 2>&1
+}
+
+# Regression for the 2026-12-17 ahr false alarm: a busy seat that already read
+# the pending record without a doorbell (post-write turn OR mid-turn read) is
+# not reported stuck-busy, while a busy seat that never read the record (even if
+# its turn started after the record was written) still raises stuck-busy after
+# FM_TASK_INBOX_BUSY_MAX consecutive due polls.
+test_watcher_busy_working_read_record_no_false_alarm() {
+  local now pair dir gen state rec
+  now=$(date +%s)
+
+  # A. Original incident: idle -> record written -> seat reads without doorbell
+  #    and goes busy -> stays busy across 3 due polls -> moves to handled.
+  pair=$(setup_orca_busy_case orca-working-read-record ahr secondmate claude)
+  dir=${pair% *}; gen=${pair#* }; state="$dir/state"
+  write_busy_record_at "$state" ahr "$gen" idle claude-hook stop "$((now - 180))"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "act on this steer")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  write_busy_record_at "$state" ahr "$gen" busy claude-hook user-prompt-submit "$((now - 115))"
+
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "seat busy working a read record raised a false wake:"$'\n'"$(cat "$state/.wake-queue")"
+  [ ! -s "$dir/send.log" ] || fail "busy working seat was typed into:"$'\n'"$(cat "$dir/send.log")"
+  [ ! -e "$state/ahr.inbox/.busy-state" ] || fail "working read record accumulated busy deferrals"
+
+  mv "$rec" "$state/ahr.inbox/handled/"
+  write_busy_record_at "$state" ahr "$gen" idle claude-hook stop "$now"
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] || fail "handled read record raised a wake"
+  [ ! -e "$state/ahr.inbox/.delivery-index" ] || fail "empty inbox retained .delivery-index"
+
+  # B. Mid-turn read: seat ALREADY busy before record write reads record
+  #    mid-turn without a doorbell -> stays busy across 3 due polls -> handled.
+  pair=$(setup_orca_busy_case orca-midturn-read ahr secondmate claude "$((now - 200))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "mid-turn steer")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "mid-turn read during already-running turn raised false wake:"$'\n'"$(cat "$state/.wake-queue")"
+  [ ! -s "$dir/send.log" ] || fail "mid-turn busy seat was typed into"
+  mv "$rec" "$state/ahr.inbox/handled/"
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] || fail "mid-turn handled record raised a wake"
+
+  # C. Post-write unrelated busy turn (NEVER reads record): MUST escalate at 2.
+  pair=$(setup_orca_busy_case orca-postwrite-unread ahr secondmate claude)
+  dir=${pair% *}; gen=${pair#* }; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "unread during post-write turn")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  write_busy_record_at "$state" ahr "$gen" busy claude-hook user-prompt-submit "$((now - 115))"
+
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] || fail "post-write unread control escalated on first poll"
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$state/.wake-queue" \
+    || fail "post-write unrelated busy turn with unread record did not escalate:"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
+  [ ! -s "$dir/send.log" ] || fail "post-write unread control typed into busy pane"
+
+  # D. Pre-write stuck-busy control (never reads record): MUST escalate at 2.
+  pair=$(setup_orca_busy_case orca-stuck-busy-control ahr secondmate claude "$((now - 200))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "unread while stuck")
+  set_path_unread_ns "$rec" "$((now - 120))"
+
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] || fail "stuck control escalated on first busy poll"
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$state/.wake-queue" \
+    || fail "genuinely stuck-busy seat did not escalate after 2 due polls:"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
+  [ ! -s "$dir/send.log" ] || fail "stuck control typed into busy pane"
+
+  # E. Non-hooked harness (grok on tmux with rendered busy footer): reading the
+  #    record avoids stuck-busy; leaving it unread still escalates at 2.
+  dir=$(busy_case grok-read-record)
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=grok"
+  set_path_unread_ns "$dir/state/t1.inbox/001.msg" "$((now - 120))"
+  cat "$dir/state/t1.inbox/001.msg" >/dev/null
+  busy_steer_check "$dir"
+  busy_steer_check "$dir"
+  [ ! -s "$dir/state/.wake-queue" ] \
+    || fail "non-hooked harness reading its record raised false stuck-busy:"$'\n'"$(cat "$dir/state/.wake-queue")"
+
+  dir=$(busy_case grok-unread-record)
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=grok"
+  set_path_unread_ns "$dir/state/t1.inbox/001.msg" "$((now - 120))"
+  busy_steer_check "$dir"
+  busy_steer_check "$dir"
+  grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$dir/state/.wake-queue" \
+    || fail "non-hooked harness with unread record did not escalate stuck-busy"
+
+  pass "watcher: read-and-busy seats (post-write, mid-turn, non-hooked) avoid false stuck-busy while unread busy seats still escalate"
+}
+
+# Guardrails ensuring kernel read-evidence deferral can never hide a genuinely
+# stuck seat or get polluted by Firstmate's own scans.
+test_watcher_busy_read_record_guardrails() {
+  local now pair dir gen state rec rec2 picker idle_cap bad_ring
+  now=$(date +%s)
+
+  # 1. Subsecond ordering: atime <= mtime escalates (covers unread & noatime);
+  #    atime 10ms after mtime does not.
+  pair=$(setup_orca_busy_case read-subsec-equal t1 ship claude "$((now - 120))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "equal atime mtime")
+  set_path_times_ns "$rec" "$((now - 120))" 200000000 "$((now - 120))" 200000000
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "equal atime == mtime (noatime shape) did not fail closed"
+
+  pair=$(setup_orca_busy_case read-subsec-after t1 ship claude "$((now - 120))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "subsec after")
+  set_path_times_ns "$rec" "$((now - 120))" 210000000 "$((now - 120))" 200000000
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "same-second read 10ms after write raised false stuck-busy:"$'\n'"$(cat "$state/.wake-queue")"
+
+  # 2. Firstmate's own scans never pollute unread atime or erase worker reads:
+  #    oldest_unhandled, is_fire_and_forget, write_idempotent (event-id and
+  #    body-digest), and pending-reply local-inbox/mate-requests scans keep an
+  #    indexed record unread and tracked without opening pending .msg files.
+  dir="$TMP_ROOT/no-atime-pollution"; state="$dir/state"; mkdir -p "$state/t1.inbox/handled"
+  local fm_mark
+  fm_mark=$(bash -c '. "$1" && printf "%s" "$FM_FROMFIRST_MARK"' _ "$ROOT/bin/fm-operational-input.sh")
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "${fm_mark}corr=0123456789abcdef check me"$'\n'"Required skills: diagnosing-bugs")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  # Legacy hand-written record without a .delivery-index row (pre-upgrade shape).
+  rec2="$state/t1.inbox/002.msg"
+  printf 'schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\nlegacy body\n' > "$rec2"
+  set_path_unread_ns "$rec2" "$((now - 120))"
+  inbox_lib "$state" fm_task_inbox_oldest_unhandled "$state" t1 >/dev/null
+  ! inbox_lib "$state" fm_task_inbox_is_fire_and_forget "$rec"
+  ! inbox_lib "$state" fm_task_inbox_is_fire_and_forget "$rec2"
+  inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "event body" '' 0123456789abcdef >/dev/null
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    . "$2"
+    fm_pending_reply_local_inbox_unhandled "$3" t1 0123456789abcdef
+    reqs=$(fm_pending_reply_mate_requests "$3/t1.inbox")
+    case "$reqs" in *0123456789abcdef*diagnosing-bugs*) ;; *) exit 2 ;; esac
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$ROOT/bin/fm-pending-reply-lib.sh" "$state" \
+    || fail "indexed pending-reply scans did not match marked corr and skills"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" \
+    || fail "Firstmate internal scans polluted unread atime on indexed record"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec2" \
+    || fail "pre-upgrade legacy record was falsely classified as read"
+  # Worker now reads rec -> becomes read; a subsequent body-dedup idempotent
+  # write preserves BOTH the already-read record AND the unread sibling's
+  # tracked status (without opening 003.msg), so a later worker read of 003.msg
+  # is still detected.
+  cat "$rec" >/dev/null
+  inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+    || fail "worker read after internal scans was not detected"
+  inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "unrelated body steer" >/dev/null
+  inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+    || fail "already-read record lost read status after body-dedup write"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$state/t1.inbox/003.msg" \
+    || fail "unread sibling record was falsely marked read by body-dedup write"
+  cat "$state/t1.inbox/003.msg" >/dev/null
+  inbox_lib "$state" fm_task_inbox_record_was_read "$state/t1.inbox/003.msg" >/dev/null \
+    || fail "unread sibling record lost tracking after body-dedup write"
+
+  # 2b. Pre-upgrade legacy record (absent from .delivery-index) whose atime was
+  #     advanced by an older watcher's awk scan still fails closed and raises
+  #     stuck-busy after 2 due polls.
+  pair=$(setup_orca_busy_case read-legacy-preupgrade t1 secondmate claude "$((now - 200))")
+  dir=${pair% *}; state="$dir/state"
+  mkdir -p "$state/t1.inbox/handled"
+  rec="$state/t1.inbox/001.msg"
+  printf 'schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\npre-upgrade unread steer\n' > "$rec"
+  set_path_times_ns "$rec" "$((now - 100))" 0 "$((now - 120))" 0
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "pre-upgrade unindexed record with advanced atime suppressed stuck-busy"
+
+  # 2d. Idempotent retry on an unread pending record keeps it tracked and unread:
+  #     if the worker later reads it without a doorbell, 0 wakes; if the worker
+  #     never reads it, 2 busy due polls still escalate stuck-busy.
+  pair=$(setup_orca_busy_case read-after-idem-retry ahr secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "remote retry body")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "remote retry body")
+  [ "$rec2" = "$rec" ] || fail "idempotent retry did not reuse $rec: $rec2"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+    || fail "idempotent retry falsely marked unread record read"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "worker read after idempotent retry raised false stuck-busy:"$'\n'"$(cat "$state/.wake-queue")"
+
+  pair=$(setup_orca_busy_case unread-after-idem-retry ahr secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "remote retry unread")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "remote retry unread" >/dev/null
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unread record after idempotent retry did not escalate stuck-busy"
+
+  # 2e. Read-only, unreadable, or corrupt .delivery-index fails closed without
+  #     opening unread pending records or hiding stuck-busy seats.
+  pair=$(setup_orca_busy_case ro-index-idem ahr secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "ro index retry")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  chmod 0444 "$state/ahr.inbox/.delivery-index"
+  # Same-body retry uses digest index without writing or opening 001.msg.
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "ro index retry")
+  [ "$rec2" = "$rec" ] || { chmod 0644 "$state/ahr.inbox/.delivery-index"; fail "ro index same-body retry failed"; }
+  # Distinct new write refuses safely on unwritable .delivery-index.
+  if inbox_lib "$state" fm_task_inbox_write "$state" ahr "new steer on ro index" >/dev/null 2>&1; then
+    chmod 0644 "$state/ahr.inbox/.delivery-index"
+    fail "fm_task_inbox_write succeeded on read-only .delivery-index"
+  fi
+  chmod 0644 "$state/ahr.inbox/.delivery-index"
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unread record behind read-only .delivery-index failed to escalate stuck-busy"
+
+  # Indexed record lacking a body digest ('-') with read-only .delivery-index:
+  # idempotent write refuses safely without opening 001.msg.
+  pair=$(setup_orca_busy_case ro-index-nodigest ahr secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "nodigest body")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  printf '001.msg\tordinary\ttracked\t-\t-\t-\t-\n' > "$state/ahr.inbox/.delivery-index"
+  chmod 0444 "$state/ahr.inbox/.delivery-index"
+  if inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "nodigest body" >/dev/null 2>&1; then
+    chmod 0644 "$state/ahr.inbox/.delivery-index"
+    fail "idempotent write opened unread tracked record despite read-only .delivery-index"
+  fi
+  chmod 0644 "$state/ahr.inbox/.delivery-index"
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unread record after refused nodigest retry did not escalate stuck-busy"
+
+  # Unreadable (chmod 000) .delivery-index refuses idempotent scan without touching 001.msg.
+  pair=$(setup_orca_busy_case unreadable-index-idem ahr secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" ahr "unreadable index body")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  chmod 0000 "$state/ahr.inbox/.delivery-index"
+  if inbox_lib "$state" fm_task_inbox_write_idempotent "$state" ahr "unreadable index body" >/dev/null 2>&1; then
+    chmod 0644 "$state/ahr.inbox/.delivery-index"
+    fail "idempotent write opened pending record with unreadable .delivery-index"
+  fi
+  chmod 0644 "$state/ahr.inbox/.delivery-index"
+  orca_steer_check "$dir" ahr
+  orca_steer_check "$dir" ahr
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unread record behind unreadable .delivery-index failed to escalate after permissions restored"
+
+  # Symlinked .delivery-index is refused even when Required skills: - skips indexing.
+  dir="$TMP_ROOT/symlink-index-dash-skill"; state="$dir/state"; mkdir -p "$state/ahr.inbox/handled"
+  : > "$dir/index.target"
+  ln -s "$dir/index.target" "$state/ahr.inbox/.delivery-index"
+  if inbox_lib "$state" fm_task_inbox_write "$state" ahr $'Required skills: -\nbody' >/dev/null 2>&1; then
+    fail "fm_task_inbox_write bypassed symlinked .delivery-index for Required skills: -"
+  fi
+  [ ! -e "$state/ahr.inbox/001.msg" ] || fail "refused symlink-index write created 001.msg"
+
+  # 2f. Truncated, extra-column, or malformed .delivery-index rows (including
+  #     form-feed/vertical-tab whitespace in skills) fail closed on read
+  #     detection while pending-reply scans fall back cleanly so correlated
+  #     requests never disappear.
+  local bad_idx_row bad_idx_n=0
+  for bad_idx_row in \
+    $'001.msg\tordinary\ttracked' \
+    $'001.msg\tordinary\ttracked\t-\t-\t-\t-\textra' \
+    $'001.msg\tbadmode\ttracked\t-\t-\t-\t-' \
+    $'001.msg\tordinary\ttracked\tNOTHEX\t-\t-\t-' \
+    $'001.msg\tordinary\ttracked\t-\tskill\fname\t-\t-' \
+    $'001.msg\tordinary\ttracked\t-\tskill\vname\t-\t-'; do
+    bad_idx_n=$((bad_idx_n + 1))
+    pair=$(setup_orca_busy_case "bad-index-$bad_idx_n" t1 secondmate claude "$((now - 115))")
+    dir=${pair% *}; state="$dir/state"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "${fm_mark}corr=fedcba9876543210 keep visible")
+    set_path_unread_ns "$rec" "$((now - 120))"
+    cat "$rec" >/dev/null
+    printf '%s\n' "$bad_idx_row" >> "$state/t1.inbox/.delivery-index"
+    ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" >/dev/null \
+      || fail "corrupt .delivery-index row ($bad_idx_row) did not fail closed on record_was_read"
+    FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      . "$2"
+      fm_pending_reply_local_inbox_unhandled "$3" t1 fedcba9876543210
+      reqs=$(fm_pending_reply_mate_requests "$3/t1.inbox")
+      case "$reqs" in *fedcba9876543210*) ;; *) exit 2 ;; esac
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$ROOT/bin/fm-pending-reply-lib.sh" "$state" \
+      || fail "corrupt .delivery-index row ($bad_idx_row) hid a pending correlated request"
+    orca_steer_check "$dir" t1
+    orca_steer_check "$dir" t1
+    grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+      || fail "corrupt .delivery-index row ($bad_idx_row) suppressed stuck-busy"
+  done
+
+  # 2g. fm_pending_reply_mate_requests and fm_pending_reply_local_inbox_unhandled
+  #     join .delivery-index in one linear pass (never calling per-record lookup
+  #     and never opening indexed pending .msg files).
+  dir="$TMP_ROOT/linear-index-scan"; state="$dir/state"; mkdir -p "$state"
+  local idx_i corr_hex
+  for ((idx_i=1; idx_i<=20; idx_i++)); do
+    printf -v corr_hex '%016x' "$idx_i"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "${fm_mark}corr=$corr_hex linear $idx_i")
+    set_path_unread_ns "$rec" "$((now - 120))"
+  done
+  : > "$dir/join.log"
+  : > "$dir/lookup.log"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    . "$2"
+    eval "$(declare -f fm_task_inbox_index_join_pending | sed "1s/fm_task_inbox_index_join_pending/_orig_join/")"
+    join_log=$4
+    lookup_log=$5
+    fm_task_inbox_index_join_pending() {
+      printf "join\n" >> "$join_log"
+      _orig_join "$@"
+    }
+    fm_task_inbox_index_lookup() {
+      printf "lookup\n" >> "$lookup_log"
+      return 99
+    }
+    out=$(fm_pending_reply_mate_requests "$3/t1.inbox")
+    [ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" -eq 20 ] || exit 21
+    fm_pending_reply_local_inbox_unhandled "$3" t1 0000000000000014 || exit 23
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$ROOT/bin/fm-pending-reply-lib.sh" "$state" "$dir/join.log" "$dir/lookup.log" \
+    || fail "pending-reply linear index scan failed (rc=$?)"
+  [ "$(wc -l < "$dir/join.log" | tr -d ' ')" -eq 2 ] \
+    || fail "expected 1 index join per 20-record scan (2 total), got $(wc -l < "$dir/join.log")"
+  [ ! -s "$dir/lookup.log" ] \
+    || fail "pending-reply bulk scan called per-record index lookup"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$state/t1.inbox/020.msg" >/dev/null \
+    || fail "linear pending-reply scan polluted unread atime"
+
+  # 2c. Tern and Rex native probes fail closed on unknown/empty/dead/blocked/error
+  #     and allow only positively supported readable states.
+  dir="$TMP_ROOT/read-tern-rex-failclosed"; state="$dir/state"; mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "tern rex check")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_backend_source() { return 0; }
+    fm_backend_tern_target_ready() { FM_BACKEND_TERN_BLOCK_ID=42; return 0; }
+    # Tern: bad/unknown/dead/waiting_input/corrupt JSON must all fail closed.
+    for json in \
+      "not-json" \
+      "[{\"pane\":42,\"alive\":true,\"state\":\"unknown\"}]" \
+      "[{\"pane\":42,\"alive\":true,\"state\":\"waiting_input\"}]" \
+      "[{\"pane\":42,\"alive\":false,\"state\":\"working\"}]"; do
+      fm_backend_tern_agents_json() { printf "%s" "$json"; }
+      ! fm_task_inbox_busy_working_record "$2" t1 "$3" tern s/42 "busy screen" || exit 11
+    done
+    for json in \
+      "[{\"pane\":42,\"alive\":true,\"state\":\"working\"}]" \
+      "[{\"pane\":42,\"alive\":true,\"state\":\"idle\"}]" \
+      "[]"; do
+      fm_backend_tern_agents_json() { printf "%s" "$json"; }
+      fm_task_inbox_busy_working_record "$2" t1 "$3" tern s/42 "busy screen" || exit 12
+    done
+    # Rex: unreadable/empty/blocked/error/unknown state must fail closed.
+    FM_BACKEND_REX_MARK_APP=firstmate-mark
+    fm_backend_rex_live_pids() { printf "[100]"; }
+    for st in \
+      "" \
+      "not-json" \
+      "{}" \
+      "{\"records\":[{\"app\":\"claude\",\"owner\":{\"pid\":100},\"state\":\"blocked\"}]}" \
+      "{\"records\":[{\"app\":\"claude\",\"owner\":{\"pid\":100},\"state\":\"error\"}]}" \
+      "{\"records\":[{\"app\":\"claude\",\"owner\":{\"pid\":100},\"state\":\"mystery\"}]}"; do
+      fm_backend_rex_block_call() { [ -n "$st" ] && printf "%s" "$st"; }
+      ! fm_task_inbox_busy_working_record "$2" t1 "$3" rex b1 "busy screen" || exit 13
+    done
+    fm_backend_rex_live_pids() { return 1; }
+    fm_backend_rex_block_call() { printf "{\"records\":[]}"; }
+    ! fm_task_inbox_busy_working_record "$2" t1 "$3" rex b1 "busy screen" || exit 14
+    fm_backend_rex_live_pids() { printf "[100]"; }
+    for st in \
+      "{\"records\":[]}" \
+      "{\"records\":[{\"app\":\"claude\",\"owner\":{\"pid\":100},\"state\":\"working\"}]}" \
+      "{\"records\":[{\"app\":\"claude\",\"owner\":{\"pid\":100},\"state\":\"idle\"}]}"; do
+      fm_backend_rex_block_call() { printf "%s" "$st"; }
+      fm_task_inbox_busy_working_record "$2" t1 "$3" rex b1 "busy screen" || exit 15
+    done
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$rec" \
+    || fail "Tern/Rex native-state fail-closed check failed (rc=$?)"
+
+  # 3. Native blocked, waiting, and unreadable/failed Orca probes fail closed.
+  for bad_state in blocked waiting FAIL; do
+    pair=$(setup_orca_busy_case "read-orca-$bad_state" t1 secondmate claude "$((now - 115))")
+    dir=${pair% *}; state="$dir/state"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "orca $bad_state")
+    set_path_unread_ns "$rec" "$((now - 120))"
+    cat "$rec" >/dev/null
+    orca_steer_check "$dir" t1 90 2 3600 "$bad_state"
+    orca_steer_check "$dir" t1 90 2 3600 "$bad_state"
+    grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+      || fail "Orca native state '$bad_state' did not fail closed on read record"
+  done
+
+  # 4. Failed / non-screen pane capture fails closed, while a readable blank
+  #    pane (e.g. claude -p in tmux with hooks) passes.
+  pair=$(setup_orca_busy_case read-empty-capture t1 secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "unreadable screen")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" t1 90 2 3600 working '' 1
+  orca_steer_check "$dir" t1 90 2 3600 working '' 1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unreadable/empty Orca screen capture did not fail closed"
+
+  dir="$TMP_ROOT/read-blank-tmux"; state="$dir/state"; mkdir -p "$state"
+  make_watch_stubs "$dir" >/dev/null
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=claude"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1)
+  write_busy_record_at "$state" t1 "$gen" busy claude-hook user-prompt-submit "$((now - 115))"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "readable blank pane")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  : > "$dir/blank.capture"
+  busy_steer_check "$dir" "$dir/blank.capture" 2
+  busy_steer_check "$dir" "$dir/blank.capture" 2
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "readable blank tmux pane with claude-hook busy raised false wake"
+
+  # 5. Blocking modal dialog in pane tail overrides read record (Orca and tmux).
+  picker="$TMP_ROOT/shared-picker.capture"
+  printf '%s\n' \
+    'Background work is running' \
+    '❯ 1. Exit and stop tasks' \
+    '  2. Move to background and exit' \
+    '  3. Stay' \
+    'Enter to confirm · Esc to cancel' > "$picker"
+  pair=$(setup_orca_busy_case read-orca-dialog t1 secondmate claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "orca modal")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" t1 90 2 3600 working "$picker"
+  orca_steer_check "$dir" t1 90 2 3600 working "$picker"
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "blocking modal dialog on Orca did not fail closed"
+
+  dir="$TMP_ROOT/read-tmux-dialog"; state="$dir/state"; mkdir -p "$state"
+  make_watch_stubs "$dir" >/dev/null
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=claude"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1)
+  write_busy_record_at "$state" t1 "$gen" busy claude-hook user-prompt-submit "$((now - 115))"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "tmux modal")
+  set_path_unread_ns "$rec" "$((now - 120))"
+  cat "$rec" >/dev/null
+  FM_BUSY_TURN_MAX_SECS=3600 busy_steer_check "$dir" "$picker" 2
+  FM_BUSY_TURN_MAX_SECS=3600 busy_steer_check "$dir" "$picker" 2
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "blocking modal dialog on tmux did not fail closed"
+
+  # 6. Existing FM_BUSY_TURN_MAX_SECS caps silent hang after read (secondmates too).
+  pair=$(setup_orca_busy_case read-over-turn-max t1 secondmate claude "$((now - 150))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "silent hang after read")
+  set_path_times_ns "$rec" "$((now - 150))" 0 "$((now - 200))" 0
+  orca_steer_check "$dir" t1 90 2 100 working
+  orca_steer_check "$dir" t1 90 2 100 working
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "read record past FM_BUSY_TURN_MAX_SECS did not escalate stuck-busy"
+
+  # 7. Future-skewed atime fails closed.
+  pair=$(setup_orca_busy_case read-future-skew t1 ship claude "$((now - 115))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "future skew")
+  set_path_times_ns "$rec" "$((now + 60))" 0 "$((now - 120))" 0
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "future-skewed atime was not rejected"
+
+  # 8. Malformed, corrupt, or symlinked .ring-state fails closed.
+  local bad_ring_n=0
+  for bad_ring in \
+    'garbage' \
+    $'001.msg\tNOT_A_COUNT\t'"$((now - 150))"$'\tattempted' \
+    $'001.msg\t1\tnotanumber\tattempted' \
+    $'001.msg\t1\t'"$((now - 150))"$'\tunknown-mode' \
+    $'001.msg\t1\t'"$((now - 150))"$'\tattempted\textra' \
+    $'001.msg\t1\t'"$((now - 150))"$'\tattempted\n002.msg\t1\t'"$((now - 150))"$'\tattempted' \
+    'SYMLINK'; do
+    bad_ring_n=$((bad_ring_n + 1))
+    pair=$(setup_orca_busy_case "read-bad-ring-$bad_ring_n" t1 ship claude "$((now - 115))")
+    dir=${pair% *}; state="$dir/state"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "bad ring state")
+    set_path_unread_ns "$rec" "$((now - 120))"
+    cat "$rec" >/dev/null
+    if [ "$bad_ring" = SYMLINK ]; then
+      printf '001.msg\t1\t%s\tattempted\n' "$((now - 150))" > "$dir/ring.target"
+      ln -s "$dir/ring.target" "$state/t1.inbox/.ring-state"
+    else
+      printf '%s\n' "$bad_ring" > "$state/t1.inbox/.ring-state"
+    fi
+    orca_steer_check "$dir" t1
+    orca_steer_check "$dir" t1
+    grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+      || fail "malformed .ring-state ($bad_ring) did not fail closed"
+  done
+
+  # 9. Attempted ring invalidates a pre-ring read; re-reading after ring clears it;
+  #    composer-blocked ring does not invalidate a read.
+  pair=$(setup_orca_busy_case read-ring-resets t1 ship claude "$((now - 200))")
+  dir=${pair% *}; gen=${pair#* }; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "ring resets unread")
+  set_path_unread_ns "$rec" "$((now - 300))"
+  cat "$rec" >/dev/null
+  # Seat goes idle without acking -> watcher rings (resets unread + records ring_at).
+  write_busy_record_at "$state" t1 "$gen" idle claude-hook stop "$((now - 250))"
+  idle_cap="$dir/idle.capture"
+  printf '╭────╮\n│    │\n╰────╯\n' > "$idle_cap"
+  orca_steer_check "$dir" t1 90 2 3600 'done' "$idle_cap"
+  grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "idle pre-ring fixture did not ring"
+  # Backdate .ring-state so the next poll is due again.
+  printf '001.msg\t1\t%s\tattempted\n' "$((now - 120))" > "$state/t1.inbox/.ring-state"
+  # Seat goes busy without re-reading -> must escalate stuck-busy at 2.
+  write_busy_record_at "$state" t1 "$gen" busy claude-hook user-prompt-submit "$((now - 100))"
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "ignored attempted ring did not escalate stuck-busy"
+
+  # Re-reading AFTER the attempted ring restores deferral.
+  pair=$(setup_orca_busy_case read-after-ring t1 ship claude "$((now - 100))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "read after ring")
+  set_path_unread_ns "$rec" "$((now - 300))"
+  printf '001.msg\t1\t%s\tattempted\n' "$((now - 120))" > "$state/t1.inbox/.ring-state"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "post-ring read raised false stuck-busy:"$'\n'"$(cat "$state/.wake-queue")"
+
+  # Explicit read_at < last_ring fails closed even if atime > mtime.
+  pair=$(setup_orca_busy_case read-older-than-ring t1 ship claude "$((now - 100))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "read older than ring")
+  set_path_times_ns "$rec" "$((now - 200))" 0 "$((now - 250))" 0
+  printf '001.msg\t1\t%s\tattempted\n' "$((now - 120))" > "$state/t1.inbox/.ring-state"
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "read predating last attempted ring was not rejected"
+
+  # 10. Reopening an unproven required-skill record resets unread so it cannot
+  #     hide behind the pre-ack read.
+  pair=$(setup_orca_busy_case read-reopen-unproven t1 ship claude "$((now - 100))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 $'Required skills: diagnosing-bugs\nfollow skill')
+  set_path_unread_ns "$rec" "$((now - 200))"
+  cat "$rec" >/dev/null
+  mv "$rec" "$state/t1.inbox/handled/"
+  inbox_lib "$state" fm_task_inbox_reopen_unproven "$state" t1
+  [ -f "$rec" ] || fail "unproven record was not reopened"
+  ! inbox_lib "$state" fm_task_inbox_record_was_read "$rec" \
+    || fail "reopened unproven record stayed marked read"
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "reopened unproven record did not escalate when busy without re-read"
+
+  # 11. Pre-read deferral clears once the record is read; a queued unread
+  #     successor 002.msg is NOT hidden by reading 001.msg.
+  pair=$(setup_orca_busy_case read-transition-successor t1 secondmate claude "$((now - 200))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "first record")
+  set_path_unread_ns "$rec" "$((now - 150))"
+  orca_steer_check "$dir" t1
+  [ -f "$state/t1.inbox/.busy-state" ] || fail "pre-read busy did not record first deferral"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  [ ! -s "$state/.wake-queue" ] || fail "reading record did not pause stuck-busy"
+  [ ! -e "$state/t1.inbox/.busy-state" ] || fail "reading record did not clear prior busy deferral"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "queued unread successor")
+  set_path_unread_ns "$rec2" "$((now - 120))"
+  mv "$rec" "$state/t1.inbox/handled/"
+  orca_steer_check "$dir" t1
+  [ ! -s "$state/.wake-queue" ] || fail "unread successor escalated on first poll"
+  orca_steer_check "$dir" t1
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" \
+    || fail "unread successor 002.msg was hidden by reading 001.msg"
+
+  # 12. Unwritable .busy-state reset while working a read record surfaces once.
+  pair=$(setup_orca_busy_case read-unwritable-reset t1 ship claude "$((now - 200))")
+  dir=${pair% *}; state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "unwritable reset")
+  set_path_unread_ns "$rec" "$((now - 150))"
+  orca_steer_check "$dir" t1
+  block_busy_reset "$dir"
+  cat "$rec" >/dev/null
+  orca_steer_check "$dir" t1
+  orca_steer_check "$dir" t1
+  [ "$(grep -c 'steering-inbox busy bookkeeping unwritable' "$state/.wake-queue" 2>/dev/null)" = 1 ] \
+    || fail "unwritable busy-state reset while working read record did not surface once"
+
+  pass "watcher: read-record busy guardrails enforce subsecond order, no-atime scans, native/pane fail-closed, turn bound, ring/reopen resets, successor isolation, and bookkeeping errors"
+}
+test_watcher_busy_working_read_record_no_false_alarm
+test_watcher_busy_read_record_guardrails

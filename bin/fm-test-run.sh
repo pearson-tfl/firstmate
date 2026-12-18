@@ -390,6 +390,7 @@ family_for_basename() {
     fm-host-mirror-live-e2e.test.sh|\
     fm-quota-array-dispatch-live-e2e.test.sh|fm-send-secondmate-marker-herdr-e2e.test.sh|\
     fm-send-inbox-doorbell-live-e2e.test.sh|\
+    fm-task-inbox-busy-live-e2e.test.sh|\
     fm-secondmate-busy-contract-live-e2e.test.sh|fm-secondmate-context-live-e2e.test.sh|\
     fm-secondmate-watcher-busy-live-e2e.test.sh|\
     fm-calm-claude-mod-plugin.test.sh|fm-calm-claude-mod-live-e2e.test.sh|\
@@ -981,6 +982,7 @@ tests/fm-supervision-host-park.test.sh 329326
 tests/fm-supervision-host.test.sh 435581
 tests/fm-tangle-guard.test.sh 10935
 tests/fm-task-delivery.test.sh 81073
+tests/fm-task-inbox-busy-live-e2e.test.sh 55
 tests/fm-task-inbox.test.sh 95877
 tests/fm-tasks-axi.test.sh 3028
 tests/fm-teardown-endpoint-safety.test.sh 55930

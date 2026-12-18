@@ -738,7 +738,11 @@ inbox_steer_check() {  # <window> <task>
       return 0
       ;;
   esac
-  watcher_capture "$backend" "$w" 40 "$(window_label "$w")" || WATCHER_CAPTURE=
+  local capture_ok=1
+  if ! watcher_capture "$backend" "$w" 40 "$(window_label "$w")"; then
+    WATCHER_CAPTURE=
+    capture_ok=0
+  fi
   tail40=$WATCHER_CAPTURE
   # Recovery is deliberately stricter than an ordinary advisory ring: the
   # previous escalation remains authoritative until the composer is positively
@@ -749,21 +753,34 @@ inbox_steer_check() {  # <window> <task>
   fi
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
     [ "$verb" != retry ] || return 0
-    if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
+    local inbox_dir
+    fm_task_inbox_dir_to inbox_dir "$STATE" "$task"
+    if fm_task_inbox_busy_working_record "$STATE" "$task" "$rec" "$backend" "$w" "$tail40" "$capture_ok"; then
+      if { [ -e "$inbox_dir/.busy-state" ] || [ -L "$inbox_dir/.busy-state" ]; } \
+        && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
+        reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset while $task is working $rec; inspect the inbox directory)"
+        verb=escalate
+      else
+        return 0
+      fi
+    elif ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
+      verb=escalate
     elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then
       reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
+      verb=escalate
     else
       return 0
     fi
-    verb=escalate
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
     reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"
     verb=escalate
   fi
   case "$verb" in
     ring|recover)
+      local ring_at
+      ring_at=$(date +%s)
       ring_rc=0
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
@@ -781,7 +798,7 @@ inbox_steer_check() {  # <window> <task>
       if [ "$verb" = recover ] && [ "$ring_rc" -ne 1 ]; then
         triage_log "steer-inbox composer recovered: $task ${rec##*/}; re-ring result=$ring_result; acknowledgement pending"
       fi
-      if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec" "$ring_result"; then
+      if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec" "$ring_result" "$ring_at"; then
         if [ ! -f "$rec" ]; then
           fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
           return 0

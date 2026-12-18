@@ -429,7 +429,7 @@ ring_unwatched_remote_secondmate() {  # <seat-id> <control-state> <meta>
     fi
     for f in "$control_state/$seat_id.inbox"/*.msg; do
       [ -f "$f" ] && [ ! -L "$f" ] || continue
-      if grep -qx 'delivery=fire-and-forget' "$f" 2>/dev/null \
+      if fm_task_inbox_is_fire_and_forget "$f" \
         && grep -Fq "$drain_text" "$f" 2>/dev/null; then
         existing_rec=$f
         break

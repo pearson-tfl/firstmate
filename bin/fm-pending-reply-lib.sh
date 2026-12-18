@@ -147,6 +147,8 @@ _FM_PENDING_REPLY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/n
 . "$_FM_PENDING_REPLY_LIB_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-required-skill-lib.sh
 . "$_FM_PENDING_REPLY_LIB_DIR/fm-required-skill-lib.sh"
+# shellcheck source=bin/fm-task-inbox-index-lib.sh
+. "$_FM_PENDING_REPLY_LIB_DIR/fm-task-inbox-index-lib.sh"
 
 FM_PENDING_REPLY_SCHEMA='fm-pending-reply.v1'
 FM_PENDING_REPLY_CORR_RE='corr=[A-Fa-f0-9]{16}'
@@ -764,12 +766,38 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
 # with no observed busy turn means the doorbell has not been taken, so a pure
 # idle observation must not fabricate turn completion.
 fm_pending_reply_local_inbox_unhandled() {  # <state-dir> <task_id> <corr_id>
-  local state=$1 task_id=$2 corr=$3 inbox msg in_body marked line
+  local state=$1 task_id=$2 corr=$3 inbox msg in_body marked line corr_lc
+  local join_out='' join_rc=0 kind f row_corrs
+  local -a pending_paths=() unindexed_paths=()
   [ -n "$state" ] && [ -n "$task_id" ] && [ -n "$corr" ] || return 1
   inbox="$state/${task_id}.inbox"
   [ -d "$inbox" ] || return 1
+  corr_lc=$(printf '%s' "$corr" | tr 'A-F' 'a-f')
   for msg in "$inbox"/*.msg; do
     [ -f "$msg" ] && [ ! -L "$msg" ] || continue
+    pending_paths+=("$msg")
+  done
+  [ "${#pending_paths[@]}" -gt 0 ] || return 1
+  join_out=$(printf '%s\n' "${pending_paths[@]}" | fm_task_inbox_index_join_pending "$inbox") || join_rc=$?
+  if [ "$join_rc" -eq 0 ]; then
+    while IFS=$'\t' read -r kind f _ _ _ row_corrs _ _ _; do
+      if [ "$kind" = I ]; then
+        case ",$row_corrs," in
+          *",$corr_lc,"*) return 0 ;;
+        esac
+      elif [ "$kind" = U ]; then
+        unindexed_paths+=("$f")
+      fi
+    done <<EOF
+$join_out
+EOF
+  else
+    unindexed_paths=("${pending_paths[@]}")
+  fi
+  [ "${#unindexed_paths[@]}" -gt 0 ] || return 1
+  # Unindexed legacy records (or records with an absent/corrupt index) are not
+  # read-tracked, so reading them here cannot manufacture worker-read evidence.
+  for msg in "${unindexed_paths[@]}"; do
     in_body=0
     marked=0
     while IFS= read -r line || [ -n "$line" ]; do
@@ -1830,14 +1858,51 @@ fm_pending_reply_mate_inbox_dir() {  # <home> <state>
 # order. A record without the marker is not a reply-bearing request, whatever
 # its text quotes. The fields are what fm_task_inbox_seq_of,
 # fm_pending_reply_extract_corr, and fm_required_skills_from_text give for the
-# record's body, read in one pass (fm_task_inbox_body_lines) so cost stays
-# linear.
+# record's body, read in one linear pass (indexed pending records via
+# fm_task_inbox_index_join_pending, unindexed and handled records via
+# fm_task_inbox_body_lines) so cost stays linear.
 fm_pending_reply_mate_requests() {  # <inbox-dir>
-  local inbox=$1 msg
+  local inbox=$1 msg first_corr out_skills seq unindexed=''
+  local join_out='' join_rc=0 kind f row_base row_corrs row_skills
+  local -a pending_paths=()
   [ -n "$inbox" ] && [ -d "$inbox" ] || return 0
-  for msg in "$inbox"/*.msg "$inbox"/handled/*.msg; do
-    [ -f "$msg" ] && printf '%s\n' "$msg"
-  done | fm_task_inbox_body_lines | FM_PR_MARK=$FM_FROMFIRST_MARK FM_PR_CORR_RE=$FM_PENDING_REPLY_CORR_RE \
+  # Indexed pending records are answered in one linear pass through
+  # bin/fm-task-inbox-index-lib.sh so this scan never opens unread pending
+  # .msg files.
+  for msg in "$inbox"/*.msg; do
+    [ -f "$msg" ] && [ ! -L "$msg" ] || continue
+    pending_paths+=("$msg")
+  done
+  if [ "${#pending_paths[@]}" -gt 0 ]; then
+    join_out=$(printf '%s\n' "${pending_paths[@]}" | fm_task_inbox_index_join_pending "$inbox") || join_rc=$?
+    if [ "$join_rc" -eq 0 ]; then
+      while IFS=$'\t' read -r kind f row_base _ _ row_corrs row_skills _ _; do
+        if [ "$kind" = I ]; then
+          if [ -n "$row_corrs" ] && [ "$row_corrs" != - ]; then
+            first_corr=${row_corrs%%,*}
+            out_skills=$row_skills
+            [ "$out_skills" != - ] || out_skills=''
+            seq=$((10#${row_base%.msg}))
+            printf '%s\t%s\t%s\t%s\n' "$seq" "$f" "$first_corr" "$out_skills"
+          fi
+        elif [ "$kind" = U ]; then
+          unindexed="$unindexed$f"$'\n'
+        fi
+      done <<EOF
+$join_out
+EOF
+    else
+      for msg in "${pending_paths[@]}"; do
+        unindexed="$unindexed$msg"$'\n'
+      done
+    fi
+  fi
+  {
+    printf '%s' "$unindexed"
+    for msg in "$inbox"/handled/*.msg; do
+      [ -f "$msg" ] && printf '%s\n' "$msg"
+    done
+  } | fm_task_inbox_body_lines | FM_PR_MARK=$FM_FROMFIRST_MARK FM_PR_CORR_RE=$FM_PENDING_REPLY_CORR_RE \
     FM_REQUIRED_SKILLS_LINE=$FM_REQUIRED_SKILLS_LINE LC_ALL=C awk "$FM_REQUIRED_SKILLS_AWK"'
     BEGIN { mark = ENVIRON["FM_PR_MARK"]; re = ENVIRON["FM_PR_CORR_RE"] }
     {

@@ -37,6 +37,11 @@
 #                              one retry ring (fm_task_inbox_mark_retry)
 #   <task>.inbox/.proof-pending names of records whose acknowledgement waits on
 #                              required-skill start proof (fm_task_inbox_reopen_unproven)
+#   <task>.inbox/.delivery-index append-only metadata index owned by
+#                              bin/fm-task-inbox-index-lib.sh (written before
+#                              atomic rename so polling, pending-reply checks,
+#                              and idempotent dedup never open indexed pending
+#                              records and pre-upgrade legacy records fail closed)
 #
 # Record format (fm_task_inbox_write / fm_task_inbox_body):
 #   schema=fm-task-inbox.v1
@@ -63,9 +68,18 @@
 # FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
 # caller owns the busy and recovery-grade endpoint checks: due actions deferred
 # by the caller's delivery guard consume a separate durable consecutive-poll budget,
-# FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
-# stuck-busy reason without submission. An allowed due check or acknowledgement
-# resets this budget. fm-busy-lib.sh owns the backend-specific delivery guard.
+# FM_TASK_INBOX_BUSY_MAX, unless fm_task_inbox_busy_working_record proves the
+# pending record itself is read-tracked in .delivery-index and has already been
+# read (kernel atime strictly newer than mtime, at/after any attempted ring for
+# that record, bounded by FM_BUSY_TURN_MAX_SECS, with no active blocking dialog
+# or native blocked/unreadable state). At that bound the same escalation path
+# surfaces a stuck-busy reason without submission. An allowed due check, an
+# active read-and-working turn, or acknowledgement resets this budget. Each new,
+# reopened, or about-to-ring record seeds atime = mtime - 1s so both Linux
+# relatime and macOS APFS advance atime on the worker's first read, while
+# Firstmate's own scans read .delivery-index instead of opening tracked pending
+# records (pre-upgrade legacy records, untracked records, and noatime
+# filesystems all fail closed).
 # Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
@@ -113,6 +127,8 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_TASK_INBOX_LIB_DIR/fm-required-skill-lib.sh"
 # shellcheck source=bin/fm-operational-input.sh
 . "$_FM_TASK_INBOX_LIB_DIR/fm-operational-input.sh"
+# shellcheck source=bin/fm-task-inbox-index-lib.sh
+. "$_FM_TASK_INBOX_LIB_DIR/fm-task-inbox-index-lib.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -164,6 +180,245 @@ fm_task_inbox_clear_busy() {  # <state-dir> <task-id>
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")
   rm -f "$dir/.busy-state" 2>/dev/null
+}
+
+# Seed <record-path>'s atime strictly before its mtime (mtime - 1s, preserving
+# exact mtime_ns) so both Linux relatime and macOS APFS advance atime > mtime
+# on the worker's first read while leaving fm_path_age untouched.
+_fm_task_inbox_mark_unread() {  # <record-path>
+  local rec=$1
+  [ -f "$rec" ] && [ ! -L "$rec" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$rec" <<'PY' 2>/dev/null
+import os, sys
+
+p = sys.argv[1]
+st = os.lstat(p)
+if not os.path.isfile(p) or os.path.islink(p):
+    sys.exit(1)
+m = st.st_mtime_ns
+a = m - 1_000_000_000 if m >= 1_000_000_000 else 0
+os.utime(p, ns=(a, m))
+PY
+    return $?
+  fi
+  if command -v perl >/dev/null 2>&1; then
+    perl -e '
+      my @s = lstat($ARGV[0]) or exit 1;
+      exit 1 unless -f _ && !-l _;
+      my $m = $s[9];
+      my $a = $m > 0 ? $m - 1 : 0;
+      utime($a, $m, $ARGV[0]) or exit 1;
+    ' "$rec" 2>/dev/null
+    return $?
+  fi
+  return 1
+}
+
+# Reset <record-path>'s unread atime and keep .delivery-index tracking in sync.
+# When unread seeding succeeds, keeps/sets tracked on already-indexed records
+# without inventing tracking for unindexed legacy records. When seeding fails,
+# ensures the record is untracked (failing closed if untracking fails).
+_fm_task_inbox_rearm_unread() {  # <record-path>
+  local rec=$1 dir base
+  dir=${rec%/*}
+  base=${rec##*/}
+  if _fm_task_inbox_mark_unread "$rec"; then
+    fm_task_inbox_index_set_track "$dir" "$base" tracked || true
+    return 0
+  fi
+  fm_task_inbox_index_ensure_untracked "$dir" "$base"
+}
+
+# Extract unique whole-word corr=<16hex> tokens (comma-separated, lowercased,
+# order-preserving) from a marked from-firstmate body, or "-" when unmarked or
+# none present. Matches bin/fm-pending-reply-lib.sh's marked-request rule.
+_fm_task_inbox_extract_marked_corrs() {  # <text>
+  local text=$1 first_line
+  first_line=${text%%$'\n'*}
+  case "$first_line" in
+    "${FM_FROMFIRST_MARK}"*) ;;
+    *) printf '%s' '-'; return 0 ;;
+  esac
+  printf '%s\n' "$text" | LC_ALL=C awk '
+    {
+      rest = $0
+      while (match(rest, /(^|[^A-Za-z0-9_])corr=[A-Fa-f0-9]{16}([^A-Za-z0-9_]|$)/)) {
+        tok = substr(rest, RSTART, RLENGTH)
+        sub(/^.*corr=/, "", tok)
+        tok = tolower(substr(tok, 1, 16))
+        if (!(tok in seen)) {
+          seen[tok] = 1
+          out = (out == "" ? tok : out "," tok)
+        }
+        rest = substr(rest, RSTART + RLENGTH - 1)
+      }
+    }
+    END { print (out == "" ? "-" : out) }
+  '
+}
+
+# 0 (printing whole-second atime epoch) iff <record-path> is read-tracked in
+# .delivery-index and has a readable kernel atime strictly newer than its mtime.
+# Fails closed on missing/symlink files, pre-upgrade unindexed or untracked
+# records, unreadable stat output, equal timestamps, or noatime filesystems.
+fm_task_inbox_record_was_read() {  # <record-path>
+  local rec=$1 dir base atime_ns mtime_ns a_sec a_frac m_sec m_frac
+  [ -f "$rec" ] && [ ! -L "$rec" ] || return 1
+  dir=${rec%/*}
+  base=${rec##*/}
+  fm_task_inbox_index_lookup "$dir" "$base" || return 1
+  [ "$FM_TASK_INBOX_IDX_TRACK" = tracked ] || return 1
+  atime_ns=$(fm_path_atime_ns "$rec") || return 1
+  mtime_ns=$(fm_path_mtime_ns "$rec") || return 1
+  a_sec=${atime_ns%%.*}; a_frac=${atime_ns#*.}
+  m_sec=${mtime_ns%%.*}; m_frac=${mtime_ns#*.}
+  case "$a_sec" in ''|*[!0-9]*) return 1 ;; esac
+  case "$a_frac" in ''|*[!0-9]*) return 1 ;; esac
+  case "$m_sec" in ''|*[!0-9]*) return 1 ;; esac
+  case "$m_frac" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#a_sec}" -le 12 ] && [ "${#m_sec}" -le 12 ] || return 1
+  [ "${#a_frac}" -eq 9 ] && [ "${#m_frac}" -eq 9 ] || return 1
+  if [ "$((10#$a_sec))" -gt "$((10#$m_sec))" ]; then
+    printf '%s' "$((10#$a_sec))"
+    return 0
+  fi
+  if [ "$((10#$a_sec))" -eq "$((10#$m_sec))" ] && [ "$((10#$a_frac))" -gt "$((10#$m_frac))" ]; then
+    printf '%s' "$((10#$a_sec))"
+    return 0
+  fi
+  return 1
+}
+
+# 0 iff a busy seat is demonstrably working a read-tracked pending record it has
+# already read (kernel atime strictly newer than mtime, at/after any attempted
+# ring for this record, bounded by FM_BUSY_TURN_MAX_SECS), with a readable
+# non-blocked pane and positively supported native backend state. Fails closed
+# (returns 1) whenever the record is unread, pre-upgrade unindexed, untracked,
+# stat or .ring-state is unreadable/malformed, the read predates an attempted
+# ring or is future-skewed or past FM_BUSY_TURN_MAX_SECS, a pane capture is
+# empty or shows a blocking modal dialog, or a native backend state probe is
+# blocked, dead, unknown, or unreadable - so a genuinely stuck busy seat still
+# consumes FM_TASK_INBOX_BUSY_MAX and escalates.
+fm_task_inbox_busy_working_record() {  # <state-dir> <task-id> <record-path> <backend> <target> [tail40] [capture-ok]
+  local state=$1 task=$2 rec=$3 backend=$4 target=$5 tail40=${6-} capture_ok=${7-}
+  local read_at now bound dir base ladder rec_base rec_count last_ring ring_result extra
+  local herdr_out herdr_state tern_agents tern_state rex_status rex_live rex_state
+  read_at=$(fm_task_inbox_record_was_read "$rec") || return 1
+  now=$(date +%s)
+  bound=${FM_BUSY_TURN_MAX_SECS:-3600}
+  case "$bound" in ''|*[!0-9]*) bound=3600 ;; esac
+  [ "${#bound}" -le 9 ] || bound=3600
+  [ "$read_at" -le "$((now + 5))" ] || return 1
+  [ "$((now - read_at))" -lt "$bound" ] || return 1
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  base=${rec##*/}
+  if [ -e "$dir/.ring-state" ] || [ -L "$dir/.ring-state" ]; then
+    [ -f "$dir/.ring-state" ] && [ ! -L "$dir/.ring-state" ] || return 1
+    ladder=$(cat "$dir/.ring-state" 2>/dev/null) || return 1
+    case "$ladder" in ''|*$'\n'*|*$'\t\t'*|$'\t'*|*$'\t') return 1 ;; esac
+    rec_base='' rec_count='' last_ring='' ring_result='' extra=''
+    IFS=$(printf '\t') read -r rec_base rec_count last_ring ring_result extra <<EOF
+$ladder
+EOF
+    [ -z "$extra" ] || return 1
+    fm_task_inbox_seq_of "${rec_base:-}" >/dev/null || return 1
+    case "${rec_count:-}" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#rec_count}" -le 9 ] || return 1
+    case "${last_ring:-}" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#last_ring}" -le 12 ] || return 1
+    case "${ring_result:-attempted}" in
+      attempted|composer-blocked|send-failed) ;;
+      *) return 1 ;;
+    esac
+    if [ "$rec_base" = "$base" ] && [ "${ring_result:-attempted}" = attempted ]; then
+      [ "$read_at" -ge "$last_ring" ] || return 1
+    fi
+  fi
+  if [ "$backend" != t3code ]; then
+    if [ -n "$capture_ok" ]; then
+      [ "$capture_ok" = 1 ] || return 1
+    else
+      [ -n "$tail40" ] || return 1
+    fi
+    # shellcheck source=/dev/null
+    declare -F fm_composer_blocking_dialog >/dev/null ||
+      . "$_FM_TASK_INBOX_LIB_DIR/fm-composer-lib.sh"
+    if [ -n "$tail40" ] && fm_composer_blocking_dialog "$tail40" >/dev/null; then
+      return 1
+    fi
+  fi
+  case "$backend" in
+    orca)
+      fm_backend_source orca >/dev/null 2>&1 || return 1
+      case "$(fm_backend_orca_agent_probe "$target" 2>/dev/null || true)" in
+        working|done|none) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    herdr)
+      fm_backend_source herdr >/dev/null 2>&1 || return 1
+      fm_backend_herdr_target_ready "$target" >/dev/null 2>&1 || return 1
+      # shellcheck disable=SC2154 # Set by fm_backend_herdr_target_ready.
+      herdr_out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" agent get "$FM_BACKEND_HERDR_PANE" 2>/dev/null) || return 1
+      herdr_state=$(printf '%s' "$herdr_out" | jq -r '
+        if (.result.agent.agent_status // "") != "" then .result.agent.agent_status
+        elif (.error.code // "") == "agent_not_found" then "none"
+        else "unreadable"
+        end' 2>/dev/null) || herdr_state=unreadable
+      case "$herdr_state" in
+        working|idle|done|none) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    tern)
+      fm_backend_source tern >/dev/null 2>&1 || return 1
+      fm_backend_tern_target_ready "$target" >/dev/null 2>&1 || return 1
+      tern_agents=$(fm_backend_tern_agents_json 2>/dev/null) || return 1
+      # shellcheck disable=SC2154 # Set by fm_backend_tern_target_ready.
+      tern_state=$(printf '%s' "$tern_agents" | jq -r --arg b "$FM_BACKEND_TERN_BLOCK_ID" '
+        ([ .[]? | select((.pane | tostring) == $b) ] | .[0]) as $e
+        | if $e == null then "none"
+          elif $e.alive == false then "dead"
+          else ($e.state // "unreadable")
+          end' 2>/dev/null) || tern_state=unreadable
+      case "$tern_state" in
+        working|idle|none) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    t3code)
+      fm_backend_source t3code >/dev/null 2>&1 || return 1
+      case "$(fm_backend_t3code_probe "$target" 2>/dev/null || true)" in
+        starting|running) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    rex)
+      fm_backend_source rex >/dev/null 2>&1 || return 1
+      rex_status=$(fm_backend_rex_block_call "$target" program_status 2>/dev/null) || return 1
+      rex_live=$(fm_backend_rex_live_pids "$target" 2>/dev/null) || return 1
+      # shellcheck disable=SC2154 # FM_BACKEND_REX_MARK_APP defined by rex adapter.
+      rex_state=$(jq -rn --argjson s "$rex_status" --argjson live "$rex_live" --arg mark "${FM_BACKEND_REX_MARK_APP:-}" '
+        if ($s | type) != "object" or (($s.records // null) | type) != "array" or ($live | type) != "array" then
+          "unreadable"
+        else
+          [$s.records[] | select((.app // "") != $mark
+            and (.owner.pid as $p | $p != null and ($live | index($p)) != null))] as $trusted
+          | if ($trusted | length) == 0 then
+              "none"
+            else
+              (first(("working", "blocked", "error", "done", "idle") as $want
+                | $trusted[] | select(.state == $want) | .state) // "unreadable")
+            end
+        end' 2>/dev/null) || rex_state=unreadable
+      case "$rex_state" in
+        working|idle|done|none) ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  return 0
 }
 
 fm_task_inbox_dir() {  # <state-dir> <task-id>
@@ -223,11 +478,24 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
 # rename. Prints the record path. Caller must hold .seq.lock.
 _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode] [event-id]
   local dir=$1 text=$2 delivery_mode=${3:-} event_id=${4:-} seq tmp rec status=0
+  local mode_word=ordinary req_skills corrs track_word=untracked body_sha='-' skills_word='-' index_record=1
+  fm_task_inbox_index_path_ok "$dir" || return 1
   seq=$(fm_task_inbox_next_seq "$dir")
   rec="$dir/$seq.msg"
+  [ "$delivery_mode" != fire-and-forget ] || mode_word=fire-and-forget
+  req_skills=$(fm_required_skills_from_text "$text")
+  corrs=$(_fm_task_inbox_extract_marked_corrs "$text")
+  body_sha=$(printf '%s' "$text" | fm_task_inbox_body_sha256) || body_sha='-'
+  if [ -n "$req_skills" ]; then
+    if [ "$req_skills" = - ] || ! fm_task_inbox_index_skills_valid "$req_skills"; then
+      index_record=0
+    else
+      skills_word=$req_skills
+    fi
+  fi
   # Index a start-proof record before it exists (see the header's proof gate),
   # so a failed index leaves no record the gate does not know about.
-  if [ -n "$(fm_required_skills_from_text "$text")" ]; then
+  if [ -n "$req_skills" ]; then
     { printf '%s\n' "$seq.msg" >> "$dir/.proof-pending"; } 2>/dev/null || return 1
   fi
   tmp=$(mktemp "$dir/.staging.XXXXXX") || return 1
@@ -245,7 +513,21 @@ _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode] [ev
       *$'\n') printf '%s' "$text" ;;
       *) printf '%s\n' "$text" ;;
     esac
-  } > "$tmp" && mv "$tmp" "$rec" || status=1
+  } > "$tmp" || status=1
+  if [ "$status" -eq 0 ]; then
+    # Seed unread atime BEFORE indexing and atomic rename so the record enters
+    # the inbox already unread; if seeding fails, record untracked (fail closed).
+    if _fm_task_inbox_mark_unread "$tmp"; then
+      track_word=tracked
+    fi
+    if [ "$index_record" -eq 1 ]; then
+      fm_task_inbox_index_append "$dir" "$seq.msg" "$mode_word" "$track_word" \
+        "$corrs" "$skills_word" "${event_id:--}" "$body_sha" || status=1
+    fi
+    if [ "$status" -eq 0 ]; then
+      mv "$tmp" "$rec" || status=1
+    fi
+  fi
   [ "$status" -eq 0 ] || { rm -f "$tmp"; return 1; }
   printf '%s' "$rec"
 }
@@ -277,20 +559,57 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
 # a repeated identical local steer is a deliberate new instruction.
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode] [event-id]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} event_id=${5:-} dir lock want have f rec='' status=0
-  local first_line=${3%%$'\n'*} scan_dir
-  local -a event_records=()
+  local first_line=${3%%$'\n'*} mode_word=ordinary want_sha='' join_out='' join_rc=0
+  local kind row_base row_mode row_track row_ev row_sha
+  local -a pending_paths=() fallback_pending=() event_records=()
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
   [ -z "$event_id" ] || [[ "$event_id" =~ ^[a-f0-9]{16}$ ]] || return 1
+  [ "$delivery_mode" != fire-and-forget ] || mode_word=fire-and-forget
   fm_task_inbox_lock_acquire "$lock" || return 1
   if [ -n "$event_id" ]; then
-    # Header-only identity lookup, not a match against quoted body content.
-    for f in "$dir"/*.msg "$dir/handled"/*.msg; do
+    # Check indexed pending records in one linear pass over .delivery-index so
+    # unread pending .msg files are never opened; refuse safely if an existing
+    # index is unreadable/symlink/corrupt while pending records exist.
+    for f in "$dir"/*.msg; do
       [ ! -L "$f" ] || { fm_lock_release "$lock"; return 1; }
-      [ ! -f "$f" ] || event_records+=("$f")
+      [ -f "$f" ] || continue
+      pending_paths+=("$f")
     done
-    if [ "${#event_records[@]}" -gt 0 ]; then
+    if [ "${#pending_paths[@]}" -gt 0 ]; then
+      join_out=$(printf '%s\n' "${pending_paths[@]}" | fm_task_inbox_index_join_pending "$dir") || join_rc=$?
+      if [ "$join_rc" -eq 2 ]; then
+        fm_lock_release "$lock"
+        return 1
+      elif [ "$join_rc" -eq 1 ]; then
+        event_records=("${pending_paths[@]}")
+      else
+        while IFS=$'\t' read -r kind f row_base _ _ _ _ row_ev _; do
+          if [ "$kind" = I ]; then
+            if [ "$row_ev" = "$event_id" ]; then
+              if [ -e "$dir/handled/$row_base" ]; then
+                rec="$dir/handled/$row_base"
+              elif [ -e "$f" ]; then
+                rec=$f
+              fi
+              [ -z "$rec" ] || break
+            fi
+          elif [ "$kind" = U ]; then
+            event_records+=("$f")
+          fi
+        done <<EOF
+$join_out
+EOF
+      fi
+    fi
+    if [ -z "$rec" ]; then
+      for f in "$dir/handled"/*.msg; do
+        [ ! -L "$f" ] || { fm_lock_release "$lock"; return 1; }
+        [ ! -f "$f" ] || event_records+=("$f")
+      done
+    fi
+    if [ -z "$rec" ] && [ "${#event_records[@]}" -gt 0 ]; then
       if ! rec=$(LC_ALL=C awk -v id="$event_id" '
         FNR == 1 { header=1 }
         header && $0 == "--" { header=0 }
@@ -302,67 +621,123 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
     fi
     if [ -z "$rec" ]; then
       rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode" "$event_id") || status=1
+    elif [ -e "$dir/handled/${rec##*/}" ]; then
+      rec="$dir/handled/${rec##*/}"
     fi
     fm_lock_release "$lock"
     [ "$status" -eq 0 ] || return 1
     printf '%s' "$rec"
     return 0
   fi
-  if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
-    if printf '%s' "$text" > "$want"; then
-      # One grep per directory replaces per-record parsing of unrelated history.
-      # Header/other-line hits are harmless: mode and exact body still decide.
-      # Empty bodies also match the separator, including empty legacy records.
-      [ -n "$text" ] || first_line=--
-      while IFS= read -r -d '' f; do
-        if [ ! -e "$f" ]; then
-          case "$f" in
-            "$dir"/*.msg)
-              f="$dir/handled/${f##*/}"
-              [ -e "$f" ] || continue
-              ;;
-            *) continue ;;
-          esac
-        fi
-        if [ "$delivery_mode" = fire-and-forget ]; then
-          fm_task_inbox_is_fire_and_forget "$f" || continue
-        elif fm_task_inbox_is_fire_and_forget "$f"; then
-          continue
-        fi
-        if ! fm_task_inbox_body "$f" > "$have" 2>/dev/null; then
-          case "$f" in
-            "$dir"/*.msg)
-              f="$dir/handled/${f##*/}"
-              fm_task_inbox_body "$f" > "$have" 2>/dev/null || continue
-              ;;
-            *) continue ;;
-          esac
-        fi
-        cmp -s "$want" "$have" || continue
-        [ ! -e "$dir/handled/${f##*/}" ] || f="$dir/handled/${f##*/}"
-        rec=$f
-        break
-      done < <(
-        # Expand handled/ only AFTER scanning pending records: an acknowledgement
-        # racing grep must remain visible even if its original path disappeared.
-        for scan_dir in "$dir" "$dir/handled"; do
-          # A read/argument-limit error must not turn an exact retry into a new
-          # request. Fall back to the original scan only on error, not no-match.
-          LC_ALL=C grep -lFx --null -- "$first_line" "$scan_dir"/*.msg 2>/dev/null || {
-            [ "$?" -eq 1 ] || printf '%s\0' "$scan_dir"/*.msg
-          }
-        done
-      )
+  # Answer indexed pending records from .delivery-index's (mode, body-sha256)
+  # without opening pending .msg files or invalidating read tracking. Only
+  # unindexed legacy pending records (and any indexed record without a usable
+  # digest, after safely persisting untracked) fall back to the grep/body scan.
+  want_sha=$(printf '%s' "$text" | fm_task_inbox_body_sha256) || want_sha=''
+  for f in "$dir"/*.msg; do
+    [ ! -L "$f" ] || { fm_lock_release "$lock"; return 1; }
+    [ -f "$f" ] || continue
+    pending_paths+=("$f")
+  done
+  if [ "${#pending_paths[@]}" -gt 0 ]; then
+    join_out=$(printf '%s\n' "${pending_paths[@]}" | fm_task_inbox_index_join_pending "$dir") || join_rc=$?
+    if [ "$join_rc" -eq 2 ]; then
+      fm_lock_release "$lock"
+      return 1
+    elif [ "$join_rc" -eq 1 ]; then
+      fallback_pending=("${pending_paths[@]}")
     else
+      while IFS=$'\t' read -r kind f row_base row_mode row_track _ _ _ row_sha; do
+        if [ "$kind" = I ]; then
+          if [ -n "$want_sha" ] && [ "$row_sha" != - ]; then
+            if [ "$row_mode" = "$mode_word" ] && [ "$row_sha" = "$want_sha" ]; then
+              if [ -e "$dir/handled/$row_base" ]; then
+                rec="$dir/handled/$row_base"
+              elif [ -e "$f" ]; then
+                rec=$f
+              fi
+              [ -z "$rec" ] || break
+            fi
+            continue
+          fi
+          # Digest unavailable: refuse safely unless an unread tracked record is
+          # durably marked untracked BEFORE opening it.
+          if [ "$row_track" = tracked ] && ! fm_task_inbox_record_was_read "$f" >/dev/null; then
+            if ! fm_task_inbox_index_ensure_untracked "$dir" "$row_base"; then
+              fm_lock_release "$lock"
+              return 1
+            fi
+          fi
+          fallback_pending+=("$f")
+        elif [ "$kind" = U ]; then
+          fallback_pending+=("$f")
+        fi
+      done <<EOF
+$join_out
+EOF
+    fi
+  fi
+  if [ -z "$rec" ]; then
+    if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
+      if printf '%s' "$text" > "$want"; then
+        # One grep per directory replaces per-record parsing of unrelated history.
+        # Header/other-line hits are harmless: mode and exact body still decide.
+        # Empty bodies also match the separator, including empty legacy records.
+        [ -n "$text" ] || first_line=--
+        while IFS= read -r -d '' f; do
+          if [ ! -e "$f" ]; then
+            case "$f" in
+              "$dir"/*.msg)
+                f="$dir/handled/${f##*/}"
+                [ -e "$f" ] || continue
+                ;;
+              *) continue ;;
+            esac
+          fi
+          if [ "$delivery_mode" = fire-and-forget ]; then
+            fm_task_inbox_is_fire_and_forget "$f" || continue
+          elif fm_task_inbox_is_fire_and_forget "$f"; then
+            continue
+          fi
+          if ! fm_task_inbox_body "$f" > "$have" 2>/dev/null; then
+            case "$f" in
+              "$dir"/*.msg)
+                f="$dir/handled/${f##*/}"
+                fm_task_inbox_body "$f" > "$have" 2>/dev/null || continue
+                ;;
+              *) continue ;;
+            esac
+          fi
+          cmp -s "$want" "$have" || continue
+          [ ! -e "$dir/handled/${f##*/}" ] || f="$dir/handled/${f##*/}"
+          rec=$f
+          break
+        done < <(
+          # Scan any unindexed/fallback pending records FIRST, then expand
+          # handled/ AFTER pending: an acknowledgement racing the pending
+          # prefilter remains visible even if its pending path disappeared.
+          if [ "${#fallback_pending[@]}" -gt 0 ]; then
+            LC_ALL=C grep -lFx --null -- "$first_line" "${fallback_pending[@]}" 2>/dev/null || {
+              [ "$?" -eq 1 ] || printf '%s\0' "${fallback_pending[@]}"
+            }
+          fi
+          LC_ALL=C grep -lFx --null -- "$first_line" "$dir/handled"/*.msg 2>/dev/null || {
+            [ "$?" -eq 1 ] || printf '%s\0' "$dir/handled"/*.msg
+          }
+        )
+      else
+        status=1
+      fi
+      rm -f "$want" "$have"
+    else
+      rm -f "${want:-}" 2>/dev/null || true
       status=1
     fi
-    rm -f "$want" "$have"
-  else
-    rm -f "${want:-}" 2>/dev/null || true
-    status=1
   fi
   if [ "$status" -eq 0 ] && [ -z "$rec" ]; then
     rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
+  elif [ "$status" -eq 0 ] && [ -e "$dir/handled/${rec##*/}" ]; then
+    rec="$dir/handled/${rec##*/}"
   fi
   fm_lock_release "$lock"
   [ "$status" -eq 0 ] || return 1
@@ -513,6 +888,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
     line=$(fm_task_inbox_doorbell_line "$rec") || return 2
     cstate=$(fm_backend_composer_state orca "$target" "$label" 2>/dev/null) || cstate=unknown
     [ "$cstate" != pending ] || return 1
+    # Reset unread atime before sending so only a post-ring read counts.
+    _fm_task_inbox_rearm_unread "$rec" || return 2
     # Positive live-agent proof is the guard. Type the doorbell in one send so
     # a running TUI receives it; `: ` keeps a raced shell a no-op.
     fm_backend_orca_send_text_line "$target" "$line" >/dev/null 2>&1 || return 2
@@ -531,6 +908,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
         && fm_task_inbox_held_by_automation "$held" \
         && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || return 1
+      _fm_task_inbox_rearm_unread "$rec" || return 2
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
       sleep 0.3
       if [ "$(fm_task_inbox_squash "$held")" = "$(fm_task_inbox_squash "$line")" ]; then
@@ -546,6 +924,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
+  _fm_task_inbox_rearm_unread "$rec" || return 2
   if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null); then
     return 2
   fi
@@ -650,11 +1029,20 @@ fm_task_inbox_held_doorbells_only() {  # <held-text> [operational]
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>
-  local rec=$1
+  local rec=$1 dir base
   if [ ! -f "$rec" ]; then
     rec="${rec%/*}/handled/${rec##*/}"
     [ -f "$rec" ] || return 1
   fi
+  dir=${rec%/*}
+  dir=${dir%/handled}
+  base=${rec##*/}
+  if fm_task_inbox_index_lookup "$dir" "$base"; then
+    [ "$FM_TASK_INBOX_IDX_MODE" = fire-and-forget ]
+    return $?
+  fi
+  # Unindexed legacy records are not read-tracked (fm_task_inbox_record_was_read
+  # fails closed on them), so opening them here cannot manufacture read evidence.
   awk '
     $0 == "--" { exit }
     $0 == "delivery=fire-and-forget" { found=1 }
@@ -716,7 +1104,7 @@ fm_task_inbox_idle() {  # <state-dir> <task-id>
   fm_task_inbox_dir_to dir "$1" "$2"
   [ ! -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ] || return 1
   [ ! -s "$dir/.proof-pending" ] || return 1
-  [ ! -e "$dir/.ring-state" ] && [ ! -e "$dir/.escalated" ] && [ ! -e "$dir/.busy-state" ] || return 1
+  [ ! -e "$dir/.ring-state" ] && [ ! -e "$dir/.escalated" ] && [ ! -e "$dir/.busy-state" ] && [ ! -e "$dir/.delivery-index" ] || return 1
   ! compgen -G "$dir/*.msg" >/dev/null
 }
 
@@ -744,6 +1132,9 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
   fm_task_inbox_reopen_unproven "$1" "$2" || true
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     rm -f "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" 2>/dev/null || true
+    if ! compgen -G "$dir/*.msg" >/dev/null; then
+      rm -f "$dir/.delivery-index" 2>/dev/null || true
+    fi
     # The one retry ring exists only while config/wait-no-turns is present.
     # Absent, a mark is left untouched and the inbox stays quiet, as before.
     if [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ]; then
@@ -829,7 +1220,11 @@ fm_task_inbox_reopen_unproven() {  # <state-dir> <task-id>
     list=$(fm_required_skills_from_text "$body")
     corr=$(fm_pending_reply_extract_corr "$body")
     [ -n "$(fm_required_skills_missing "$state/$task.status" start "$list" "$corr" "$window")" ] || continue
-    mv "$dir/handled/$name" "$dir/$name" || status=1
+    if mv "$dir/handled/$name" "$dir/$name"; then
+      _fm_task_inbox_rearm_unread "$dir/$name" || status=1
+    else
+      status=1
+    fi
     keep="$keep$name"$'\n'
   done < "$idx"
   if [ -n "$keep" ]; then
@@ -853,10 +1248,12 @@ fm_task_inbox_awaits_proof() {  # <record-path>
 # A concurrently removed inbox is a successful no-op; otherwise failure means
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
-fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path> [result]
-  local dir base ladder rec_base count last result
+fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path> [result] [ring-epoch]
+  local dir base ladder rec_base count last result ring_at
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
+  ring_at=${5:-}
+  case "$ring_at" in ''|*[!0-9]*) ring_at=$(date +%s) ;; esac
   count=0
   ladder=$(cat "$dir/.ring-state" 2>/dev/null || true)
   IFS=$(printf '\t') read -r rec_base count last result <<EOF
@@ -865,9 +1262,12 @@ EOF
   [ "$rec_base" = "$base" ] || count=0
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   [ -d "$dir" ] || return 0
-  if ! { printf '%s\t%s\t%s\t%s\n' "$base" "$((count + 1))" "$(date +%s)" "${4:-attempted}" > "$dir/.ring-state"; } 2>/dev/null; then
+  if ! { printf '%s\t%s\t%s\t%s\n' "$base" "$((count + 1))" "$ring_at" "${4:-attempted}" > "$dir/.ring-state"; } 2>/dev/null; then
     [ -d "$dir" ] || return 0
     return 1
+  fi
+  if [ "$#" -lt 5 ] && [ "${4:-attempted}" = attempted ]; then
+    _fm_task_inbox_rearm_unread "$3" || return 1
   fi
 }
 
