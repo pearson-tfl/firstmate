@@ -5272,25 +5272,26 @@ ok - hc liveness: codex codex-cli 0.163.0 classifies alive in hc 0.1.13
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
 - How the `herdr.space` and `herdr.tab` labels display in Herdr.app.
 
-## Session-lock live-main guard (2026-12-17)
+## Session-lock live-main guard (2026-12-18)
 
-`bin/fm-lock.sh` inspects the kernel process table (`other_live_main_exists`, classifying kernel-read `comm`/`argv`/`exe` via `fm_harness_process_matches` in `bin/fm-session-lock-lib.sh`, with positive-only same-session ancestor attribution and an empty-argv ambiguous-basename fail-closed guard) before re-adopting an absent `state/.lock-receipt` or admitting a same-name receipt-less acquire.
+`bin/fm-lock.sh` inspects the kernel process table (`other_live_main_exists`, classifying kernel-read `comm`/`argv`/`exe` via `fm_harness_process_matches` in `bin/fm-session-lock-lib.sh`, with positive-only same-session ancestor attribution, non-interactive/sandbox helper exclusion via `is_helper_subprocess`, and an empty-argv ambiguous-basename fail-closed guard) before re-adopting an absent `state/.lock-receipt` or admitting a same-name receipt-less acquire.
 Refresh the per-harness evidence below by running the default-on, token-free live guard `bash tests/fm-lock-live-main-e2e.test.sh` (`live-harness-optin` family, gated by `FM_LOCK_LIVE_MAIN_E2E`).
 Each harness launches bare in a detached PTY inside a scratch `FM_HOME` with no prompt and zero model tokens, verifies that competing receipt-carrying (`exit 74`) and receipt-less (`exit 1`) acquires are refused while it runs, and verifies receipt re-adoption (`exit 0`) once it exits.
+For `codex`, the guard also launches a real orphaned `codex sandbox -- sleep 60` process tree (confirming `codex-linux-sandbox` on Linux) carrying the scratch home's `FM_HOME` and `FM_LOCK_HOLDER` and verifies both plain acquire (`exit 0`) and absent-receipt re-adoption (`exit 0`) succeed while it runs.
 The macOS `KERN_PROCARGS2` and `proc_pidpath` reader path in `other_live_main_exists` is not live-verified on this Linux host and relies on the macOS CI lane.
 
-Measured on 2026-12-17 on Linux (`hetzner-ax102`):
+Measured on 2026-12-18 on Linux (`hetzner-ax102`):
 
 | Harness | Version | Competing receipt (`exit 74`) | Competing receipt-less (`exit 1`) | Re-adopt after exit (`exit 0`) | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `claude` | `2.1.352 (Claude Code)` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Native binary |
-| `codex` | `codex-cli 0.177.4` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary |
-| `opencode` | `opencode v2.4.3` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `opencode.exe` |
-| `pi` | `1.6.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary |
-| `omp` | `omp/19.2.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `__omp_worker_daemon` child excluded as helper |
-| `agy` | `1.6.0` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `agy.vendor` (`argv[0]=agy`); `-p` and `--bg-updater` excluded as helpers |
-| `cursor` | `2026.12.15-99da7c2` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Sets Linux `PR_SET_DUMPABLE=0` (`/proc/<pid>/environ` root-owned `EACCES`); positive-only same-session ancestor env attribution |
-| `grok` | `grok 1.0.112 (87734434fd21) [stable]` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Bare CLI launch |
+| `claude` | `2.1.352 (Claude Code)` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Native binary; `-p`/`--print` excluded as helpers |
+| `codex` | `codex-cli 0.177.4` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary; real orphaned `codex sandbox` + `codex-linux-sandbox` (`saw_linux_sandbox=1`) allowed plain acquire and receipt re-adoption; `exec`/`e`/`review`/`sandbox` and `codex-linux-sandbox` excluded as helpers |
+| `opencode` | `opencode v2.4.3` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `opencode.exe`; `run` subcommand excluded as helper |
+| `pi` | `1.6.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | mise-exec binary; `-p`/`--print` excluded as helpers |
+| `omp` | `omp/19.2.1` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `__omp_worker_daemon` child and `-p`/`--print` excluded as helpers |
+| `agy` | `1.6.0` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | `agy.vendor` (`argv[0]=agy`); `-p`/`--print`/`--prompt`/`--bg-updater` and non-interactive subcommands (`login`, `usage`, `models`, etc.) excluded as helpers |
+| `cursor` | `2026.12.15-99da7c2` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Sets Linux `PR_SET_DUMPABLE=0` (`/proc/<pid>/environ` root-owned `EACCES`); positive-only same-session ancestor env attribution; `-p`/`--print` excluded as helpers |
+| `grok` | `grok 1.0.112 (87734434fd21) [stable]` | Refused (`another live main pid`) | Refused (`live main pid`) | Restored `.lock-receipt` | Bare CLI launch; `-p`/`--single`/`--prompt-file`/`--prompt-json` and `agent` subcommand excluded as helpers |
 | `kimi` | Not installed on host | Unverified | Unverified | Unverified | Explicitly reported as unverified by the guard |
 
 ## Bounded remote endpoint state read (2026-12-17)

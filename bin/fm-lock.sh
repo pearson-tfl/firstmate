@@ -79,7 +79,12 @@
 #     state/.lock-receipt pathname, it inspects the kernel process table for
 #     live same-home verified harnesses (bin/fm_helm_process.py +
 #     fm_harness_process_matches), excluding only the caller's own innermost
-#     live main harness; if proven to be the sole live main, it re-adopts its
+#     live main harness and non-interactive/sandbox helper subprocesses (such
+#     as codex exec/e/review/sandbox, codex-linux-sandbox, omp worker daemons
+#     and -p/--print, claude/pi/cursor-agent -p/--print, agy -p/--print/--prompt/
+#     --bg-updater and non-interactive subcommands (e.g. login/usage/models),
+#     opencode run, and grok -p/--single/--prompt-file/--prompt-json/agent); if
+#     proven to be the sole live main, it re-adopts its
 #     receipt into state/.lock-receipt instead of locking itself out read-only.
 #     Another live main (including a parent/child nested main), a different or
 #     unsafe receipt pathname, or unreadable kernel process inspection (including
@@ -429,16 +434,16 @@ def clean_field(value):
     return str(value).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
 
 
-def interpreter_script_arg(argv):
+def interpreter_script_index(argv):
     skip_next = False
     after_dd = False
-    for tok in argv[1:]:
+    for idx, tok in enumerate(argv[1:], 1):
         if skip_next:
             skip_next = False
             continue
         if not after_dd:
             if tok in ('-c', '-m', '-e', '--eval', '-p', '--print'):
-                return ''
+                return -1
             if tok in ('-W', '-X', '-r', '--require', '--import', '--loader', '--conditions'):
                 skip_next = True
                 continue
@@ -447,8 +452,13 @@ def interpreter_script_arg(argv):
                 continue
             if tok.startswith('-'):
                 continue
-        return tok
-    return ''
+        return idx
+    return -1
+
+
+def interpreter_script_arg(argv):
+    idx = interpreter_script_index(argv)
+    return argv[idx] if idx >= 0 else ''
 
 
 def is_linux_setgid_nondumpable(pid):
@@ -581,21 +591,232 @@ def mac_args_split(pid):
     return argv, env, os.fsdecode(exec_raw)
 
 
-def is_helper_subprocess(comm, argv):
-    rest = argv[1:]
-    if '--' in rest:
-        rest = rest[:rest.index('--')]
-    if '__omp_worker_daemon' in rest[:2]:
+CODEX_VALUE_FLAGS = frozenset((
+    '-c', '--config', '--enable', '--disable', '--remote',
+    '--remote-auth-token-env', '--env', '-i', '--image',
+    '-m', '--model', '--local-provider', '-p', '--profile',
+    '-s', '--sandbox', '-C', '--cd', '--add-dir', '-a', '--ask-for-approval',
+))
+CLAUDE_VALUE_FLAGS = frozenset((
+    '--add-dir', '--agent', '--agents', '--allowedTools', '--allowed-tools',
+    '--append-system-prompt', '--autocompact', '--betas', '--debug-file',
+    '--disallowedTools', '--disallowed-tools', '--effort', '--fallback-model',
+    '--file', '--from-pr', '--input-format', '--json-schema', '--max-budget-usd',
+    '--max-turns', '--mcp-config', '--model', '--name', '--output-format',
+    '--permission-mode', '--plugin-dir', '--session-id', '--setting-sources',
+    '--settings', '--system-prompt', '--system-prompt-file', '--tools',
+))
+AGY_VALUE_FLAGS = frozenset((
+    '--add-dir', '--agent', '--conversation', '--effort', '--hub-port',
+    '--input-format', '--json-schema', '--log-file', '--mode', '--model',
+    '--output-format', '--print-timeout', '--project', '-i', '--prompt-interactive',
+    '-r', '--resume', '--settings',
+))
+PI_VALUE_FLAGS = frozenset((
+    '--provider', '--model', '--api-key', '--system-prompt',
+    '--append-system-prompt', '--mode', '--session', '--session-id', '--fork',
+    '--session-dir', '--name', '-n', '--models', '--tools', '--thinking',
+    '-e', '--extension', '--skill', '--prompt-template', '--theme',
+))
+OMP_VALUE_FLAGS = frozenset((
+    '--model', '--smol', '--slow', '--plan', '--goal', '--prewalk-into',
+    '--plan-yolo-into', '--provider', '--api-key', '--system-prompt',
+    '--system-prompt-template', '--append-system-prompt', '--profile', '--alias',
+    '--cwd', '--mode', '--config', '--add-dir', '--restore', '--session-dir',
+    '--models', '--tools', '--thinking', '--service-tier', '-e', '--extension',
+))
+CURSOR_VALUE_FLAGS = frozenset((
+    '--api-key', '--api-key-file', '-H', '--header', '-e', '--endpoint',
+    '--output-format', '--mode', '--model', '--sandbox', '--workspace',
+    '--add-dir', '--plugin-dir',
+))
+OPENCODE_VALUE_FLAGS = frozenset((
+    '--server', '--session', '-s', '--prompt', '--log-level', '--completions',
+    '-m', '--model',
+))
+GROK_VALUE_FLAGS = frozenset((
+    '--add-dir', '--agent', '--agents', '--allow', '--allowedTools',
+    '--allowed-tools', '--cwd', '--debug-file', '--deny', '--disallowedTools',
+    '--disallowed-tools', '--json-schema', '--leader-socket', '-m', '--model',
+    '--max-turns', '--output-format', '--permission-mode', '--reasoning-effort',
+    '--effort', '--rules', '-s', '--session-id', '--sandbox', '--system-prompt',
+    '--system-prompt-file', '--system-prompt-override', '--tools',
+    '--worktree-ref', '--ref',
+))
+HELPER_BASENAME_MAP = {
+    'codex-linux-sandbox': 'codex-sandbox',
+    'codex-linux-san': 'codex-sandbox',
+    'claude': 'claude',
+    'codex': 'codex',
+    'cursor-agent': 'cursor',
+    'pi': 'pi',
+    'pi-signed': 'pi',
+    'omp': 'omp',
+    'agy': 'agy',
+    'agy.vendor': 'agy',
+    'opencode': 'opencode',
+    'opencode.exe': 'opencode',
+    'grok': 'grok',
+    'grok-native': 'grok',
+}
+HELPER_PATH_COMPONENT_MAP = (
+    ('claude', 'claude'),
+    ('claude-code', 'claude'),
+    ('codex', 'codex'),
+    ('codex-cli', 'codex'),
+    ('pi-coding-agent', 'pi'),
+    ('oh-my-pi', 'omp'),
+    ('opencode', 'opencode'),
+    ('opencode-ai', 'opencode'),
+    ('grok', 'grok'),
+    ('grok-cli', 'grok'),
+    ('agy', 'agy'),
+)
+
+
+def is_bare_interpreter(value):
+    base = os.path.basename(value).lower().lstrip('-')
+    return any(tok in base for tok in ('node', 'python', 'bun'))
+
+
+def has_cli_flag(args, target_flags, prefix_flags=(), value_flags=()):
+    skip_next = False
+    for tok in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == '--':
+            return False
+        if tok in target_flags or any(tok.startswith(p) for p in prefix_flags):
+            return True
+        if tok.startswith('-') and '=' not in tok and tok in value_flags:
+            skip_next = True
+    return False
+
+
+def first_subcommand(args, value_flags):
+    skip_next = False
+    for tok in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == '--':
+            return ''
+        if tok.startswith('-'):
+            if '=' not in tok and tok in value_flags:
+                skip_next = True
+            continue
+        return tok
+    return ''
+
+
+def cursor_entrypoint_index(args):
+    # Real cursor-agent execs its bundled Node binary with leading Node flags
+    # (e.g. --disable-sigusr1 --use-system-ca) followed by
+    # .../cursor-agent/versions/<ver>/index.js before the CLI arguments.
+    for idx, tok in enumerate(args):
+        if tok == '--':
+            return -1
+        if tok.startswith('-'):
+            continue
+        if '/cursor-agent/versions/' in tok:
+            return idx
+        return -1
+    return -1
+
+
+def classify_helper_harness(comm, argv0, script_arg, exe, cursor_entry_idx):
+    primary = (script_arg, comm, exe) if script_arg else (argv0, comm, exe)
+    for w in primary:
+        if not w:
+            continue
+        base = os.path.basename(w).lower().lstrip('-')
+        if base in HELPER_BASENAME_MAP:
+            return HELPER_BASENAME_MAP[base]
+        stem, ext = os.path.splitext(base)
+        if ext in ('.js', '.mjs', '.cjs', '.py') and stem in HELPER_BASENAME_MAP:
+            return HELPER_BASENAME_MAP[stem]
+    if cursor_entry_idx >= 0:
+        return 'cursor'
+    for w in primary:
+        if not w:
+            continue
+        if '/cursor-agent/versions/' in w:
+            return 'cursor'
+    if argv0 and '/' in argv0:
+        try:
+            real_a0 = os.path.realpath(argv0)
+        except OSError:
+            real_a0 = ''
+        if real_a0 and (os.path.basename(real_a0) == 'cursor-agent'
+                        or '/cursor-agent/versions/' in real_a0):
+            return 'cursor'
+    for w in primary:
+        if not w:
+            continue
+        parts = set(w.split('/'))
+        for comp, name in HELPER_PATH_COMPONENT_MAP:
+            if comp in parts:
+                return name
+    for w in (argv0, comm):
+        if w and 'claude' in os.path.basename(w).lower():
+            return 'claude'
+    return ''
+
+
+def is_helper_subprocess(comm, argv, exe=''):
+    if not argv:
+        return False
+    raw_pre_dd = argv[1:argv.index('--')] if '--' in argv[1:] else argv[1:]
+    if '__omp_worker_daemon' in raw_pre_dd[:2]:
         return True
-    head = [comm] + argv[:2]
-    is_claude = any('claude' in os.path.basename(w).lower()
-                    or 'claude' in w.split('/') for w in head)
-    if is_claude and any(flag in rest for flag in ('-p', '--print')):
+    script_arg = ''
+    if is_bare_interpreter(argv[0]):
+        script_idx = interpreter_script_index(argv)
+        if script_idx < 0:
+            return False
+        script_arg = argv[script_idx]
+        harness_args = argv[script_idx + 1:]
+    else:
+        harness_args = argv[1:]
+    pre_dd = harness_args[:harness_args.index('--')] if '--' in harness_args else harness_args
+    if '__omp_worker_daemon' in pre_dd[:2]:
         return True
-    is_agy = any(os.path.basename(w).lower() in ('agy', 'agy.vendor')
-                 or 'agy' in w.split('/') for w in head)
-    if is_agy and any(flag in rest for flag in ('-p', '--print', '--bg-updater')):
+    cursor_entry_idx = -1 if script_arg else cursor_entrypoint_index(harness_args)
+    kind = classify_helper_harness(comm, argv[0], script_arg, exe, cursor_entry_idx)
+    if not kind:
+        return False
+    if kind == 'codex-sandbox':
         return True
+    if kind == 'codex':
+        if has_cli_flag(harness_args, ('--apply-seccomp-then-exec', '--sandbox-policy-cwd'),
+                        ('--sandbox-policy-cwd=',), CODEX_VALUE_FLAGS):
+            return True
+        return first_subcommand(harness_args, CODEX_VALUE_FLAGS) in ('exec', 'e', 'review', 'sandbox')
+    if kind == 'claude':
+        return has_cli_flag(harness_args, ('-p', '--print'), (), CLAUDE_VALUE_FLAGS)
+    if kind == 'agy':
+        if has_cli_flag(harness_args, ('-p', '--print', '--prompt', '--bg-updater'),
+                        ('--prompt=',), AGY_VALUE_FLAGS):
+            return True
+        return first_subcommand(harness_args, AGY_VALUE_FLAGS) in (
+            'login', 'logout', 'models', 'usage', 'help', 'update', 'changelog',
+            'mcp', 'plugin', 'plugins',
+        )
+    if kind == 'pi':
+        return has_cli_flag(harness_args, ('-p', '--print'), (), PI_VALUE_FLAGS)
+    if kind == 'omp':
+        return has_cli_flag(harness_args, ('-p', '--print'), (), OMP_VALUE_FLAGS)
+    if kind == 'cursor':
+        cursor_args = harness_args[cursor_entry_idx + 1:] if cursor_entry_idx >= 0 else harness_args
+        return has_cli_flag(cursor_args, ('-p', '--print'), (), CURSOR_VALUE_FLAGS)
+    if kind == 'opencode':
+        return first_subcommand(harness_args, OPENCODE_VALUE_FLAGS) == 'run'
+    if kind == 'grok':
+        if has_cli_flag(harness_args, ('-p', '--single', '--prompt-file', '--prompt-json'),
+                        ('--single=', '--prompt-file=', '--prompt-json='), GROK_VALUE_FLAGS):
+            return True
+        return first_subcommand(harness_args, GROK_VALUE_FLAGS) == 'agent'
     return False
 
 
@@ -776,7 +997,7 @@ try:
             if not after or not processes.same(k, after):
                 return
         comm_val = comm or (argv[0] if has_argv else exe)
-        if has_argv and is_helper_subprocess(comm_val, argv):
+        if has_argv and is_helper_subprocess(comm_val, argv, exe):
             return
         argv0 = argv[0] if has_argv else exe
         script_arg = interpreter_script_arg(argv) if has_argv else ''
@@ -825,7 +1046,7 @@ try:
             if can_skip_unreadable(pid):
                 continue
             comm_val = comm or (argv[0] if has_argv else exe)
-            if has_argv and is_helper_subprocess(comm_val, argv):
+            if has_argv and is_helper_subprocess(comm_val, argv, exe):
                 continue
             anc_env = ancestor_fm_env(pid, k)
             if anc_env and anc_env.get('FM_LOCK_HOLDER') and not anc_env.get('FM_TASK_ID'):

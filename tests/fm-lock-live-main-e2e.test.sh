@@ -228,6 +228,128 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   [ "$(cat "$home/state/.lock-receipt" 2>/dev/null)" = "$receipt" ] \
     || fail "$harness ($version): re-adoption after exit did not restore .lock-receipt"
 
+  # Token-free live guard for Codex's real sandbox helper tree (codex sandbox +
+  # bwrap + codex-linux-sandbox): an orphaned real sandbox carrying FM_HOME and
+  # FM_LOCK_HOLDER must NOT block plain acquire or absent-receipt re-adoption.
+  if [ "$harness" = codex ]; then
+    sandbox_wd="$LAB/rev-codex-sandbox"
+    sandbox_ready="$home/sandbox.ready"
+    mkdir -p "$sandbox_wd"
+    env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
+      bash "$LOCK_SH" >/dev/null 2>&1 \
+      || fail "$harness ($version): setup receipt-less acquire before sandbox check failed"
+    [ ! -e "$home/state/.lock-receipt" ] \
+      || fail "$harness ($version): setup acquire before sandbox check kept .lock-receipt"
+
+    rm -f "$sandbox_ready"
+    env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
+      python3 - "$sandbox_wd" "$sandbox_ready" "$bin_path" <<'PY'
+import os, subprocess, sys
+cwd, ready, exe = sys.argv[1:4]
+cmd = [exe, 'sandbox', '--', 'sleep', '60']
+if sys.platform == 'darwin':
+    cmd = [exe, 'sandbox', 'macos', '--', 'sleep', '60']
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    p = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    with open(ready, 'w') as fh:
+        fh.write(str(p.pid) + '\n')
+    os._exit(0)
+os.waitpid(pid, 0)
+PY
+    s_i=0
+    while [ "$s_i" -lt 100 ] && [ ! -s "$sandbox_ready" ]; do sleep 0.05; s_i=$((s_i + 1)); done
+    [ -s "$sandbox_ready" ] || fail "$harness ($version): orphaned real codex sandbox failed to record pid"
+    sandbox_pid=$(tr -d ' \n' < "$sandbox_ready")
+    ACTIVE_LAUNCHER_PID=$sandbox_pid
+
+    # Wait briefly for the real codex-linux-sandbox descendant on Linux so both
+    # codex sandbox and codex-linux-sandbox are live during the lock check.
+    saw_linux_sandbox=0
+    if [ "$(uname -s)" = Linux ]; then
+      for _ in $(seq 1 40); do
+        if python3 - "$sandbox_pid" <<'PY'
+import os, sys
+from pathlib import Path
+root = int(sys.argv[1])
+children = {}
+for p in Path('/proc').iterdir():
+    if not p.name.isdigit():
+        continue
+    try:
+        stat = (p / 'stat').read_bytes()
+        ppid = int(stat[stat.rfind(b')') + 1:].split()[1])
+        children.setdefault(ppid, []).append(int(p.name))
+    except OSError:
+        continue
+q = [root]
+seen = {root}
+found = False
+while q:
+    cur = q.pop(0)
+    try:
+        raw = (Path('/proc') / str(cur) / 'cmdline').read_bytes().rstrip(b'\0')
+        argv = [os.fsdecode(x) for x in raw.split(b'\0')] if raw else []
+    except OSError:
+        argv = []
+    if argv and os.path.basename(argv[0]) == 'codex-linux-sandbox':
+        found = True
+        break
+    for nxt in children.get(cur, ()):
+        if nxt not in seen:
+            seen.add(nxt)
+            q.append(nxt)
+sys.exit(0 if found else 1)
+PY
+        then
+          saw_linux_sandbox=1
+          break
+        fi
+        kill -0 "$sandbox_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+    else
+      sleep 0.3
+    fi
+    kill -0 "$sandbox_pid" 2>/dev/null \
+      || fail "$harness ($version): real orphaned codex sandbox pid $sandbox_pid exited before lock check"
+    if [ "$(uname -s)" = Linux ] && [ "$saw_linux_sandbox" -ne 1 ]; then
+      fm_stop_process_group "$ACTIVE_LAUNCHER_PID" || true
+      ACTIVE_LAUNCHER_PID=''
+      fail "$harness ($version): real orphaned codex sandbox did not spawn codex-linux-sandbox before lock check"
+    fi
+
+    rc_sb_plain=0
+    out_sb_plain=$(env -u FM_LOCK_RECEIPT -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
+      bash "$LOCK_SH" 2>&1) || rc_sb_plain=$?
+    rc_sb_rcpt=0
+    out_sb_rcpt=$(env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TASK_ID \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER="$harness" \
+      FM_LOCK_RECEIPT="$receipt" bash "$LOCK_SH" 2>&1) || rc_sb_rcpt=$?
+    fm_stop_process_group "$ACTIVE_LAUNCHER_PID" \
+      || fail "$harness ($version): cleanup failed to terminate real sandbox group $ACTIVE_LAUNCHER_PID"
+    ACTIVE_LAUNCHER_PID=''
+
+    [ "$rc_sb_plain" -eq 0 ] \
+      || fail "SANDBOX HELPER DRIFT: $harness ($version) orphaned real codex sandbox blocked plain acquire (rc=$rc_sb_plain out=$out_sb_plain)"
+    [ "$rc_sb_rcpt" -eq 0 ] \
+      || fail "SANDBOX HELPER DRIFT: $harness ($version) orphaned real codex sandbox blocked receipt re-adoption (rc=$rc_sb_rcpt out=$out_sb_rcpt)"
+    [ "$(cat "$home/state/.lock-receipt" 2>/dev/null)" = "$receipt" ] \
+      || fail "$harness ($version): receipt re-adoption with real codex sandbox did not restore .lock-receipt"
+    note "$harness ($version): orphaned real codex sandbox (saw_linux_sandbox=$saw_linux_sandbox) allowed plain acquire and receipt re-adoption"
+  fi
+
   note "$harness ($version): receipt_refusal='$out_receipt' plain_refusal='$out_plain'"
   pass "lock live main: $harness ($version) detected and refused competing acquires, then re-adopted after exit"
   CHECKED=$((CHECKED + 1))

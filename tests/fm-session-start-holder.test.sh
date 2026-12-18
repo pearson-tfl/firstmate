@@ -356,6 +356,94 @@ test_receipt_readopts_across_clear_reemit_and_refuses_second_main() {
   pass "sole live main re-adopts absent receipt on /clear reemit while a second live main stays read-only"
 }
 
+test_session_start_ignores_orphaned_codex_reviewer_and_refuses_interactive_second_seat() {
+  local rec root home fakebin rev_wd standin_dir codex_bin sandbox_bin pybin out
+  local orphan_exec_pid orphan_sandbox_pid live_codex_pid i
+  rec=$(new_world codex-reviewer-orphan); IFS='|' read -r root home fakebin <<<"$rec"
+  rev_wd="$TMP_ROOT/rev-1150"
+  standin_dir="$TMP_ROOT/codex-standin"
+  mkdir -p "$rev_wd" "$standin_dir"
+  pybin=$(command -v python3) || fail "python3 is required"
+  codex_bin="$standin_dir/codex"
+  sandbox_bin="$standin_dir/codex-linux-sandbox"
+  for target in "$codex_bin" "$sandbox_bin"; do
+    {
+      printf '#!%s\n' "$pybin"
+      cat <<'PY'
+import os, time
+with open(os.environ['FM_STANDIN_READY'], 'w') as fh:
+    fh.write(str(os.getpid()) + '\n')
+while True:
+    time.sleep(1)
+PY
+    } > "$target"
+    chmod +x "$target"
+  done
+
+  spawn_orphan() {  # <ready> <bin> [args...]
+    local ready=$1 bin=$2 pid
+    shift 2
+    rm -f "$ready"
+    env -u FM_LOCK_RECEIPT -u FM_TASK_ID -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_LOCK_HOLDER=pocock \
+      FM_STANDIN_READY="$ready" \
+      python3 - "$rev_wd" "$bin" "$@" <<'PY'
+import os, subprocess, sys
+cwd, exe = sys.argv[1], sys.argv[2]
+extra = sys.argv[3:]
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    subprocess.Popen(
+        [exe, *extra],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    os._exit(0)
+os.waitpid(pid, 0)
+PY
+    i=0
+    while [ "$i" -lt 100 ] && [ ! -s "$ready" ]; do sleep 0.05; i=$((i + 1)); done
+    [ -s "$ready" ] || fail "orphaned stand-in failed to start ($bin)"
+    pid=$(tr -d ' \n' < "$ready")
+    OWNER_PIDS+=("$pid")
+    printf '%s\n' "$pid"
+  }
+
+  # Establish holder:pocock on the home first (matching a seat restarting over its own lock).
+  printf 'holder:pocock\n' > "$home/state/.lock"
+
+  # Launch orphaned codex exec reviewer AND orphaned codex-linux-sandbox from rev-1150.
+  orphan_exec_pid=$(spawn_orphan "$home/exec.ready" "$codex_bin" \
+    exec -m gpt-6.1-sol -c 'model_reasoning_effort="high"' -s workspace-write --ephemeral -)
+  orphan_sandbox_pid=$(spawn_orphan "$home/sandbox.ready" "$sandbox_bin" \
+    --sandbox-policy-cwd "$rev_wd" --apply-seccomp-then-exec -- sleep 60)
+
+  append_wake "$home/state" signal rev-task "done: drained despite orphaned codex reviewer" || fail "seed wake failed"
+  out=$(start_as pocock "$root" "$home" "$fakebin" 2>&1)
+  wait_network "$root" "$home"
+  fm_stop_process_group "$orphan_exec_pid" || fail "cleanup failed for orphan codex exec"
+  fm_stop_process_group "$orphan_sandbox_pid" || fail "cleanup failed for orphan codex-linux-sandbox"
+  assert_contains "$out" "lock acquired: holder pocock" "session start must acquire lock despite orphaned codex reviewer/sandbox"
+  assert_not_contains "$out" "READ-ONLY SESSION" "orphaned codex reviewer/sandbox must not force READ-ONLY SESSION"
+  assert_contains "$out" "drained despite orphaned codex reviewer" "session start must drain wakes when only orphaned reviewers run"
+
+  # Contrast: a genuine orphaned interactive codex seat holding FM_HOME+FM_LOCK_HOLDER
+  # MUST still force session start into READ-ONLY SESSION and skip wake drain.
+  live_codex_pid=$(spawn_orphan "$home/live-codex.ready" "$codex_bin" -m gpt-6.1-sol)
+  append_wake "$home/state" signal blocked-codex "done: must stay queued for live codex seat" || fail "seed wake 2 failed"
+  out=$(start_as pocock "$root" "$home" "$fakebin" 2>&1)
+  fm_stop_process_group "$live_codex_pid" || fail "cleanup failed for live codex seat"
+  assert_contains "$out" "READ-ONLY SESSION" "genuine interactive codex seat must force READ-ONLY SESSION"
+  assert_contains "$out" "skipped (read-only session)" "genuine interactive codex seat must skip wake drain"
+  assert_not_contains "$out" "must stay queued for live codex seat" "read-only session start must not consume queued wakes"
+  pass "session start acquires cleanly and drains wakes despite orphaned codex reviewer/sandbox, while refusing a genuine interactive codex seat"
+}
+
+test_session_start_ignores_orphaned_codex_reviewer_and_refuses_interactive_second_seat
 test_receipt_readopts_across_clear_reemit_and_refuses_second_main
 test_receipt_survives_full_session_start_and_sweeps
 test_named_holder_session_start_on_a_free_lock
