@@ -1242,7 +1242,10 @@ The guard submits prompts and spends tokens, so it is opt-in; rerun it after eve
 Preparation errors, unreadable capability help and invalid JSON fail closed without a legacy retry; the selected root still has to pass real Claude authentication before a seat can be stopped.
 The actual launch also runs through cswap with `--share-history`, rather than launching Claude directly on the prepared root.
 `tests/fm-account-rules-live-e2e.test.sh` asks the real cswap and Claude under the operator's own `HOME`, where the cswap accounts live.
-For a non-default account the prepared root is signed in and `claude auth status --json` there reports the email cswap lists for that number; for the default login's account cswap runs plain `claude`, so the prepared root is empty and the launch unsets `CLAUDE_CONFIG_DIR`.
+For a non-default account the prepared root is signed in and `claude auth status --json` there reports the email cswap lists for that number.
+For the default login's account without a session-folder pin, cswap runs plain `claude`, so the prepared root is empty and the launch unsets `CLAUDE_CONFIG_DIR`.
+When a Claude seat is pinned to that active slot's cswap session directory instead of `ordinary`, profile resolution prepares that session directory with a non-default `CLAUDE_CONFIG_DIR` probe and the launch preserves `CLAUDE_CONFIG_DIR` into `cswap run <num> --share-history --` so cswap stays in the pinned session folder rather than falling back to `~/.claude`.
+When a live cswap session rotates its OAuth token in place so offline `cswap whoami --json` reports `verdict: "unverified"` with `credentialPresent: true` and `credentialSlot: null`, read-only pin matching still accepts an agreeing cswap session directory - including one relocated behind a symlink under `$HOME`'s cswap sessions path - once `configEmail` and `configOrgUuid` unambiguously match the slot and the prepared profile root resolves to the same directory.
 Claude keys its macOS Keychain lookup to `USER`, so a read of the served account with `USER` cleared reports `loggedIn: false` for a root that is signed in.
 
 Verified the preparation-API path on 2026-12-11 on macOS with Claude Code 2.1.345 and cswap 0.27.0b1+estate.1, estate commit `ede51859e7e8846ce7195650ad59e7c0ac09c46f`, staged on `PATH`.
@@ -1281,6 +1284,13 @@ ok - the default login stayed on account 1
 ```
 
 The guard submits no prompt, but `cswap run` may refresh the chosen account's stored login and prepares its profile, so it is opt-in; rerun it after every cswap or Claude upgrade.
+
+### Session-pinned active-slot restart and rotated live token
+
+Verified 2026-12-18 on Linux with Claude Code 2.1.352, cswap 0.27.0b1+estate.1, and tmux 3.6.
+In an isolated primary home and private tmux socket, a Claude secondmate pinned via `config/secondmate-accounts/<id>/claude-account` to the currently active cswap slot's session directory (slot 6) with `account=cswap:6`, `account_override=cswap:6`, and `account_root=<that session directory>` spawned cleanly (`LAUNCH VERIFIED` with `CLAUDE_CONFIG_DIR` set to that session directory) and then completed `bin/fm-secondmate-restart.sh <id>` (`1 of 1 restarted, 0 nudged, 0 unreached`).
+The replacement Claude process replaced the prior PID while preserving `CLAUDE_CONFIG_DIR` on the pinned session directory, retaining `account=cswap:6`, `account_override=cswap:6`, and `account_root` in `state/<id>.meta`, and leaving the active global cswap slot unchanged on slot 6.
+In an isolated scratch `HOME` with real `cswap 0.27.0b1+estate.1`, mutating a relocated symlinked session profile's `.credentials.json` to simulate an in-place OAuth token rotation produced `cswap whoami --json` `verdict=unverified`, `credentialPresent=True`, `credentialSlot=None`, and matching `configEmail`; `fm_worker_account_pin_matches_cswap_readonly` accepted both the relocated path and the session symlink (`rc=3`) while refusing an unrelated non-cswap directory and `$HOME/.claude` (`rc=1`).
 
 ### In-place account move and exact draft restoration
 

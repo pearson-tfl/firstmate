@@ -38,7 +38,7 @@ fm_git_identity fmtest fmtest@example.com
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-restart)
 mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
-trap 't3_fake_stop; rm -rf -- "$TMP_ROOT"' EXIT
+trap 't3_fake_stop; chmod -R u+w -- "$TMP_ROOT" 2>/dev/null || true; rm -rf -- "$TMP_ROOT"' EXIT
 
 # A session-provider stub that models the two things this pass depends on: the
 # harness exit command stops the agent, a launch brief starts the replacement,
@@ -82,7 +82,12 @@ case "${1:-}" in
           fi
           printf 'zsh' > "$D/command.$target"
           ;;
-        *'fm-skill-opener.sh'*'encode'* | *'Firstmate operational input waiting: read'*) cat "$D/becomes" > "$D/command.$target" ;;
+        *'fm-skill-opener.sh'*'encode'* | *'Firstmate operational input waiting: read'*)
+          if [ "${FM_FAKE_EXEC_LAUNCH:-0}" = 1 ]; then
+            bash -c "$payload" > "$D/launch.out" 2>&1 || exit 1
+          fi
+          cat "$D/becomes" > "$D/command.$target"
+          ;;
         ': Firstmate instruction waiting: list '*)
           printf 'doorbell\n' >> "$D/rings"
           if [ -x "$D/on-doorbell" ]; then
@@ -1072,102 +1077,54 @@ test_agreeing_claude_pin_restarts_and_mismatched_pin_refuses() {
 
 # --- T18b: real-path agreeing pin restarts when slot is active or token rotated -
 test_agreeing_claude_session_pin_restarts_when_active_or_rotated() {
-  local dir out rc pin sess2 sess8 other_dir mode active whoami_verdict launch_lit
-  for mode in active-slot rotated-token active-and-rotated; do
+  local dir out rc pin sess2 sess8 other_dir relocated_dir mode launch_lit
+  for mode in active-slot rotated-token active-and-rotated relocated-symlink; do
     dir=$(new_case "agreeing-pin-$mode")
     add_local_mate "$dir" andrew-pm
     arm_answer "$dir" andrew-pm
-    sess2="$dir/.claude-swap-backup/sessions/2-andrew.a.pain_googlemail.com"
-    sess8="$dir/.claude-swap-backup/sessions/8-claude-2_virtuouscircle.ai"
+    sess2="$dir/user-home/.claude-swap-backup/sessions/2-seat2.owner_example.test"
+    sess8="$dir/user-home/.claude-swap-backup/sessions/8-seat8.owner_example.test"
     mkdir -p "$dir/home/config/secondmate-accounts/andrew-pm" "$sess2" "$sess8" "$dir/user-home/.claude"
     printf '{}\n' > "$sess2/.credentials.json"
     printf '{}\n' > "$sess8/.credentials.json"
     printf '{}\n' > "$dir/user-home/.claude/.credentials.json"
+    fm_test_cswap_session_fakes "$dir/fakebin" "$dir" "$sess2" "$sess8"
+    : > "$dir/rot-modern"
     case "$mode" in
-      active-slot) active=2; whoami_verdict=agree ;;
-      rotated-token) active=1; whoami_verdict=unverified ;;
-      active-and-rotated) active=2; whoami_verdict=unverified ;;
+      active-slot)
+        printf '2\n' > "$dir/rot-active"
+        printf 'agree\n' > "$dir/rot-whoami-verdict"
+        printf '"2"\n' > "$dir/rot-whoami-slot"
+        ;;
+      rotated-token)
+        printf '1\n' > "$dir/rot-active"
+        printf 'unverified\n' > "$dir/rot-whoami-verdict"
+        ;;
+      active-and-rotated)
+        printf '2\n' > "$dir/rot-active"
+        printf 'unverified\n' > "$dir/rot-whoami-verdict"
+        ;;
+      relocated-symlink)
+        printf '2\n' > "$dir/rot-active"
+        printf 'unverified\n' > "$dir/rot-whoami-verdict"
+        relocated_dir="$dir/relocated-custom-profile"
+        mv "$sess2" "$relocated_dir"
+        ln -s "$relocated_dir" "$sess2"
+        ;;
     esac
-    cat > "$dir/fakebin/claude" <<SH
-#!/usr/bin/env bash
-if [ "\${1:-}" = auth ] && [ "\${2:-}" = status ]; then
-  [ -f "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/.credentials.json" ]
-  exit
-fi
-printf 'CLAUDE_CONFIG_DIR=%s\n' "\${CLAUDE_CONFIG_DIR-unset}" > '$dir/claude-worker'
-SH
-    cat > "$dir/fakebin/cswap" <<SH
-#!/usr/bin/env bash
-case "\${1:-}" in
-  list)
-    [ "\${2:-}" = --json ] || exit 2
-    printf '{"schemaVersion":1,"activeAccountNumber":%s,"accounts":[{"number":1,"email":"a1@example.test","organizationUuid":"","isOrganization":false,"active":%s,"usageStatus":"ok","usage":{"fiveHour":{"pct":10},"sevenDay":{"pct":10}}},{"number":2,"email":"andrew.a.pain@googlemail.com","organizationUuid":"","isOrganization":false,"active":%s,"usageStatus":"ok","usage":{"fiveHour":{"pct":5},"sevenDay":{"pct":5}}},{"number":8,"email":"claude-2@virtuouscircle.ai","organizationUuid":"","isOrganization":false,"active":false,"usageStatus":"ok","usage":{"fiveHour":{"pct":0},"sevenDay":{"pct":0}}}]}\n' \
-      '$active' \
-      "$([ "$active" = 1 ] && echo true || echo false)" \
-      "$([ "$active" = 2 ] && echo true || echo false)"
-    ;;
-  whoami)
-    [ "\${2:-}" = --json ] || exit 2
-    dir="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
-    if [ "\$dir" = '$sess2' ]; then
-      if [ '$whoami_verdict' = agree ]; then
-        printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"2","configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":null,"verdict":"agree"}\n' "\$dir"
-      else
-        printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":null,"verdict":"unverified"}\n' "\$dir"
-      fi
-      exit 0
-    elif [ "\$dir" = '$sess8' ]; then
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"8","configEmail":"claude-2@virtuouscircle.ai","configOrgUuid":null,"verdict":"agree"}\n' "\$dir"
-      exit 0
-    fi
-    printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":null,"verdict":"unverified"}\n' "\$dir"
-    exit 0
-    ;;
-  run)
-    if [ "\${2:-}" = --help ]; then
-      printf 'usage: cswap run account\n  --prepare-only --json\n'
-      exit 0
-    fi
-    num=\$2
-    printf '%s\n' "\$num" >> '$dir/cswap-runs'
-    if [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ]; then
-      if [ "\$num" = '$active' ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
-        root=''
-      elif [ "\$num" = 2 ]; then
-        root='$sess2'
-      elif [ "\$num" = 8 ]; then
-        root='$sess8'
-      else
-        exit 1
-      fi
-      jq -cn --arg root "\$root" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
-      exit 0
-    fi
-    shift 2
-    [ "\${1:-}" = --share-history ] && shift
-    [ "\${1:-}" = -- ] && shift
-    if [ "\$num" = '$active' ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
-      exec claude "\$@"
-    elif [ "\$num" = 2 ]; then
-      CLAUDE_CONFIG_DIR='$sess2' exec claude "\$@"
-    elif [ "\$num" = 8 ]; then
-      CLAUDE_CONFIG_DIR='$sess8' exec claude "\$@"
-    fi
-    exit 1
-    ;;
-  *) exit 2 ;;
-esac
-SH
-    chmod +x "$dir/fakebin/claude" "$dir/fakebin/cswap"
     pin="$dir/home/config/secondmate-accounts/andrew-pm/claude-account"
-    printf '%s\n' "$sess2" > "$pin"
+    if [ "$mode" = relocated-symlink ]; then
+      printf '%s\n' "$relocated_dir" > "$pin"
+    else
+      printf '%s\n' "$sess2" > "$pin"
+    fi
     {
       echo "account=cswap:2"
       echo "account_override=cswap:2"
       echo "account_root=$sess2"
     } >> "$dir/home/state/andrew-pm.meta"
 
-    out=$(run_restart "$dir" andrew-pm); rc=$?
+    out=$(HOME="$dir/user-home" FM_FAKE_EXEC_LAUNCH=1 run_restart "$dir" andrew-pm); rc=$?
     expect_code 0 "$rc" "agreeing real-shaped session pin ($mode) must restart cleanly"$'\n'"$out"
     assert_contains "$out" "restarted: andrew-pm (claude)" "the seat should report a clean restart ($mode)"
     assert_contains "$out" "summary: 1 of 1 restarted, 0 nudged, 0 unreached" \
@@ -1177,7 +1134,32 @@ SH
       "the replacement launch must set CLAUDE_CONFIG_DIR to the pinned session store ($mode)"
     assert_not_contains "$launch_lit" "env -u CLAUDE_CONFIG_DIR cswap run 2" \
       "a session-rooted cswap launch must not unset CLAUDE_CONFIG_DIR before cswap run ($mode)"
+    assert_grep "CLAUDE_CONFIG_DIR=$sess2" "$dir/claude-worker" \
+      "executing the replacement launch must run Claude under the pinned session store ($mode)"
   done
+
+  # A failing replacement cswap execution must fail the restart (proving the stub executes launch).
+  dir=$(new_case exec-fail-check)
+  add_local_mate "$dir" andrew-pm
+  arm_answer "$dir" andrew-pm
+  sess2="$dir/user-home/.claude-swap-backup/sessions/2-seat2.owner_example.test"
+  sess8="$dir/user-home/.claude-swap-backup/sessions/8-seat8.owner_example.test"
+  mkdir -p "$dir/home/config/secondmate-accounts/andrew-pm" "$sess2" "$sess8" "$dir/user-home/.claude"
+  printf '{}\n' > "$sess2/.credentials.json"
+  fm_test_cswap_session_fakes "$dir/fakebin" "$dir" "$sess2" "$sess8"
+  : > "$dir/rot-modern"
+  printf '2\n' > "$dir/rot-active"
+  printf '97\n' > "$dir/rot-exec-fail-rc"
+  pin="$dir/home/config/secondmate-accounts/andrew-pm/claude-account"
+  printf '%s\n' "$sess2" > "$pin"
+  {
+    echo "account=cswap:2"
+    echo "account_override=cswap:2"
+    echo "account_root=$sess2"
+  } >> "$dir/home/state/andrew-pm.meta"
+  out=$(HOME="$dir/user-home" FM_FAKE_EXEC_LAUNCH=1 run_restart "$dir" andrew-pm); rc=$?
+  expect_code 3 "$rc" "a replacement cswap launch exiting 97 must fail the restart"$'\n'"$out"
+  assert_contains "$out" "unreached: andrew-pm:" "a failing replacement launch must report unreached"
 
   # Negative controls on the same real-shaped world: a different store, a non-cswap
   # folder with matching email, ~/.claude as an explicit path, a malformed pin, and
@@ -1186,48 +1168,17 @@ SH
     dir=$(new_case "disagree-pin-$mode")
     add_local_mate "$dir" andrew-pm
     arm_answer "$dir" andrew-pm
-    sess2="$dir/.claude-swap-backup/sessions/2-andrew.a.pain_googlemail.com"
-    sess8="$dir/.claude-swap-backup/sessions/8-claude-2_virtuouscircle.ai"
+    sess2="$dir/user-home/.claude-swap-backup/sessions/2-seat2.owner_example.test"
+    sess8="$dir/user-home/.claude-swap-backup/sessions/8-seat8.owner_example.test"
     other_dir="$dir/other-email-dir"
     mkdir -p "$dir/home/config/secondmate-accounts/andrew-pm" "$sess2" "$sess8" "$other_dir" "$dir/user-home/.claude"
     printf '{}\n' > "$sess2/.credentials.json"
     printf '{}\n' > "$sess8/.credentials.json"
     printf '{}\n' > "$other_dir/.credentials.json"
     printf '{}\n' > "$dir/user-home/.claude/.credentials.json"
-    cat > "$dir/fakebin/claude" <<SH
-#!/usr/bin/env bash
-if [ "\${1:-}" = auth ] && [ "\${2:-}" = status ]; then
-  [ -f "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/.credentials.json" ]
-  exit
-fi
-exit 0
-SH
-    cat > "$dir/fakebin/cswap" <<SH
-#!/usr/bin/env bash
-case "\${1:-}" in
-  list)
-    printf '{"schemaVersion":1,"activeAccountNumber":2,"accounts":[{"number":2,"email":"andrew.a.pain@googlemail.com","organizationUuid":"","isOrganization":false,"active":true,"usageStatus":"ok"},{"number":8,"email":"claude-2@virtuouscircle.ai","organizationUuid":"","isOrganization":false,"active":false,"usageStatus":"ok"}]}\n'
-    ;;
-  whoami)
-    dir="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
-    if [ "\$dir" = '$sess2' ]; then
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":null,"verdict":"unverified"}\n' "\$dir"
-    elif [ "\$dir" = '$sess8' ]; then
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"8","configEmail":"claude-2@virtuouscircle.ai","configOrgUuid":null,"verdict":"agree"}\n' "\$dir"
-    else
-      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":null,"configEmail":"andrew.a.pain@googlemail.com","configOrgUuid":null,"verdict":"unverified"}\n' "\$dir"
-    fi
-    exit 0
-    ;;
-  run)
-    if [ "\${2:-}" = --help ]; then printf 'usage: cswap run account\n  --prepare-only --json\n'; exit 0; fi
-    printf '%s\n' "\$2" >> '$dir/cswap-runs'
-    exit 1
-    ;;
-  *) exit 2 ;;
-esac
-SH
-    chmod +x "$dir/fakebin/claude" "$dir/fakebin/cswap"
+    fm_test_cswap_session_fakes "$dir/fakebin" "$dir" "$sess2" "$sess8"
+    : > "$dir/rot-modern"
+    printf '2\n' > "$dir/rot-active"
     pin="$dir/home/config/secondmate-accounts/andrew-pm/claude-account"
     case "$mode" in
       other-slot) printf '%s\n' "$sess8" > "$pin" ;;
@@ -1245,11 +1196,7 @@ SH
       echo "account_root=$sess2"
     } >> "$dir/home/state/andrew-pm.meta"
 
-    if [ "$mode" = default-path ]; then
-      out=$(HOME="$dir/user-home" run_restart "$dir" andrew-pm); rc=$?
-    else
-      out=$(run_restart "$dir" andrew-pm); rc=$?
-    fi
+    out=$(HOME="$dir/user-home" run_restart "$dir" andrew-pm); rc=$?
     expect_code 3 "$rc" "negative control ($mode) must refuse the restart"$'\n'"$out"
     assert_contains "$out" "unreached: andrew-pm:" "negative control ($mode) must report unreached"
     if [ "$mode" = forbid ]; then
@@ -1262,7 +1209,7 @@ SH
     assert_absent "$dir/cswap-runs" "negative control ($mode) must refuse without preparing any cswap profile"
     assert_no_grep '^/exit$' "$dir/fake/literal" "negative control ($mode) must not stop the live agent"
   done
-  pass "T18b agreeing real-shaped session pin restarts when active or rotated while mismatches/forbid still refuse"
+  pass "T18b agreeing real-shaped session pin restarts when active, rotated, or symlink-relocated while mismatches/forbid still refuse"
 }
 
 # --- T19: an Orca remote secondmate stays on the honest nudge path -----------

@@ -589,6 +589,116 @@ fm_test_cswap_accounts() {
   printf '{"schemaVersion":1,"activeAccountNumber":%s,"accounts":[%s]}\n' "$active" "$body" > "$dir/cswap-list.json"
 }
 
+# fm_test_cswap_session_fakes <fakebin> <case-dir> <sess2-dir> <sess8-dir>
+# Configurable real-slug cswap + claude stand-in shared by account-rules and
+# secondmate-restart tests. Uses synthetic RFC-2606 emails (seat2.owner@example.test,
+# seat8.owner@example.test) and models active-slot fast-path, rotated-token
+# `whoami` `unverified`, modern `--prepare-only --json`, legacy PATH interception,
+# org/duplicate-email accounts, sentinel-echoing faults, and exec failure codes
+# via optional control files in <case-dir>:
+#   rot-active (default 2), rot-modern, rot-org, rot-dup-email,
+#   rot-whoami-verdict (default unverified), rot-whoami-slot (default null),
+#   rot-whoami-org (default null), rot-echo-sentinel, rot-exec-fail-rc.
+fm_test_cswap_session_fakes() {
+  local fakebin=$1 dir=$2 sess2=$3 sess8=$4
+  cat > "$fakebin/claude" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = auth ] && [ "\${2:-}" = status ]; then
+  [ -f "\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/.credentials.json" ]
+  exit
+fi
+printf 'CLAUDE_CONFIG_DIR=%s\n' "\${CLAUDE_CONFIG_DIR-unset}" > '$dir/claude-worker'
+SH
+  cat > "$fakebin/cswap" <<SH
+#!/usr/bin/env bash
+active=2
+[ ! -f '$dir/rot-active' ] || active=\$(cat '$dir/rot-active')
+case "\${1:-}" in
+  list)
+    [ "\${2:-}" = --json ] || exit 2
+    a1=false; a2=false
+    [ "\$active" != 1 ] || a1=true
+    [ "\$active" != 2 ] || a2=true
+    if [ -f '$dir/rot-org' ]; then
+      printf '{"schemaVersion":1,"activeAccountNumber":%s,"accounts":[{"number":1,"email":"a1@example.test","active":%s,"usageStatus":"ok"},{"number":2,"email":"seat2.owner@example.test","organizationUuid":"org-2","isOrganization":true,"active":%s,"usageStatus":"ok"},{"number":8,"email":"seat8.owner@example.test","organizationUuid":"","isOrganization":false,"active":false,"usageStatus":"ok"}]}\n' "\$active" "\$a1" "\$a2"
+    elif [ -f '$dir/rot-dup-email' ]; then
+      printf '{"schemaVersion":1,"activeAccountNumber":%s,"accounts":[{"number":1,"email":"seat2.owner@example.test","active":%s,"usageStatus":"ok"},{"number":2,"email":"seat2.owner@example.test","active":%s,"usageStatus":"ok"}]}\n' "\$active" "\$a1" "\$a2"
+    else
+      printf '{"schemaVersion":1,"activeAccountNumber":%s,"accounts":[{"number":1,"email":"a1@example.test","organizationUuid":"","isOrganization":false,"active":%s,"usageStatus":"ok","usage":{"fiveHour":{"pct":10},"sevenDay":{"pct":10}}},{"number":2,"email":"seat2.owner@example.test","organizationUuid":"","isOrganization":false,"active":%s,"usageStatus":"ok","usage":{"fiveHour":{"pct":5},"sevenDay":{"pct":5}}},{"number":8,"email":"seat8.owner@example.test","organizationUuid":"","isOrganization":false,"active":false,"usageStatus":"ok","usage":{"fiveHour":{"pct":0},"sevenDay":{"pct":0}}}]}\n' "\$active" "\$a1" "\$a2"
+    fi
+    exit 0
+    ;;
+  whoami)
+    [ "\${2:-}" = --json ] || exit 2
+    dir="\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}"
+    if python3 -c 'import os,sys; sys.exit(0 if os.path.samefile(sys.argv[1], sys.argv[2]) else 1)' "\$dir" '$sess8' 2>/dev/null; then
+      printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":"8","configEmail":"seat8.owner@example.test","configOrgUuid":null,"verdict":"agree"}\n' "\$dir"
+      exit 0
+    fi
+    verdict='unverified'
+    slot='null'
+    org='null'
+    [ ! -f '$dir/rot-whoami-verdict' ] || verdict=\$(cat '$dir/rot-whoami-verdict')
+    [ ! -f '$dir/rot-whoami-slot' ] || slot=\$(cat '$dir/rot-whoami-slot')
+    [ ! -f '$dir/rot-whoami-org' ] || org=\$(cat '$dir/rot-whoami-org')
+    printf '{"schemaVersion":1,"configDir":"%s","credentialPresent":true,"credentialSlot":%s,"configEmail":"seat2.owner@example.test","configOrgUuid":%s,"verdict":"%s"}\n' \
+      "\$dir" "\$slot" "\$org" "\$verdict"
+    [ "\$verdict" = disagree ] && exit 1
+    exit 0
+    ;;
+  run)
+    if [ "\${2:-}" = --help ]; then
+      if [ -f '$dir/rot-modern' ]; then
+        printf 'usage: cswap run account\n  --prepare-only --json\n'
+      else
+        echo 'usage: cswap run account --share-history'
+      fi
+      exit 0
+    fi
+    num=\$2
+    printf '%s\n' "\$num" >> '$dir/cswap-runs'
+    if [ -f '$dir/rot-echo-sentinel' ]; then
+      if [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ]; then
+        jq -cn --arg root "\${CLAUDE_CONFIG_DIR:-}" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
+        exit 0
+      fi
+      shift 2; [ "\${1:-}" = --share-history ] && shift; [ "\${1:-}" = -- ] && shift
+      exec claude "\$@"
+    fi
+    if [ "\${4:-}" = --prepare-only ] && [ "\${5:-}" = --json ]; then
+      if [ "\$num" = "\$active" ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
+        root=''
+      elif [ "\$num" = 2 ]; then
+        root='$sess2'
+      elif [ "\$num" = 8 ]; then
+        root='$sess8'
+      else
+        exit 1
+      fi
+      jq -cn --arg root "\$root" --argjson num "\$num" '{schemaVersion:1,accountNumber:\$num,configDir:\$root}'
+      exit 0
+    fi
+    shift 2
+    [ "\${1:-}" = --share-history ] && shift
+    [ "\${1:-}" = -- ] && shift
+    if [ "\$#" -gt 0 ] && [ -f '$dir/rot-exec-fail-rc' ]; then
+      exit "\$(cat '$dir/rot-exec-fail-rc')"
+    fi
+    if [ "\$num" = "\$active" ] && [ -z "\${CLAUDE_CONFIG_DIR:-}" ]; then
+      exec claude "\$@"
+    elif [ "\$num" = 2 ]; then
+      CLAUDE_CONFIG_DIR='$sess2' exec claude "\$@"
+    elif [ "\$num" = 8 ]; then
+      CLAUDE_CONFIG_DIR='$sess8' exec claude "\$@"
+    fi
+    exit 1
+    ;;
+esac
+exit 2
+SH
+  chmod +x "$fakebin/claude" "$fakebin/cswap"
+}
+
 # --- send-world stubs -------------------------------------------------------
 
 # make_stubs <dir>

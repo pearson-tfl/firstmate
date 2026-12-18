@@ -296,25 +296,38 @@ _fm_worker_account_identity_matches() {
   return 0
 }
 
-# _fm_worker_account_is_cswap_session_dir <dir> <num>
-# Returns 0 when <dir>'s physical folder is a cswap session profile directory
-# for slot <num> (parent directory `sessions`, basename `<num>` or `<num>-*`).
-# Used only as a read-only pre-filter for rotated-token `whoami` `unverified`
-# results so arbitrary non-cswap folders carrying the same email refuse before
-# any `cswap run` preparation; final agreement still requires exact device/inode
-# identity against `fm_account_rules_profile`.
-_fm_worker_account_is_cswap_session_dir() {
-  local dir=$1 num=$2 canon base parent
-  canon=$(cd -- "$dir" 2>/dev/null && pwd -P) || return 1
-  canon=${canon%/}
-  base=${canon##*/}
-  parent=${canon%/*}
-  parent=${parent##*/}
-  [ "$parent" = sessions ] || return 1
-  case "$base" in
-    "$num" | "${num}-"*) return 0 ;;
-    *) return 1 ;;
-  esac
+# _fm_worker_account_matches_cswap_session_store <pin-root> <num> <raw-email>
+# Returns 0 when <pin-root> resolves by device/inode identity to cswap's own
+# session store path for slot <num> under HOME's cswap backup root
+# (`~/.claude-swap-backup/sessions/<num>-<slug>` or `~/.local/share/claude-swap/sessions/<num>-<slug>`,
+# including symlinks to relocated profile directories). Used only as a read-only
+# pre-filter for rotated-token `whoami` `unverified` results so non-cswap folders
+# carrying the same email refuse before `cswap run`; final agreement still checks
+# exact folder identity against `fm_account_rules_profile`.
+_fm_worker_account_matches_cswap_session_store() {
+  local pin_root=$1 num=$2 raw_email=$3
+  [ -n "$pin_root" ] && [ -n "$num" ] && [ -n "$raw_email" ] && [ -n "${HOME:-}" ] || return 1
+  python3 - "$pin_root" "$num" "$raw_email" "$HOME" <<'PY' >/dev/null 2>&1
+import os, sys, unicodedata
+
+pin_root, num, email, home = sys.argv[1:5]
+slug = "".join(
+    ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
+    for ch in unicodedata.normalize("NFC", email)
+)
+for base in (
+    os.path.join(home, ".claude-swap-backup"),
+    os.path.join(home, ".local", "share", "claude-swap"),
+):
+    for name in (f"{num}-{slug}", num):
+        cand = os.path.join(base, "sessions", name)
+        try:
+            if os.path.samefile(pin_root, cand):
+                sys.exit(0)
+        except OSError:
+            pass
+sys.exit(1)
+PY
 }
 
 # fm_worker_account_pin_matches_cswap_readonly <pin-declared> <pin-root> <num>
@@ -326,7 +339,7 @@ _fm_worker_account_is_cswap_session_dir() {
 #   3  read-only slot/identity match (safe to verify exact folder identity via profile)
 fm_worker_account_pin_matches_cswap_readonly() {
   local pin_declared=$1 pin_root=$2 num=$3
-  local name list list_lines l_marker active slot_found target_email target_org target_is_org same_email_count
+  local name list list_lines l_marker active slot_found target_email target_email_raw target_org target_is_org same_email_count
   local whoami_out whoami_rc=0 w_lines w_marker verdict cred_present cred_slot cfg_dir cfg_email cfg_org
   local -a clean=(env -i "HOME=${HOME:-}" "PATH=${PATH:-}")
   for name in TMPDIR USER LOGNAME; do
@@ -337,6 +350,7 @@ fm_worker_account_pin_matches_cswap_readonly() {
   active=
   slot_found=unknown
   target_email=
+  target_email_raw=
   target_org=
   target_is_org=false
   same_email_count=0
@@ -361,15 +375,16 @@ fm_worker_account_pin_matches_cswap_readonly() {
       | (.activeAccountNumber | opt_pos_int) as $a
       | if (.accounts | type) == "array" then
           ((.accounts | map(select(type == "object" and .number == $n)) | .[0]) // null) as $m
-          | if $m == null then ["ok", $a, "0", "", "", "false", "0"]
+          | if $m == null then ["ok", $a, "0", "", "", "false", "0", ""]
             else
-              (($m.email | opt_clean_str) | ascii_downcase) as $em
+              ($m.email | opt_clean_str) as $em_raw
+              | ($em_raw | ascii_downcase) as $em
               | ($m.organizationUuid | opt_clean_str) as $org
               | ($m.isOrganization | opt_bool) as $is_org
               | (.accounts | map(select(type == "object" and (.email | type) == "string" and ((.email | ascii_downcase) == $em) and $em != "")) | length | tostring) as $cnt
-              | ["ok", $a, "1", $em, $org, $is_org, $cnt]
+              | ["ok", $a, "1", $em, $org, $is_org, $cnt, $em_raw]
             end
-        else ["ok", $a, "unknown", "", "", "false", "0"]
+        else ["ok", $a, "unknown", "", "", "false", "0", ""]
         end
       | join("\n")
     ' 2>/dev/null) || list_lines=
@@ -382,6 +397,7 @@ fm_worker_account_pin_matches_cswap_readonly() {
         IFS= read -r target_org || target_org=
         IFS= read -r target_is_org || target_is_org=
         IFS= read -r same_email_count || same_email_count=
+        IFS= read -r target_email_raw || target_email_raw=
       } <<EOF
 $list_lines
 EOF
@@ -389,6 +405,7 @@ EOF
         active=
         slot_found=unknown
         target_email=
+        target_email_raw=
         target_org=
         target_is_org=false
         same_email_count=0
@@ -476,10 +493,10 @@ EOF
       # A live cswap session rotates OAuth tokens in place without syncing back
       # to backup, so offline `cswap whoami` reports `unverified` with no
       # credentialSlot while still confirming credentialPresent and config
-      # identity. Require a slot-<num> session directory plus unambiguous
-      # email/org identity so non-cswap directories refuse before preparation.
+      # identity. Require device/inode agreement with cswap's slot-<num> store
+      # plus unambiguous email/org identity so non-cswap dirs refuse before run.
       [ -z "$cred_slot" ] || return 1
-      _fm_worker_account_is_cswap_session_dir "$pin_root" "$num" || return 1
+      _fm_worker_account_matches_cswap_session_store "$pin_root" "$num" "$target_email_raw" || return 1
       _fm_worker_account_identity_matches "$cfg_email" "$cfg_org" "$target_email" "$target_org" "$target_is_org" "$same_email_count" && return 3
       return 1
       ;;
