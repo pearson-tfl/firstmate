@@ -1522,8 +1522,8 @@ test_a_single_login_project_pin_beats_an_other_seats_limit_cap() {
   fm_git_add_origin "$PROJ" "$remote_bare"
   git -C "$PROJ" worktree add --quiet -b wt-andrew-pin "$WT"
   cat > "$HOME_DIR/data/projects.md" <<'EOF'
-- andrew-new-website [direct-PR +yolo] - Andrew Pain's website build; tracker GitHub pearson-tfl/andrew-new-website with gh-axi
-- andrew-pain-workspace [direct-PR +yolo] - Andrew Pain's workspace repository; tracker GitHub pearson-tfl/andrew-pain-workspace with gh-axi
+- andrew-new-website [direct-PR +yolo] - Andrew's website build; tracker GitHub pearson-tfl/andrew-new-website with gh-axi
+- andrew-pain-workspace [direct-PR +yolo] - Andrew's workspace repository; tracker GitHub pearson-tfl/andrew-pain-workspace with gh-axi
 EOF
   write_rules \
     '# Estate stock limit/pool/forbid from AHR; stock project lines win; local extra project and forbid lines kept.' \
@@ -1636,6 +1636,26 @@ EOF
   expect_code 0 "$rc" "pool omission must still exclude login 2: $out"
   assert_contains "$out" 'account=cswap:8' \
     "a single-login project pin must not admit a login omitted from the pool"
+
+  # A home isolated via `pool 2` alongside stock `# limit 2 20` launches on
+  # login 2 past 20% and refuses at 95% rather than billing another login.
+  write_rules '# limit 2 20' 'pool 2' 'forbid 3' 'project andrew-new-website 2'
+  fm_test_cswap_accounts "$CASE" 1 2:0:28 3:0:0 8:10:40
+  fm_test_spawn_brief "$HOME_DIR" anw-pool2-ok "Pool 2 under 95"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-pool2-ok "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "pool 2 with project pin should launch on login 2 at 28%: $out"
+  assert_contains "$out" 'account=cswap:2' \
+    "pool 2 with # limit 2 20 must still launch login 2 up to 95%"
+  fm_test_cswap_accounts "$CASE" 1 2:0:95 3:0:0 8:10:40
+  fm_test_spawn_brief "$HOME_DIR" anw-pool2-full "Pool 2 at 95"
+  : > "$CASE/launch.log"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-pool2-full "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 1 "$rc" "pool 2 must refuse at 95% rather than fall through to login 8: $out"
+  assert_refused_before_launch anw-pool2-full "$out" "allows no cswap account with headroom"
 
   pass "a single-login project pin uses the 95% ceiling past an other-seats limit cap while preserving secondmates, forbid, pool, and multi-login limits"
 }

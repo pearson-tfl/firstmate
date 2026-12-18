@@ -843,15 +843,16 @@ fm_account_rules_list() {
 # fm_account_rules_ranked <config-dir> <project-name> <cswap-list-json> [<excluded-numbers>] [<secondmate-id>]
 # Prints "<num> <position>" for every cswap account the rules allow the
 # project, best first (position 1 is the account fm_account_rules_pick
-# chooses). A `project` line is order only: its logins first among the
-# allowed set, then every other allowed login. A `pool` is the allowed set
-# when present. Without a pool, every login except `forbid` is allowed.
-# Only `forbid`, a `pool` omission, and a `limit` that is reached, exclude
-# a login. A direct single-login `project <name> <num>` pin uses the ordinary
-# 95% headroom mark for that login instead of an other-seats `limit` cap;
-# `project secondmates`, multi-login project lists, and pool launches still
-# obey `limit`. An account over its mark, or with an unexpired exhausted-login
-# record, is left out. An absent rules file allows every account.
+# chooses). A `project` line sets preference order among the allowed set
+# without admitting logins outside `pool` or excluding other allowed logins
+# when its preferred logins are spent; a direct single-login `project <name> <num>`
+# pin also keeps the ordinary 95% headroom mark for that login instead of an
+# other-seats `limit` cap. A `pool` is the allowed set when present; without
+# a pool, every login except `forbid` is allowed. Only `forbid`, a `pool`
+# omission, a reached applicable `limit` (for pool launches, multi-login
+# project lists, and `project secondmates`), the 95% headroom mark, an org
+# spend stop, or an unexpired exhausted-login record excludes a login. An
+# absent rules file allows every account.
 # A non-empty fifth argument is a secondmate id: a `project secondmates`
 # line then matches unless a line names this project's own folder.
 # When nothing is left, prints each live-monitor refusal reason as an error.
@@ -904,10 +905,11 @@ fm_account_rules_ranked() {
     # Project list is preference, not a cage (John, 13 Dec 2026). The pool,
     # when present, is the allowed set; project numbers outside it are not
     # added. Isolation to one login needs that login as the whole pool, not
-    # merely first. Andrew's seats prefer login 2 via a home-folder project
-    # line so they do not take project secondmates (John, 9 Dec 2026).
-    # Without a pool, ranked jq treats empty $only as every login except
-    # forbid.
+    # merely first. A direct single-login project pin still keeps the standard
+    # 95% mark instead of an other-seats `limit` cap. Andrew's seats prefer
+    # login 2 via a home-folder project line so they do not take project
+    # secondmates (John, 9 Dec 2026). Without a pool, ranked jq treats empty
+    # $only as every login except forbid.
     preferred=$allowed
     allowed=$pool
   fi
