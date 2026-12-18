@@ -1288,9 +1288,67 @@ The guard submits no prompt, but `cswap run` may refresh the chosen account's st
 ### Session-pinned active-slot restart and rotated live token
 
 Verified 2026-12-18 on Linux with Claude Code 2.1.352, cswap 0.27.0b1+estate.1, and tmux 3.6.
-In an isolated primary home and private tmux socket, a Claude secondmate pinned via `config/secondmate-accounts/<id>/claude-account` to the currently active cswap slot's session directory (slot 6) with `account=cswap:6`, `account_override=cswap:6`, and `account_root=<that session directory>` spawned cleanly (`LAUNCH VERIFIED` with `CLAUDE_CONFIG_DIR` set to that session directory) and then completed `bin/fm-secondmate-restart.sh <id>` (`1 of 1 restarted, 0 nudged, 0 unreached`).
-The replacement Claude process replaced the prior PID while preserving `CLAUDE_CONFIG_DIR` on the pinned session directory, retaining `account=cswap:6`, `account_override=cswap:6`, and `account_root` in `state/<id>.meta`, and leaving the active global cswap slot unchanged on slot 6.
-In an isolated scratch `HOME` with real `cswap 0.27.0b1+estate.1`, mutating a relocated symlinked session profile's `.credentials.json` to simulate an in-place OAuth token rotation produced `cswap whoami --json` `verdict=unverified`, `credentialPresent=True`, `credentialSlot=None`, and matching `configEmail`; `fm_worker_account_pin_matches_cswap_readonly` accepted both the relocated path and the session symlink (`rc=3`) while refusing an unrelated non-cswap directory and `$HOME/.claude` (`rc=1`).
+
+#### Active-slot session-pin launch and restart
+
+In a disposable scratch primary home (`HOME_DIR`) with `config/backend=tmux`, `config/secondmate-harness=claude`, `config/secondmate-accounts/live-pin-agree/claude-account` pointing to the active cswap slot's session directory (`ACTIVE_SESS`), `state/live-pin-agree.meta` holding `account_override=cswap:6`, a private `tmux -S "$TMUX_SOCK"` shim ahead on `PATH`, and a scratch responder answering the seat's persist doorbell on `state/live-pin-agree.status`:
+
+```bash
+FM_HOME="$HOME_DIR" FM_SPAWN_NO_GUARD=1 FM_LAUNCH_VERIFY_TIMEOUT=45 \
+  bash bin/fm-spawn.sh live-pin-agree "$SM_HOME" --secondmate
+FM_HOME="$HOME_DIR" FM_SPAWN_NO_GUARD=1 FM_SECONDMATE_PERSIST_POLL=1 \
+  FM_SECONDMATE_PERSIST_WAIT=15 FM_LAUNCH_VERIFY_TIMEOUT=45 \
+  bash bin/fm-secondmate-restart.sh live-pin-agree
+cswap list --json | jq -r '.activeAccountNumber'
+```
+
+Observed output (with personal account slug redacted):
+
+```text
+LAUNCH VERIFIED live-pin-agree: account-root=/Users/johnp/.local/share/claude-swap/sessions/6-<REDACTED> model=unrequested effort=unrequested
+account-switch: 2026-12-18T04:48:29Z task=live-pin-agree from=none to=cswap:6
+spawned live-pin-agree harness=claude kind=secondmate mode=secondmate yolo=off window=firstmate:fm-live-pin-agree worktree=<SCRATCH>/live-pin-agree-home account=cswap:6
+restarted: live-pin-agree (claude)
+summary: 1 of 1 restarted, 0 nudged, 0 unreached
+6
+```
+
+The replacement Claude process replaced the prior PID (`3257081` replaced `3161061`), kept `CLAUDE_CONFIG_DIR` on `ACTIVE_SESS`, preserved `account=cswap:6`, `account_override=cswap:6`, and `account_root` in `state/live-pin-agree.meta`, and left the active global cswap slot on 6.
+
+#### Rotated live token and relocated symlinked session store
+
+In a disposable scratch `HOME` with real `cswap 0.27.0b1+estate.1`:
+
+```bash
+bash -c '
+  set -u
+  S=$(mktemp -d "${TMPDIR:-/tmp}/fm-cswap-rot.XXXXXX")
+  trap "rm -rf -- \"$S\"" EXIT
+  CS="$S/.local/share/claude-swap"
+  mkdir -p "$S/.claude" "$CS/credentials" "$CS/configs" "$CS/sessions" "$S/relocated-profile" "$S/non-cswap-same-email"
+  printf "%s\n" "{\"activeAccountNumber\":2,\"sequence\":[1,2],\"accounts\":{\"1\":{\"email\":\"a1@example.test\",\"uuid\":\"u1\",\"organizationUuid\":\"\"},\"2\":{\"email\":\"seat2.owner@example.test\",\"uuid\":\"u2\",\"organizationUuid\":\"\"}}}" > "$CS/sequence.json"
+  printf "%s\n" "{\"claudeAiOauth\":{\"accessToken\":\"rot-at\",\"refreshToken\":\"rot-rt\",\"expiresAt\":9999999999999}}" > "$S/relocated-profile/.credentials.json"
+  printf "%s\n" "{\"oauthAccount\":{\"emailAddress\":\"seat2.owner@example.test\",\"accountUuid\":\"u2\"}}" > "$S/relocated-profile/.claude.json"
+  ln -s "$S/relocated-profile" "$CS/sessions/2-seat2.owner_example.test"
+  cp "$S/relocated-profile/.credentials.json" "$S/relocated-profile/.claude.json" "$S/non-cswap-same-email/"
+  HOME="$S" CLAUDE_CONFIG_DIR="$S/relocated-profile" cswap whoami --json | jq -c "{verdict,credentialPresent,credentialSlot,configEmail}"
+  . bin/fm-worker-account-lib.sh
+  HOME="$S" fm_worker_account_pin_matches_cswap_readonly "$S/relocated-profile" "$S/relocated-profile" 2; echo "relocated_rc=$?"
+  HOME="$S" fm_worker_account_pin_matches_cswap_readonly "$CS/sessions/2-seat2.owner_example.test" "$CS/sessions/2-seat2.owner_example.test" 2; echo "symlink_rc=$?"
+  HOME="$S" fm_worker_account_pin_matches_cswap_readonly "$S/non-cswap-same-email" "$S/non-cswap-same-email" 2; echo "noncswap_rc=$?"
+  HOME="$S" fm_worker_account_pin_matches_cswap_readonly "$S/.claude" "$S/.claude" 2; echo "default_dir_rc=$?"
+'
+```
+
+Observed output:
+
+```text
+{"verdict":"unverified","credentialPresent":true,"credentialSlot":null,"configEmail":"seat2.owner@example.test"}
+relocated_rc=3
+symlink_rc=3
+noncswap_rc=1
+default_dir_rc=1
+```
 
 ### In-place account move and exact draft restoration
 
