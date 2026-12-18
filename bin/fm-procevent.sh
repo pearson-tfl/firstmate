@@ -238,18 +238,31 @@
 # generation, never a script or process name, so a live source in
 # another home is untouched. See bin/fm-procevent-lib.sh for the lease itself.
 #
-# Ownership is machine-wide per canonical source, because separate Firstmate
-# homes can share one underlying source store. A live owner is never displaced;
-# only a claim whose stale owner and independently absent process group prove
-# its whole generation gone is reclaimed. A crashed leader or reused pid whose
-# process group still has members cannot relax ownership cleanup. Reconcile
-# signals only a live identity-matched runner group and otherwise keeps the
-# claim without starting a replacement.
+# Ownership is machine-wide per canonical source by default, because separate
+# Firstmate homes can share one underlying source store (such as a destructive
+# Lavish board poll). A built-in adapter that answers exit 0 to
+# `bin/fm-procevent-<adapter>.sh home-scoped` declares that its source is
+# non-destructive and per-home (such as remote-reply's cursor-anchored mirror),
+# so its claims and source locks live under state/procevent/claims inside each
+# home instead of colliding across homes. Pre-upgrade own-home claims in the
+# machine-wide root remain recognized for that home until retired or replaced,
+# while foreign machine-wide claims never block another home's home-scoped
+# source. A live owner is never displaced; only a claim whose stale owner and
+# independently absent process group prove its whole generation gone is
+# reclaimed. A crashed leader or reused pid whose process group still has
+# members cannot relax ownership cleanup. Reconcile signals only a live
+# identity-matched runner group and otherwise keeps the claim without starting
+# a replacement.
+#
+# `list` reports OWNER as `live` only when THIS home owns the live claim; a
+# live claim owned by another home prints `other:<home>` (or `other:<state>`
+# when two distinct state roots share FM_HOME), never bare `live`.
 #
 # Durability boundary: see bin/fm-procevent-lib.sh. This runner proves capture
 # before publication and bounded re-announcement until handled, and nothing
 # about the source side of the handoff.
 set -u
+unset FM_PROCEVENT_ACTIVE_CLAIM_ROOT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -423,6 +436,106 @@ adapter_self_announcing() {  # <adapter>
   "$script" self-announcing >/dev/null 2>&1
 }
 
+# Ask the built-in adapter whether its claims and source locks belong to this
+# home's private state/procevent/claims root rather than the machine-wide claim
+# root. Exit 0 is the only home-scoped declaration; every other exit - including
+# a missing adapter command or an external binding - stays machine-wide.
+adapter_home_scoped() {  # <adapter>
+  local script
+  fm_procevent_adapter_valid "${1-}" || return 1
+  script=$(adapter_script "$1")
+  [ -f "$script" ] && [ ! -L "$script" ] || return 1
+  "$script" home-scoped >/dev/null 2>&1
+}
+
+claim_root_for_adapter() {  # <adapter>
+  if adapter_home_scoped "${1-}"; then
+    fm_procevent_home_claim_root "$STATE"
+  else
+    fm_procevent_machine_claim_root
+  fi
+}
+
+claim_root_for_source() {  # <source-id>
+  local adapter
+  adapter=$(read_adapter "$1" 2>/dev/null || true)
+  claim_root_for_adapter "$adapter"
+}
+
+source_is_home_scoped() {  # <source-id>
+  local adapter
+  adapter=$(read_adapter "$1" 2>/dev/null || true)
+  adapter_home_scoped "$adapter"
+}
+
+# Inspect a pre-upgrade machine-wide claim for a home-scoped source owned by
+# THIS home. Ignores absent claims and claims owned by any other home.
+# Caller must NOT hold the home-scoped lock (global order: machine-wide first).
+# Mode `reclaim` cleans up a provably dead own-home legacy claim and returns 1;
+# mode `readonly` reports no active claim (return 1) for a dead claim without
+# modifying it. Returns 0 when an active, stranded, terminal, or uncertain
+# own-home legacy claim stands, populating LEGACY_OWN_CLAIM_*.
+LEGACY_OWN_CLAIM_STATE=1
+LEGACY_OWN_CLAIM_UNDISPLACEABLE=0
+LEGACY_OWN_CLAIM_HOME=
+LEGACY_OWN_CLAIM_PID=
+LEGACY_OWN_CLAIM_TOKEN=
+LEGACY_OWN_CLAIM_REG_IDENTITY=
+legacy_own_claim_check() {  # <source-id> <readonly|reclaim>
+  local id=$1 mode=$2 state claim_path
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(fm_procevent_machine_claim_root)
+  LEGACY_OWN_CLAIM_STATE=1
+  LEGACY_OWN_CLAIM_UNDISPLACEABLE=0
+  LEGACY_OWN_CLAIM_HOME=
+  LEGACY_OWN_CLAIM_PID=
+  LEGACY_OWN_CLAIM_TOKEN=
+  LEGACY_OWN_CLAIM_REG_IDENTITY=
+  [ "$(fm_procevent_home_claim_root "$STATE")" != "$FM_PROCEVENT_ACTIVE_CLAIM_ROOT" ] || return 1
+  claim_path=$(fm_procevent_claim_path "$id")
+  [ -e "$claim_path" ] || [ -L "$claim_path" ] || return 1
+  fm_procevent_source_lock_acquire "$id" || return 1
+  if [ ! -e "$claim_path" ] && [ ! -L "$claim_path" ]; then
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
+  fm_procevent_claim_state_locked "$id"
+  state=$?
+  # An unreadable machine-wide claim cannot prove which home owns it, so leave
+  # it alone rather than attributing another home's claim to this home.
+  if [ "$state" -eq 2 ] || ! fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
+  LEGACY_OWN_CLAIM_STATE=$state
+  LEGACY_OWN_CLAIM_HOME=$FM_PROCEVENT_CLAIM_HOME
+  LEGACY_OWN_CLAIM_PID=$FM_PROCEVENT_CLAIM_PID
+  LEGACY_OWN_CLAIM_TOKEN=$FM_PROCEVENT_CLAIM_TOKEN
+  LEGACY_OWN_CLAIM_REG_IDENTITY=$FM_PROCEVENT_CLAIM_REG_IDENTITY
+  if [ "$state" -eq 1 ]; then
+    if fm_procevent_claim_undisplaceable_locked "$id"; then
+      LEGACY_OWN_CLAIM_UNDISPLACEABLE=1
+      fm_procevent_source_lock_release "$id"
+      return 0
+    fi
+    if [ "$mode" = reclaim ]; then
+      if fm_procevent_claim_reclaim_locked "$id" "$LEGACY_OWN_CLAIM_HOME" \
+        "$LEGACY_OWN_CLAIM_PID" "$LEGACY_OWN_CLAIM_TOKEN" 2>/dev/null; then
+        rm -f -- "$(staging_file "$id" "$LEGACY_OWN_CLAIM_TOKEN")"
+        fm_procevent_source_lock_release "$id"
+        return 1
+      fi
+      LEGACY_OWN_CLAIM_STATE=2
+      fm_procevent_source_lock_release "$id"
+      return 0
+    fi
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
+  fm_procevent_source_lock_release "$id"
+  return 0
+}
+
 source_file()  { printf '%s/%s.source\n' "$REG" "$1"; }
 source_field() {  # <source-id> <field>
   sed -n "s/^$2=//p" "$(source_file "$1")" | head -1
@@ -567,8 +680,40 @@ extension_registration_replacement_safe_locked() {  # <source-id>
   esac
 }
 
+# Acquire/release source locks across machine and home claim roots in a single
+# global order (machine before home, release in reverse) and never double-lock
+# if both paths resolve to the same directory.
+acquire_scoped_source_locks() {  # <source-id> <machine-root> <home-root> <lock-machine> <lock-home>
+  local id=$1 machine_root=$2 home_root=$3 lock_machine=$4 lock_home=$5
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
+  if [ "$lock_machine" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
+    fm_procevent_source_lock_acquire "$id" || return 1
+  fi
+  if [ "$lock_home" -eq 1 ] && [ "$home_root" != "$machine_root" ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root
+    if ! fm_procevent_source_lock_acquire "$id"; then
+      [ "$lock_machine" -eq 0 ] || FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root fm_procevent_source_lock_release "$id"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+release_scoped_source_locks() {  # <source-id> <machine-root> <home-root> <lock-machine> <lock-home>
+  local id=$1 machine_root=$2 home_root=$3 lock_machine=$4 lock_home=$5
+  if [ "$lock_home" -eq 1 ] && [ "$home_root" != "$machine_root" ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root fm_procevent_source_lock_release "$id"
+  fi
+  if [ "$lock_machine" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root fm_procevent_source_lock_release "$id"
+  fi
+}
+
 cmd_register() {
-  local adapter=${1-} id=${2-} sep=${3-}
+  local adapter=${1-} id=${2-} sep=${3-} owner_task='' existing_adapter='' machine_root home_root target_root
+  local lock_machine=0 lock_home=0 ext_state=1
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   shift 3 2>/dev/null || usage
   fm_procevent_adapter_valid "$adapter" || die "adapter name must be lowercase alphanumeric or dash: $adapter"
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe and at most 64 characters: $id"
@@ -580,21 +725,49 @@ cmd_register() {
   done
   [ -f "$(adapter_script "$adapter")" ] || die "no installed adapter for: $adapter"
   state_root_bind create || die "cannot safely prepare the process-event state root"
-  fm_procevent_source_lock_acquire "$id" || die "cannot lock the source"
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  target_root=$(claim_root_for_adapter "$adapter")
+  existing_adapter=$(read_adapter "$id" 2>/dev/null || true)
+  if [ "$target_root" = "$machine_root" ] \
+    || { [ -n "$existing_adapter" ] && ! adapter_home_scoped "$existing_adapter"; }; then
+    lock_machine=1
+  fi
+  if [ "$target_root" = "$home_root" ] \
+    || { [ -n "$existing_adapter" ] && adapter_home_scoped "$existing_adapter"; }; then
+    lock_home=1
+  fi
+  if [ "$home_root" = "$machine_root" ] && [ "$lock_home" -eq 1 ]; then
+    lock_machine=1
+    lock_home=0
+  fi
+  acquire_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home" \
+    || die "cannot lock the source"
   if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
     owner_task=$(source_owner_task "$id")
-    fm_procevent_source_lock_release "$id"
+    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
     die "cannot arm task-owned Lavish source $id owned by task $owner_task; steer that task to re-arm its board"
   fi
-  if ! extension_registration_replacement_safe_locked "$id"; then
-    fm_procevent_source_lock_release "$id"
-    die "cannot replace extension registration while its prior runner remains active: $id"
+  if [ "$lock_machine" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
+    if ! extension_registration_replacement_safe_locked "$id"; then
+      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      die "cannot replace extension registration while its prior runner remains active: $id"
+    fi
+  elif [ -e "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
+    fm_procevent_extension_registration_load_locked "$STATE" "$id"
+    ext_state=$?
+    if [ "$ext_state" -ne 1 ]; then
+      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      die "cannot replace extension registration while its prior runner remains active: $id"
+    fi
   fi
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$target_root
   if ! fm_procevent_registration_publish_locked "$STATE" "$adapter" "$id" "$@"; then
-    fm_procevent_source_lock_release "$id"
+    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
     die "cannot publish the registration"
   fi
-  fm_procevent_source_lock_release "$id"
+  release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
   owner_lease_refresh
   printf 'registered: %s (%s)\n' "$id" "$adapter"
 }
@@ -858,6 +1031,7 @@ cmd_register_extension() {
 publish_result() {  # <result-file>
   local result=$1 id seq adapter line status=1 owner_task='' message='' record=''
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
   fm_procevent_source_id_valid "$id" || return 1
@@ -865,6 +1039,7 @@ publish_result() {  # <result-file>
   [ -n "$adapter" ] || return 1
   line=$(fm_procevent_event_line "$adapter" "$id" "$seq") || return 1
   owner_task=$(fm_procevent_result_owner_task "$result" 2>/dev/null || true)
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_adapter "$adapter")
   fm_procevent_source_lock_acquire "$id" || return 1
   if ! fm_procevent_is_handled "$STATE" "$id" "$seq"; then
     if [ -n "$owner_task" ]; then
@@ -1047,12 +1222,22 @@ cmd_start_public() {
 cmd_start() {
   local id=${1-} adapter out rc claimed bound_rc published_capture=0 handled_capture=0 self_announcing=0 task_owner='' task_pending
   local extension_owner=0 extension_load_state extension_sequence='' extension_request_id=''
+  local peek_adapter='' actual_root=''
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   RUNNER_SOURCE_ID=$id
   RUNNER_STARTED_AT=$(date +%s)
   RUNNER_REG_IDENTITY=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || RUNNER_REG_IDENTITY=unknown
   runner_diagnostic starting || true
   require_runner_group
+  peek_adapter=$(read_adapter "$id" 2>/dev/null || true)
+  if adapter_home_scoped "$peek_adapter"; then
+    if legacy_own_claim_check "$id" reclaim; then
+      printf 'already owned: %s\n' "$id"
+      exit 0
+    fi
+  fi
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_adapter "$peek_adapter")
   fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
   if [ ! -f "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
     fm_procevent_source_lock_release "$id"
@@ -1065,6 +1250,27 @@ cmd_start() {
   if ! fm_procevent_adapter_valid "$adapter"; then
     fm_procevent_source_lock_release "$id"
     die "registration names an invalid adapter"
+  fi
+  actual_root=$(claim_root_for_adapter "$adapter")
+  if [ "$actual_root" != "$FM_PROCEVENT_ACTIVE_CLAIM_ROOT" ]; then
+    fm_procevent_source_lock_release "$id"
+    if adapter_home_scoped "$adapter"; then
+      if legacy_own_claim_check "$id" reclaim; then
+        printf 'already owned: %s\n' "$id"
+        exit 0
+      fi
+    fi
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$actual_root
+    fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
+    if [ ! -f "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
+      fm_procevent_source_lock_release "$id"
+      die "source is not registered: $id"
+    fi
+    if ! adapter=$(read_adapter "$id") || ! fm_procevent_adapter_valid "$adapter" \
+      || [ "$(claim_root_for_adapter "$adapter")" != "$FM_PROCEVENT_ACTIVE_CLAIM_ROOT" ]; then
+      fm_procevent_source_lock_release "$id"
+      die "registration changed claim scope while starting: $id"
+    fi
   fi
   if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
     task_owner=$(source_owner_task "$id" 2>/dev/null || true)
@@ -1139,12 +1345,17 @@ cmd_start() {
   CLAIM_REG_IDENTITY=$FM_PROCEVENT_CLAIM_REG_IDENTITY
   CLAIM_STATE_DEVICE=$FM_PROCEVENT_CLAIM_STATE_DEVICE
   CLAIM_STATE_INODE=$FM_PROCEVENT_CLAIM_STATE_INODE
+  CLAIM_ROOT=$FM_PROCEVENT_ACTIVE_CLAIM_ROOT
   STAGED_OUTPUT=
   # Exit cleanup must not wait for the source lock: retire and reconcile hold it
   # while waiting for this runner, so blocking here creates a circular wait
   # broken only by KILL. On contention, leave the generation-bound claim for
   # the stopper or subsequent reconciliation to reclaim.
+  # Binding FM_PROCEVENT_ACTIVE_CLAIM_ROOT from the global CLAIM_ROOT ensures
+  # cleanup targets the exact claim root even after cmd_start returns to the
+  # top-level script exit.
   release_start_claim() {
+    local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$CLAIM_ROOT
     extension_lifecycle_lock_release 2>/dev/null || true
     [ -z "$STAGED_OUTPUT" ] || rm -f -- "$STAGED_OUTPUT"
     fm_procevent_source_lock_try_acquire "$CLAIM_ID" 2>/dev/null || return 0
@@ -1768,22 +1979,11 @@ stranded_leaderless_detail() {  # <source-id>
   printf '%s' "its runner died and its polling child may still be attached to the source's session, so reconcile preserves that claim and starts no replacement, and nothing automatic will touch that group. Verify whether anything is still polling $1; once that process group is empty, the next reconcile reclaims the source on its own."
 }
 
-cmd_reconcile() {
-  local rec id published started=0 stopped=0 uncertain=0 failed=0 claim owner pid token identity claim_state stop_state task_pending
-  local launch_identity launch_stamp launch_mark unconfirmed entry
-  local -a launched=()
-  # Rejected before anything is launched, and by name. A window this command
-  # cannot use makes every launch unconfirmable, so validating it later would
-  # report a fleet of perfectly healthy runners as `failed=` and blame nothing.
-  fm_procevent_launch_confirm_seconds >/dev/null \
-    || die "FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS must be whole seconds from $FM_PROCEVENT_LAUNCH_CONFIRM_MIN_SECONDS to $FM_PROCEVENT_LAUNCH_CONFIRM_MAX_SECONDS"
-  owner_lease_refresh
-  published=$(publish_pending)
-
-  # Stop a runner this home owns whose source is no longer registered. Without
-  # this, unregistering a source that never completes leaves its child blocked
-  # forever with nothing left to reap it.
-  for claim in "$(fm_procevent_claim_root)"/*.claim; do
+reconcile_reap_unregistered_in_root() {  # <claim-root>
+  local claim id owner pid token identity stop_state
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
+  [ -d "$1" ] || return 0
+  for claim in "$1"/*.claim; do
     [ -e "$claim" ] || continue
     id=${claim##*/}; id=${id%.claim}
     fm_procevent_source_id_valid "$id" || continue
@@ -1821,91 +2021,173 @@ cmd_reconcile() {
     esac
     fm_procevent_source_lock_release "$id"
   done
+}
+
+reconcile_source_one() {  # <source-id>
+  local id=$1 adapter claim_state task_pending owner pid token launch_identity launch_stamp launch_mark
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
+  adapter=$(read_adapter "$id" 2>/dev/null || true)
+  if adapter_home_scoped "$adapter"; then
+    if legacy_own_claim_check "$id" reclaim; then
+      case "$LEGACY_OWN_CLAIM_STATE" in
+        0)
+          resolve_launch_failure "$id" || true
+          rm -f -- "$REG/.$id.cleanup-failed"
+          return 0
+          ;;
+        1)
+          uncertain=$((uncertain + 1))
+          report_stranded_source "$id" "$LEGACY_OWN_CLAIM_TOKEN" \
+            "$(stranded_reused_pid_detail "$id")" || true
+          return 0
+          ;;
+        3)
+          uncertain=$((uncertain + 1))
+          report_stranded_source "$id" "$LEGACY_OWN_CLAIM_TOKEN" \
+            "$(stranded_leaderless_detail "$id")" || true
+          return 0
+          ;;
+        4)
+          FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(fm_procevent_machine_claim_root)
+          if fm_procevent_source_lock_acquire "$id"; then
+            fm_procevent_claim_state_locked "$id"
+            claim_state=$?
+            if [ "$claim_state" -eq 4 ] \
+              && fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME" \
+              && rm -f -- "$(source_file "$id")" \
+              && [ ! -e "$(source_file "$id")" ] \
+              && [ ! -L "$(source_file "$id")" ] \
+              && fm_procevent_claim_reclaim_locked "$id" "$FM_PROCEVENT_CLAIM_HOME" \
+                "$FM_PROCEVENT_CLAIM_PID" "$FM_PROCEVENT_CLAIM_TOKEN" 2>/dev/null; then
+              stopped=$((stopped + 1))
+            else
+              uncertain=$((uncertain + 1))
+            fi
+            fm_procevent_source_lock_release "$id"
+          else
+            uncertain=$((uncertain + 1))
+          fi
+          return 0
+          ;;
+        *)
+          uncertain=$((uncertain + 1))
+          return 0
+          ;;
+      esac
+    fi
+  fi
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_adapter "$adapter")
+  fm_procevent_source_lock_acquire "$id" || return 0
+  if [ -f "$(source_file "$id")" ] && [ ! -L "$(source_file "$id")" ]; then
+    fm_procevent_claim_state_locked "$id"
+    claim_state=$?
+    if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
+      task_pending=$(source_pending "$id" | head -1)
+      if [ -n "$task_pending" ]; then
+        fm_procevent_source_lock_release "$id"
+        return 0
+      fi
+    fi
+    if [ "$claim_state" -eq 1 ] && fm_procevent_claim_undisplaceable_locked "$id"; then
+      # A stale claim whose process group still has members, which can mean
+      # the dead runner's polling child is still on the source's session
+      # (fm_procevent_claim_undisplaceable_locked owns that reasoning).
+      # Preserve the claim, start nothing, and say the cycle could not
+      # settle it, which is what this command already promises for the
+      # leaderless variant below. Only a deliberate `start` reclaims here,
+      # so report the strand durably rather than leaving it to whoever
+      # happens to run this command.
+      uncertain=$((uncertain + 1))
+      report_stranded_source "$id" "$FM_PROCEVENT_CLAIM_TOKEN" \
+        "$(stranded_reused_pid_detail "$id")" || true
+    elif [ "$claim_state" -eq 1 ]; then
+      if ! cleanup_extension_registration_invocations_locked "$id"; then
+        uncertain=$((uncertain + 1))
+        report_extension_cleanup_failure "$id" || true
+        fm_procevent_source_lock_release "$id"
+        return 0
+      fi
+      rm -f -- "$REG/.$id.cleanup-failed"
+      # Snapshot the launch-pacing stamp for the registration generation
+      # this launch will run under, while the source lock still keeps that
+      # registration from being replaced underneath it. The runner writes
+      # this stamp after it claims and before it runs the source command,
+      # and nothing removes it on the way out, so an advanced or newly
+      # appeared value is durable evidence the launch got going.
+      launch_identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
+      launch_mark=
+      if [ -n "$launch_identity" ] \
+        && launch_stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$launch_identity"); then
+        launch_mark=$(cat -- "$launch_stamp" 2>/dev/null || true)
+      fi
+      fm_procevent_source_lock_release "$id"
+      detach_runner "$id"
+      launched+=("$id"$'\t'"$launch_identity"$'\t'"$launch_mark")
+      return 0
+    elif [ "$claim_state" -eq 4 ]; then
+      owner=$FM_PROCEVENT_CLAIM_HOME
+      pid=$FM_PROCEVENT_CLAIM_PID
+      token=$FM_PROCEVENT_CLAIM_TOKEN
+      if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME" \
+        && rm -f -- "$(source_file "$id")" \
+        && [ ! -e "$(source_file "$id")" ] \
+        && [ ! -L "$(source_file "$id")" ] \
+        && fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token" 2>/dev/null; then
+        stopped=$((stopped + 1))
+      else
+        uncertain=$((uncertain + 1))
+      fi
+    elif [ "$claim_state" -eq 3 ]; then
+      # A leaderless group's generation is ambiguous under PID/PGID reuse,
+      # so preserve its claim without signalling or starting a replacement.
+      # This is the ordinary crash shape, and `start` cannot clear it
+      # either, so it is announced the same way as the reused-pid strand
+      # above but naming what a human should check rather than a command.
+      uncertain=$((uncertain + 1))
+      report_stranded_source "$id" "$FM_PROCEVENT_CLAIM_TOKEN" \
+        "$(stranded_leaderless_detail "$id")" || true
+    elif [ "$claim_state" -eq 2 ]; then
+      uncertain=$((uncertain + 1))
+    elif [ "$claim_state" -eq 0 ]; then
+      if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+        # A live owner belonging to this home is the same evidence
+        # confirmation reads, however the runner was started, so it ends any
+        # launch-failure episode here. Another home's live claim never clears
+        # this home's failure episode.
+        resolve_launch_failure "$id" || true
+        rm -f -- "$REG/.$id.cleanup-failed"
+      fi
+    fi
+  fi
+  fm_procevent_source_lock_release "$id"
+}
+
+cmd_reconcile() {
+  local rec id published started=0 stopped=0 uncertain=0 failed=0 machine_root home_root
+  local launch_identity unconfirmed entry
+  local -a launched=()
+  # Rejected before anything is launched, and by name. A window this command
+  # cannot use makes every launch unconfirmable, so validating it later would
+  # report a fleet of perfectly healthy runners as `failed=` and blame nothing.
+  fm_procevent_launch_confirm_seconds >/dev/null \
+    || die "FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS must be whole seconds from $FM_PROCEVENT_LAUNCH_CONFIRM_MIN_SECONDS to $FM_PROCEVENT_LAUNCH_CONFIRM_MAX_SECONDS"
+  owner_lease_refresh
+  published=$(publish_pending)
+
+  # Stop a runner this home owns whose source is no longer registered. Without
+  # this, unregistering a source that never completes leaves its child blocked
+  # forever with nothing left to reap it.
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  reconcile_reap_unregistered_in_root "$machine_root"
+  [ "$home_root" = "$machine_root" ] || reconcile_reap_unregistered_in_root "$home_root"
 
   if [ -d "$REG" ]; then
     for rec in "$REG"/*.source; do
       [ -e "$rec" ] || continue
       id=${rec##*/}; id=${id%.source}
       fm_procevent_source_id_valid "$id" || continue
-      fm_procevent_source_lock_acquire "$id" || continue
-      if [ -f "$(source_file "$id")" ] && [ ! -L "$(source_file "$id")" ]; then
-        fm_procevent_claim_state_locked "$id"
-        claim_state=$?
-        if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
-          task_pending=$(source_pending "$id" | head -1)
-          if [ -n "$task_pending" ]; then
-            fm_procevent_source_lock_release "$id"
-            continue
-          fi
-        fi
-        if [ "$claim_state" -eq 1 ] && fm_procevent_claim_undisplaceable_locked "$id"; then
-          # A stale claim whose process group still has members, which can mean
-          # the dead runner's polling child is still on the source's session
-          # (fm_procevent_claim_undisplaceable_locked owns that reasoning).
-          # Preserve the claim, start nothing, and say the cycle could not
-          # settle it, which is what this command already promises for the
-          # leaderless variant below. Only a deliberate `start` reclaims here,
-          # so report the strand durably rather than leaving it to whoever
-          # happens to run this command.
-          uncertain=$((uncertain + 1))
-          report_stranded_source "$id" "$FM_PROCEVENT_CLAIM_TOKEN" \
-            "$(stranded_reused_pid_detail "$id")" || true
-        elif [ "$claim_state" -eq 1 ]; then
-          if ! cleanup_extension_registration_invocations_locked "$id"; then
-            uncertain=$((uncertain + 1))
-            report_extension_cleanup_failure "$id" || true
-            fm_procevent_source_lock_release "$id"
-            continue
-          fi
-          rm -f -- "$REG/.$id.cleanup-failed"
-          # Snapshot the launch-pacing stamp for the registration generation
-          # this launch will run under, while the source lock still keeps that
-          # registration from being replaced underneath it. The runner writes
-          # this stamp after it claims and before it runs the source command,
-          # and nothing removes it on the way out, so an advanced or newly
-          # appeared value is durable evidence the launch got going.
-          launch_identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
-          launch_mark=
-          if [ -n "$launch_identity" ] \
-            && launch_stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$launch_identity"); then
-            launch_mark=$(cat -- "$launch_stamp" 2>/dev/null || true)
-          fi
-          fm_procevent_source_lock_release "$id"
-          detach_runner "$id"
-          launched+=("$id"$'\t'"$launch_identity"$'\t'"$launch_mark")
-          continue
-        elif [ "$claim_state" -eq 4 ]; then
-          owner=$FM_PROCEVENT_CLAIM_HOME
-          pid=$FM_PROCEVENT_CLAIM_PID
-          token=$FM_PROCEVENT_CLAIM_TOKEN
-          if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME" \
-            && rm -f -- "$(source_file "$id")" \
-            && [ ! -e "$(source_file "$id")" ] \
-            && [ ! -L "$(source_file "$id")" ] \
-            && fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token" 2>/dev/null; then
-            stopped=$((stopped + 1))
-          else
-            uncertain=$((uncertain + 1))
-          fi
-        elif [ "$claim_state" -eq 3 ]; then
-          # A leaderless group's generation is ambiguous under PID/PGID reuse,
-          # so preserve its claim without signalling or starting a replacement.
-          # This is the ordinary crash shape, and `start` cannot clear it
-          # either, so it is announced the same way as the reused-pid strand
-          # above but naming what a human should check rather than a command.
-          uncertain=$((uncertain + 1))
-          report_stranded_source "$id" "$FM_PROCEVENT_CLAIM_TOKEN" \
-            "$(stranded_leaderless_detail "$id")" || true
-        elif [ "$claim_state" -eq 2 ]; then
-          uncertain=$((uncertain + 1))
-        elif [ "$claim_state" -eq 0 ]; then
-          # A live owner is the same evidence confirmation reads, however the
-          # runner was started, so it ends any launch-failure episode here.
-          resolve_launch_failure "$id" || true
-          rm -f -- "$REG/.$id.cleanup-failed"
-        fi
-      fi
-      fm_procevent_source_lock_release "$id"
+      reconcile_source_one "$id"
     done
   fi
   if [ "${#launched[@]}" -gt 0 ]; then
@@ -1959,8 +2241,23 @@ launch_entry_listed() {  # <entry> <newline-separated entries>
 #
 # Every launch shares ONE window rather than taking a window each, so a whole
 # fleet of failing sources costs a watcher cycle the same bounded wait as one.
+confirm_source_claim_owned() {  # <source-id>
+  local id=$1 state=1
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_source "$id")
+  if fm_procevent_source_lock_try_acquire "$id"; then
+    fm_procevent_claim_state_locked "$id"
+    state=$?
+    if [ "$state" -eq 0 ] && ! fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+      state=2
+    fi
+    fm_procevent_source_lock_release "$id"
+  fi
+  [ "$state" -eq 0 ]
+}
+
 confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><launch-stamp-before>...
-  local deadline window entry id rest identity before state stamp mark
+  local deadline window entry id rest identity before stamp mark
   local -a pending=("$@") remaining=()
   window=$(fm_procevent_launch_confirm_seconds) || return 1
   # A zero-padded window is a valid value to its validator, which reads base 10;
@@ -1979,13 +2276,7 @@ confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><lau
       rest=${entry#*$'\t'}
       identity=${rest%%$'\t'*}
       before=${rest#*$'\t'}
-      state=1
-      if fm_procevent_source_lock_try_acquire "$id"; then
-        fm_procevent_claim_state_locked "$id"
-        state=$?
-        fm_procevent_source_lock_release "$id"
-      fi
-      if [ "$state" -eq 0 ]; then
+      if confirm_source_claim_owned "$id"; then
         continue
       fi
       mark=
@@ -2010,14 +2301,25 @@ confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><lau
 # generation does, 1 otherwise.
 generation_is_listening() {  # <source-id> <registration-identity>
   local id=$1 identity=$2 state result=1
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_source "$id")
   fm_procevent_source_lock_try_acquire "$id" || return 1
   fm_procevent_claim_state_locked "$id"
   state=$?
   if [ "$state" -eq 0 ]; then
     result=3
-    [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" != "$identity" ] || result=0
+    if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME" \
+      && [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" = "$identity" ]; then
+      result=0
+    fi
   fi
   fm_procevent_source_lock_release "$id"
+  if [ "$result" -eq 1 ] && source_is_home_scoped "$id"; then
+    if legacy_own_claim_check "$id" readonly && [ "$LEGACY_OWN_CLAIM_STATE" -eq 0 ]; then
+      result=3
+      [ "$LEGACY_OWN_CLAIM_REG_IDENTITY" != "$identity" ] || result=0
+    fi
+  fi
   return "$result"
 }
 
@@ -2025,6 +2327,13 @@ generation_is_listening() {  # <source-id> <registration-identity>
 # blocks a launch, the same rule reconcile applies.
 generation_can_launch() {  # <source-id>
   local id=$1 state result=1
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  if source_is_home_scoped "$id"; then
+    if legacy_own_claim_check "$id" readonly; then
+      return 1
+    fi
+  fi
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_source "$id")
   fm_procevent_source_lock_try_acquire "$id" || return 1
   fm_procevent_claim_state_locked "$id"
   state=$?
@@ -2163,10 +2472,16 @@ cmd_classify() {
 }
 
 cmd_handled() {
-  local id=${1-} seq=${2-} status result='' result_adapter='' conclude=0 registration='' retained=''
+  local id=${1-} seq=${2-} status result='' result_adapter='' conclude=0 registration='' retained='' handled_adapter=''
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$seq" in ''|*[!0-9]*) die "sequence must be a nonnegative integer: $seq" ;; esac
   owner_lease_refresh
+  handled_adapter=$(read_adapter "$id" 2>/dev/null || true)
+  if [ -z "$handled_adapter" ]; then
+    handled_adapter=$(fm_procevent_result_adapter "$(fm_procevent_inbox_dir "$STATE")/$id.$seq.result" 2>/dev/null || true)
+  fi
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_adapter "$handled_adapter")
   fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
   if [ "$(source_kind "$id" 2>/dev/null || true)" = task-owned ]; then
     result=$(source_pending "$id" | awk -v want="/$id.$seq.result" 'index($0, want) { print; exit }')
@@ -2215,9 +2530,55 @@ cmd_handled() {
   fi
 }
 
+# Stop and reclaim a claim in the active claim root when owned by this home.
+# Caller holds the source lock for that root. Sets RETIRE_CLAIM_ERROR on failure.
+RETIRE_CLAIM_ERROR=
+retire_claim_in_active_root_locked() {  # <source-id> <extension-binding-digest> <allow-unreadable-foreign>
+  local id=$1 extension_binding_digest=$2 allow_unreadable_foreign=$3
+  local owner pid token identity stop_state claim_path
+  RETIRE_CLAIM_ERROR=
+  claim_path=$(fm_procevent_claim_path "$id")
+  if [ -e "$claim_path" ]; then
+    if ! fm_procevent_claim_load_locked "$id" 2>/dev/null; then
+      [ "$allow_unreadable_foreign" = 1 ] && return 0
+      RETIRE_CLAIM_ERROR="cannot safely read source ownership: $id"
+      return 1
+    fi
+    if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+      owner=$FM_PROCEVENT_CLAIM_HOME
+      pid=$FM_PROCEVENT_CLAIM_PID
+      token=$FM_PROCEVENT_CLAIM_TOKEN
+      identity=$FM_PROCEVENT_CLAIM_IDENTITY
+      stop_runner_pid "$pid" "$identity"
+      stop_state=$?
+      if [ "$stop_state" -eq 2 ]; then
+        RETIRE_CLAIM_ERROR="cannot confirm runner identity; source remains registered: $id"
+        return 1
+      fi
+      if [ -n "$extension_binding_digest" ] \
+        && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+        RETIRE_CLAIM_ERROR="cannot prove external adapter cleanup; source remains registered: $id"
+        return 1
+      fi
+      if ! fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token"; then
+        RETIRE_CLAIM_ERROR="cannot release source ownership: $id"
+        return 1
+      fi
+      rm -f -- "$(staging_file "$id" "$token")"
+    fi
+  elif [ -n "$extension_binding_digest" ] \
+    && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+    RETIRE_CLAIM_ERROR="cannot prove external adapter cleanup; source remains registered: $id"
+    return 1
+  fi
+  return 0
+}
+
 cmd_retire() {
-  local id=${1-} condition=${2-} adapter='' sep='' expected_owner='' owner='' pid='' token='' identity='' stop_state owner_state
-  local extension_binding_digest='' round_owner=''
+  local id=${1-} condition=${2-} adapter='' sep='' expected_owner='' owner_state
+  local extension_binding_digest='' round_owner='' machine_root home_root home_scoped=0
+  local lock_machine=0 lock_home=0
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$condition" in
     '') [ "$#" -eq 1 ] || usage ;;
@@ -2238,10 +2599,26 @@ cmd_retire() {
       ;;
     *) usage ;;
   esac
-  fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  if source_is_home_scoped "$id" || [ -e "$home_root/$id.claim" ] || [ -L "$home_root/$id.claim" ]; then
+    home_scoped=1
+    lock_home=1
+    if [ -e "$machine_root/$id.claim" ] || [ -L "$machine_root/$id.claim" ]; then
+      lock_machine=1
+    fi
+  else
+    lock_machine=1
+  fi
+  if [ "$home_root" = "$machine_root" ] && [ "$lock_home" -eq 1 ]; then
+    lock_machine=1
+    lock_home=0
+  fi
+  acquire_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home" \
+    || die "cannot lock source: $id"
   if source_retirement_blocked_locked "$id"; then
     round_owner=$(source_owner_task "$id")
-    fm_procevent_source_lock_release "$id"
+    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
     die "cannot retire task-owned source $id while a captured round for task $round_owner is unacknowledged; acknowledge it with bin/fm-procevent.sh handled $id <sequence>"
   fi
   if [ -e "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
@@ -2250,23 +2627,23 @@ cmd_retire() {
       owner_state=$?
       case "$owner_state" in
         0)
-          fm_procevent_source_lock_release "$id"
+          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
           die "extension registration requires its exact --if-owner token: $id"
           ;;
         2)
-          fm_procevent_source_lock_release "$id"
+          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
           die "cannot safely read extension registration ownership: $id"
           ;;
       esac
     fi
     case "$condition" in
       --if-absent)
-        fm_procevent_source_lock_release "$id"
+        release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
         die "source registration does not match the expected owner: $id"
         ;;
       --if-matches)
         if ! fm_procevent_registration_matches_locked "$STATE" "$adapter" "$id" "$@"; then
-          fm_procevent_source_lock_release "$id"
+          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
           die "source registration does not match the expected owner: $id"
         fi
         ;;
@@ -2275,48 +2652,31 @@ cmd_retire() {
         owner_state=$?
         if [ "$owner_state" -ne 0 ] \
           || [ "$FM_PROCEVENT_EXTENSION_REGISTRATION_TOKEN" != "$expected_owner" ]; then
-          fm_procevent_source_lock_release "$id"
+          release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
           die "source registration does not match the expected owner: $id"
         fi
         extension_binding_digest=$FM_PROCEVENT_EXTENSION_BINDING_DIGEST
         ;;
     esac
   elif [ "$condition" = --if-owner ] \
-    && { [ -e "$(fm_procevent_claim_path "$id")" ] || [ -L "$(fm_procevent_claim_path "$id")" ]; }; then
-    fm_procevent_source_lock_release "$id"
+    && { [ -e "$machine_root/$id.claim" ] || [ -L "$machine_root/$id.claim" ] \
+      || [ -e "$home_root/$id.claim" ] || [ -L "$home_root/$id.claim" ]; }; then
+    release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
     die "source owner cannot be proved after its registration disappeared: $id"
   fi
-  if [ -e "$(fm_procevent_claim_path "$id")" ]; then
-    if ! fm_procevent_claim_load_locked "$id" 2>/dev/null; then
-      fm_procevent_source_lock_release "$id"
-      die "cannot safely read source ownership: $id"
+  if [ "$lock_home" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$home_root
+    if ! retire_claim_in_active_root_locked "$id" "" 0; then
+      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      die "$RETIRE_CLAIM_ERROR"
     fi
-    if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
-      owner=$FM_PROCEVENT_CLAIM_HOME
-      pid=$FM_PROCEVENT_CLAIM_PID
-      token=$FM_PROCEVENT_CLAIM_TOKEN
-      identity=$FM_PROCEVENT_CLAIM_IDENTITY
-      stop_runner_pid "$pid" "$identity"
-      stop_state=$?
-      if [ "$stop_state" -eq 2 ]; then
-        fm_procevent_source_lock_release "$id"
-        die "cannot confirm runner identity; source remains registered: $id"
-      fi
-      if [ -n "$extension_binding_digest" ] \
-        && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
-        fm_procevent_source_lock_release "$id"
-        die "cannot prove external adapter cleanup; source remains registered: $id"
-      fi
-      if ! fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token"; then
-        fm_procevent_source_lock_release "$id"
-        die "cannot release source ownership: $id"
-      fi
-      rm -f -- "$(staging_file "$id" "$token")"
+  fi
+  if [ "$lock_machine" -eq 1 ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$machine_root
+    if ! retire_claim_in_active_root_locked "$id" "$extension_binding_digest" "$home_scoped"; then
+      release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
+      die "$RETIRE_CLAIM_ERROR"
     fi
-  elif [ -n "$extension_binding_digest" ] \
-    && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
-    fm_procevent_source_lock_release "$id"
-    die "cannot prove external adapter cleanup; source remains registered: $id"
   fi
   rm -f -- "$(source_file "$id")"
   rm -f -- "$(runner_file "$id")"
@@ -2324,7 +2684,7 @@ cmd_retire() {
   rm -f -- "$(launch_failed_file "$id")"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
-  fm_procevent_source_lock_release "$id"
+  release_scoped_source_locks "$id" "$machine_root" "$home_root" "$lock_machine" "$lock_home"
   # A retired source produces no further answer, so drop any decision binding it
   # carried. Generic and idempotent: the binding owner is asked to forget this
   # source id, and an unbound source is unaffected.
@@ -2340,17 +2700,11 @@ sweep_add_id() {
   esac
 }
 
-sweep_relevant_state() {
-  local path owner
-  for path in "$STATE/extension-invocations"/*.owner.json; do
-    [ -e "$path" ] && return 0
-  done
-  for path in "$REG"/*.source "$REG"/*.runner; do
-    if [ -e "$path" ] || [ -L "$path" ]; then
-      return 0
-    fi
-  done
-  for path in "$(fm_procevent_claim_root)"/*.claim; do
+sweep_relevant_claims_in_root() {  # <claim-root>
+  local root=$1 path owner
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
+  [ -d "$root" ] || return 1
+  for path in "$root"/*.claim; do
     [ -f "$path" ] && [ ! -L "$path" ] || continue
     owner=${path##*/}; owner=${owner%.claim}
     fm_procevent_source_id_valid "$owner" || return 0
@@ -2368,10 +2722,33 @@ sweep_relevant_state() {
   return 1
 }
 
-sweep_source_preflight() {
-  local id=$1 state
+sweep_relevant_state() {
+  local path machine_root home_root
+  for path in "$STATE/extension-invocations"/*.owner.json; do
+    [ -e "$path" ] && return 0
+  done
+  for path in "$REG"/*.source "$REG"/*.runner; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      return 0
+    fi
+  done
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  if [ -L "$home_root" ] || { [ -e "$home_root" ] && [ ! -d "$home_root" ]; }; then
+    return 0
+  fi
+  sweep_relevant_claims_in_root "$machine_root" && return 0
+  [ "$home_root" = "$machine_root" ] || sweep_relevant_claims_in_root "$home_root" && return 0
+  return 1
+}
+
+sweep_source_preflight_in_root() {  # <claim-root> <source-id>
+  local root=$1 id=$2 state claim_path
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
+  claim_path=$(fm_procevent_claim_path "$id")
+  [ -e "$claim_path" ] || [ -L "$claim_path" ] || return 0
   fm_procevent_source_lock_acquire "$id" || return 1
-  if [ -e "$(fm_procevent_claim_path "$id")" ] || [ -L "$(fm_procevent_claim_path "$id")" ]; then
+  if [ -e "$claim_path" ] || [ -L "$claim_path" ]; then
     if ! fm_procevent_claim_load_locked "$id" 2>/dev/null; then
       fm_procevent_source_lock_release "$id"
       return 1
@@ -2388,9 +2765,20 @@ sweep_source_preflight() {
   fm_procevent_source_lock_release "$id"
 }
 
+sweep_source_preflight() {
+  local id=$1 machine_root home_root
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  sweep_source_preflight_in_root "$machine_root" "$id" || return 1
+  [ "$home_root" = "$machine_root" ] || [ ! -d "$home_root" ] \
+    || sweep_source_preflight_in_root "$home_root" "$id" || return 1
+}
+
 sweep_retire_source() {  # <source-id>
   local id=$1 owner_state expected_owner=''
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=''
   if [ -e "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_source "$id")
     fm_procevent_source_lock_acquire "$id" || return 1
     fm_procevent_extension_registration_load_locked "$STATE" "$id"
     owner_state=$?
@@ -2410,21 +2798,11 @@ sweep_retire_source() {  # <source-id>
   fi
 }
 
-cmd_sweep_home() {
-  local preflight_only=${1-} path id owner attempted=0 failed=0
-  [ -z "$preflight_only" ] || [ "$preflight_only" = --preflight ] || usage
-  SWEEP_IDS=$'\n'
-  for path in "$REG"/*.source; do
-    if [ -e "$path" ] || [ -L "$path" ]; then
-      id=${path##*/}; id=${id%.source}
-      if fm_procevent_source_id_valid "$id"; then
-        sweep_add_id "$id"
-      else
-        failed=$((failed + 1))
-      fi
-    fi
-  done
-  for path in "$(fm_procevent_claim_root)"/*.claim; do
+sweep_collect_claims_in_root() {  # <claim-root>
+  local root=$1 path id
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$1
+  [ -d "$root" ] || return 0
+  for path in "$root"/*.claim; do
     [ -f "$path" ] && [ ! -L "$path" ] || continue
     id=${path##*/}; id=${id%.claim}
     if ! fm_procevent_source_id_valid "$id"; then
@@ -2445,6 +2823,29 @@ cmd_sweep_home() {
     fi
     fm_procevent_source_lock_release "$id"
   done
+}
+
+cmd_sweep_home() {
+  local preflight_only=${1-} path id attempted=0 failed=0 machine_root home_root
+  [ -z "$preflight_only" ] || [ "$preflight_only" = --preflight ] || usage
+  SWEEP_IDS=$'\n'
+  machine_root=$(fm_procevent_machine_claim_root)
+  home_root=$(fm_procevent_home_claim_root "$STATE")
+  if [ -L "$home_root" ] || { [ -e "$home_root" ] && [ ! -d "$home_root" ]; }; then
+    failed=$((failed + 1))
+  fi
+  for path in "$REG"/*.source; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      id=${path##*/}; id=${id%.source}
+      if fm_procevent_source_id_valid "$id"; then
+        sweep_add_id "$id"
+      else
+        failed=$((failed + 1))
+      fi
+    fi
+  done
+  sweep_collect_claims_in_root "$machine_root"
+  [ "$home_root" = "$machine_root" ] || sweep_collect_claims_in_root "$home_root"
   for path in "$REG"/*.runner; do
     if [ -e "$path" ] || [ -L "$path" ]; then
       id=${path##*/}; id=${id%.runner}
@@ -2487,8 +2888,73 @@ cmd_sweep_home() {
   printf 'swept: attempted=%s\n' "$attempted"
 }
 
+# Identify which home holds a foreign live claim for `list` output. Prefer the
+# claim's FM_HOME when it differs from this home; fall back to the resolved
+# state root when two distinct state roots share one FM_HOME.
+claim_owner_display() {
+  local label
+  if [ -n "${FM_PROCEVENT_CLAIM_HOME:-}" ] && [ "$FM_PROCEVENT_CLAIM_HOME" != "$FM_HOME" ]; then
+    label=$FM_PROCEVENT_CLAIM_HOME
+  elif [ -n "${FM_PROCEVENT_CLAIM_STATE_ROOT:-}" ]; then
+    label=$FM_PROCEVENT_CLAIM_STATE_ROOT
+  else
+    label=${FM_PROCEVENT_CLAIM_HOME:-unknown}
+  fi
+  printf '%s' "$label" | tr '\t\r\n' '   '
+}
+
+list_source_owner() {  # <source-id> <adapter>; prints owner column
+  local id=$1 adapter=$2 owner claim_state home_scoped=0
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  if adapter_home_scoped "$adapter"; then
+    home_scoped=1
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(fm_procevent_home_claim_root "$STATE")
+  else
+    FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(fm_procevent_machine_claim_root)
+  fi
+  fm_procevent_source_lock_acquire "$id" || return 1
+  fm_procevent_claim_state_locked "$id"
+  claim_state=$?
+  # A stale claim whose process group still has members is exactly as
+  # undisplaceable as the leaderless group state 3 already reports, and a
+  # reused PID reaches it through state 1 rather than state 3. Reporting that
+  # as `none` reads like an idle source waiting to be started, which is the
+  # reassuring answer this whole surface gave while a board collected nothing.
+  # Likewise, a live claim owned by ANOTHER home must never print bare `live`
+  # here: report `other:<home>` so callers and operators see which home holds
+  # the runner instead of mistaking a foreign runner for this home's own.
+  case "$claim_state" in
+    0)
+      if fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+        owner=live
+      else
+        owner="other:$(claim_owner_display)"
+      fi
+      ;;
+    1)
+      owner=none
+      if fm_procevent_claim_undisplaceable_locked "$id"; then
+        owner=orphaned
+      fi
+      ;;
+    3) owner=orphaned ;;
+    *) owner=uncertain ;;
+  esac
+  fm_procevent_source_lock_release "$id"
+  if [ "$home_scoped" -eq 1 ] && [ "$owner" = none ]; then
+    if legacy_own_claim_check "$id" readonly; then
+      case "$LEGACY_OWN_CLAIM_STATE" in
+        0) owner=live ;;
+        1|3) owner=orphaned ;;
+        *) owner=uncertain ;;
+      esac
+    fi
+  fi
+  printf '%s\n' "$owner"
+}
+
 cmd_list() {
-  local rec id adapter owner pending claim_state kind task
+  local rec id adapter owner pending kind task
   owner_lease_refresh
   if ! fm_procevent_any_registered "$STATE"; then
     printf 'no sources registered\n'
@@ -2501,38 +2967,38 @@ cmd_list() {
     adapter=$(read_adapter "$id" 2>/dev/null || echo '?')
     kind=$(source_kind "$id" 2>/dev/null || true)
     task=$(source_owner_task "$id" 2>/dev/null || true)
-    fm_procevent_source_lock_acquire "$id" || continue
-    fm_procevent_claim_state_locked "$id"
-    claim_state=$?
-    # A stale claim whose process group still has members is exactly as
-    # undisplaceable as the leaderless group state 3 already reports, and a
-    # reused PID reaches it through state 1 rather than state 3. Reporting that
-    # as `none` reads like an idle source waiting to be started, which is the
-    # reassuring answer this whole surface gave while a board collected nothing.
-    case "$claim_state" in
-      0) owner=live ;;
-      1)
-        owner=none
-        if fm_procevent_claim_undisplaceable_locked "$id"; then
-          owner=orphaned
-        fi
-        ;;
-      3) owner=orphaned ;;
-      *) owner=uncertain ;;
-    esac
-    fm_procevent_source_lock_release "$id"
+    owner=$(list_source_owner "$id" "$adapter") || continue
     pending=$(fm_procevent_pending "$STATE" | grep -c "/$id\." || true)
     if [ "$kind" = task-owned ] && [ -n "$task" ]; then
       if [ "$pending" -gt 0 ]; then
         owner="task:$task/round-open"
       elif [ "$owner" = live ]; then
         owner="task:$task/listening"
+      elif [ "${owner#other:}" != "$owner" ]; then
+        owner="task:$task/$owner"
       else
         owner="task:$task/dead"
       fi
     fi
     printf '%-28s %-12s %-10s %s\n' "$id" "$adapter" "$owner" "$pending"
   done
+}
+
+binding_preflight_source_check() {  # <source-id> <digest>
+  local id=$1 digest=$2 owner_state
+  local FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+  FM_PROCEVENT_ACTIVE_CLAIM_ROOT=$(claim_root_for_source "$id")
+  fm_lock_try_acquire "$(fm_procevent_source_lock_path "$id")" \
+    || die "binding still owns process-event registration: $id"
+  fm_procevent_extension_registration_load_locked "$STATE" "$id"
+  owner_state=$?
+  fm_lock_release "$(fm_procevent_source_lock_path "$id")"
+  case "$owner_state" in
+    0) [ "$FM_PROCEVENT_EXTENSION_BINDING_DIGEST" != "$digest" ] \
+      || die "binding still owns process-event registration: $id" ;;
+    1) ;;
+    *) die "binding retirement found malformed extension registration: $id" ;;
+  esac
 }
 
 cmd_binding_retirement_preflight() {
@@ -2545,17 +3011,7 @@ cmd_binding_retirement_preflight() {
     [ -f "$rec" ] && [ ! -L "$rec" ] || die "binding retirement found unsafe registration state"
     id=${rec##*/}; id=${id%.source}
     fm_procevent_source_id_valid "$id" || die "binding retirement found malformed registration state"
-    fm_lock_try_acquire "$(fm_procevent_source_lock_path "$id")" \
-      || die "binding still owns process-event registration: $id"
-    fm_procevent_extension_registration_load_locked "$STATE" "$id"
-    owner_state=$?
-    fm_lock_release "$(fm_procevent_source_lock_path "$id")"
-    case "$owner_state" in
-      0) [ "$FM_PROCEVENT_EXTENSION_BINDING_DIGEST" != "$digest" ] \
-        || die "binding still owns process-event registration: $id" ;;
-      1) ;;
-      *) die "binding retirement found malformed extension registration: $id" ;;
-    esac
+    binding_preflight_source_check "$id" "$digest"
   done
   for result in "$(fm_procevent_inbox_dir "$STATE")"/*.result; do
     [ -e "$result" ] || continue

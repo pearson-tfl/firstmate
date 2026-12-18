@@ -216,7 +216,7 @@ captain_prompts() { jq -r 'select(.tag == "captain") | .seq' "$1/fm/state/.host-
 listener_pid() {
   local claim pid
   # shellcheck source=/dev/null
-  claim="$1/claims/$(. "$1/env"; "$1/fm/bin/fm-procevent-remote-reply.sh" source-id labremote).claim"
+  claim="$1/fm/state/procevent/claims/$(. "$1/env"; "$1/fm/bin/fm-procevent-remote-reply.sh" source-id labremote).claim"
   [ "$(sed -n '7p' "$claim" 2>/dev/null)" = active ] || return 1
   pid=$(sed -n '2p' "$claim" 2>/dev/null)
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && printf '%s\n' "$pid"

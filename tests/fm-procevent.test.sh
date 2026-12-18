@@ -5200,4 +5200,64 @@ grep -q '^state=registration-replaced$' "$HSUP/state/procevent/.superseded-src.l
 pe "$HSUP" retire superseded-src >/dev/null 2>&1 || true
 pass "registration replacement records supersession rather than a false old-generation claim"
 
+# --- list names the owning home when another home holds a live claim --------
+# A second home that also registers a machine-wide canonical source does NOT
+# own the first home's live runner. `list` must never print bare `live` there;
+# it must name the owning home (or state root when FM_HOME matches), and
+# `reconcile` in the non-owning home must not clear its own launch-failure
+# episode on another home's live claim.
+HF_OWN="$TMP_ROOT/hf-owner"; HF_OTHER="$TMP_ROOT/hf-other"
+new_home "$HF_OWN"; new_home "$HF_OTHER"
+HF_TRIG="$TMP_ROOT/hf-trigger"
+HF_STARTED="$TMP_ROOT/hf-started"
+pe_register "$HF_OWN" lavish foreign-list-src \
+  -- "$STARTED_BLOCKER" "$HF_STARTED" "$BLOCKER" "$HF_TRIG" "foreign-list" >/dev/null
+pe_register "$HF_OTHER" lavish foreign-list-src \
+  -- "$BLOCKER" "$HF_TRIG" "foreign-list" >/dev/null
+pe "$HF_OWN" reconcile >/dev/null
+wait_for "$HF_STARTED" || fail "foreign-list fixture owner never started"
+hf_own_owner=$(pe "$HF_OWN" list | awk '$1 == "foreign-list-src" { print $3; exit }')
+[ "$hf_own_owner" = live ] \
+  || fail "owning home did not report live for its own claim: $hf_own_owner"
+hf_other_line=$(pe "$HF_OTHER" list | awk '$1 == "foreign-list-src" { print; exit }')
+hf_other_owner=$(printf '%s\n' "$hf_other_line" | awk '{ print $3; exit }')
+[ "$hf_other_owner" != live ] \
+  || fail "non-owning home printed bare live for another home's claim: $hf_other_line"
+assert_contains "$hf_other_owner" "other:$HF_OWN" \
+  "non-owning home's list did not name the owning home: $hf_other_line"
+# Same FM_HOME with a different FM_STATE_OVERRIDE must name the owning state root.
+HF_ALT_STATE="$TMP_ROOT/hf-alt-state"; mkdir -p "$HF_ALT_STATE"; chmod 700 "$HF_ALT_STATE"
+FM_HOME="$HF_OWN" FM_STATE_OVERRIDE="$HF_ALT_STATE" \
+  "$ROOT/bin/fm-procevent.sh" register lavish foreign-list-src -- "$BLOCKER" "$HF_TRIG" "alt" >/dev/null
+hf_alt_line=$(FM_HOME="$HF_OWN" FM_STATE_OVERRIDE="$HF_ALT_STATE" \
+  "$ROOT/bin/fm-procevent.sh" list | awk '$1 == "foreign-list-src" { print; exit }')
+hf_alt_owner=$(printf '%s\n' "$hf_alt_line" | awk '{ print $3; exit }')
+[ "$hf_alt_owner" != live ] \
+  || fail "distinct state root under same FM_HOME printed bare live: $hf_alt_line"
+assert_contains "$hf_alt_owner" "other:$HF_OWN/state" \
+  "distinct state root under same FM_HOME did not name the owning state root: $hf_alt_line"
+# Non-owning home's reconcile must not resolve its own launch-failure episode on
+# the foreign live claim.
+printf 'fake-episode 12345\n' > "$HF_OTHER/state/procevent/.foreign-list-src.launch-failed"
+hf_rec_out=$(pe "$HF_OTHER" reconcile)
+assert_contains "$hf_rec_out" "started=0" \
+  "non-owning reconcile launched beside another home's live claim: $hf_rec_out"
+assert_present "$HF_OTHER/state/procevent/.foreign-list-src.launch-failed" \
+  "non-owning reconcile cleared its launch-failure episode on another home's live claim"
+# Task-owned source whose claim belongs to another home must not print listening.
+new_task_endpoint "$HF_OTHER" foreign-task
+pe "$HF_OTHER" retire foreign-list-src >/dev/null
+pe "$HF_OTHER" register-task lavish foreign-list-src foreign-task -- "$BLOCKER" "$HF_TRIG" "task" >/dev/null
+hf_task_owner=$(pe "$HF_OTHER" list | awk '$1 == "foreign-list-src" { print $3; exit }')
+[ "$hf_task_owner" != "task:foreign-task/listening" ] \
+  || fail "task-owned source reported listening on another home's claim: $hf_task_owner"
+assert_contains "$hf_task_owner" "task:foreign-task/other:$HF_OWN" \
+  "task-owned source did not name the foreign owning home: $hf_task_owner"
+: > "$HF_TRIG"
+pe "$HF_OWN" retire foreign-list-src >/dev/null
+pe "$HF_OTHER" retire foreign-list-src >/dev/null
+FM_HOME="$HF_OWN" FM_STATE_OVERRIDE="$HF_ALT_STATE" \
+  "$ROOT/bin/fm-procevent.sh" retire foreign-list-src >/dev/null
+pass "list names the owning home for foreign claims and reconcile does not mistake them for local ownership"
+
 printf '\nall procevent tests passed\n'

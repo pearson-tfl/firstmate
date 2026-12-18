@@ -540,7 +540,7 @@ A failed remote delta read or non-schema remote output is discarded before captu
 The listener holds its claim across an empty wait and across a delta it re-arms, so a line appended during either is collected without waiting for the next supervision cycle.
 The [`fm-remote-delta-read.sh` header](../bin/fm-remote-delta-read.sh) owns snapshot sampling and its line-visibility and wait-window latency contract.
 It stops when that registration is retired, the registered command changes, or the home's owner lease lapses.
-`bin/fm-procevent.sh` owns the generic relisten rule, and `bin/fm-procevent-remote-reply.sh` owns this adapter's answer.
+`bin/fm-procevent.sh` owns the generic relisten and `home-scoped` ownership rules, and `bin/fm-procevent-remote-reply.sh` owns this adapter's answers so two parent homes registering the same remote seat each mirror replies from their own cursor independently.
 
 Only a structured `report=data/....md` pointer offers a document.
 A bare path inside prose is a mention.

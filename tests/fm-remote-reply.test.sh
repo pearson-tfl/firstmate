@@ -87,6 +87,8 @@ wait_for() {
   return 1
 }
 
+REPLY_CLAIM="$PARENT/state/procevent/claims/remote-reply-ios.claim"
+
 reply_owner() {
   remote_env "$ROOT/bin/fm-procevent.sh" list 2>/dev/null \
     | awk -v id="$SID" 'NR > 1 && $1 == id { print $3; exit }'
@@ -94,7 +96,7 @@ reply_owner() {
 
 stop_reply_listener() {
   local pid _
-  pid=$(sed -n '2p' "$CLAIMS/$SID.claim" 2>/dev/null || true)
+  pid=$(sed -n '2p' "$REPLY_CLAIM" 2>/dev/null || true)
   case "$pid" in ''|*[!0-9]*) return 0 ;; esac
   kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   for _ in $(seq 1 80); do
@@ -288,7 +290,8 @@ set -e
 pass "transport failures and non-schema diagnostics stay out of captured results"
 
 remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$TMP_ROOT/start-one.out" 2>&1 &
-wait_for "$CLAIMS/$SID.claim" || fail "process-event runner never claimed the remote reply source"
+wait_for "$REPLY_CLAIM" || fail "process-event runner never claimed the remote reply source"
+assert_absent "$CLAIMS/$SID.claim" "home-scoped remote reply source wrote a machine-wide claim"
 printf 'done [corr=0123456789abcdef] [at=1700000000]: build verified report=data/reply/report.md\n' \
   >> "$REMOTE/state/parent-replies.status"
 RESULT=
@@ -929,8 +932,8 @@ stop_reply_listener || fail "the reply listener did not stop before the continui
 FM_REMOTE_REPLY_WAIT_SECONDS=1 \
 FM_REMOTE_REPLY_POLL_LOG="$TMP_ROOT/reply-polls" \
   remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
-wait_for "$CLAIMS/$SID.claim" || fail "continuous reply listener never claimed the source"
-HELD_PID=$(sed -n '2p' "$CLAIMS/$SID.claim")
+wait_for "$REPLY_CLAIM" || fail "continuous reply listener never claimed the source"
+HELD_PID=$(sed -n '2p' "$REPLY_CLAIM")
 polls=0
 for _ in $(seq 1 120); do
   polls=$(wc -l < "$TMP_ROOT/reply-polls" | tr -d ' ')
@@ -939,7 +942,7 @@ for _ in $(seq 1 120); do
 done
 [ "$polls" -ge 2 ] || fail "the reply listener did not poll twice while still owned"
 [ "$(reply_owner)" = live ] || fail "the reply listener dropped its claim between empty waits"
-[ "$(sed -n '2p' "$CLAIMS/$SID.claim")" = "$HELD_PID" ] \
+[ "$(sed -n '2p' "$REPLY_CLAIM")" = "$HELD_PID" ] \
   || fail "an empty wait replaced the reply listener"
 printf 'working [corr=abcdefabcdefabcd]: held across an empty wait\n' \
   >> "$REMOTE/state/parent-replies.status"
@@ -950,7 +953,7 @@ done
 grep -q 'held across an empty wait' "$PARENT/state/ios.status" \
   || fail "a delta appended while the listener was owned was not mirrored"
 GEN=$((GEN + 1))
-[ "$(sed -n '2p' "$CLAIMS/$SID.claim")" = "$HELD_PID" ] \
+[ "$(sed -n '2p' "$REPLY_CLAIM")" = "$HELD_PID" ] \
   || fail "a delta replaced the reply listener"
 polls_after_delta=$(wc -l < "$TMP_ROOT/reply-polls" | tr -d ' ')
 for _ in $(seq 1 120); do
@@ -960,7 +963,7 @@ for _ in $(seq 1 120); do
 done
 [ "$polls" -gt "$polls_after_delta" ] || fail "the reply listener did not poll again after a delta"
 [ "$(reply_owner)" = live ] || fail "the reply listener dropped its claim after a delta"
-[ "$(sed -n '2p' "$CLAIMS/$SID.claim")" = "$HELD_PID" ] \
+[ "$(sed -n '2p' "$REPLY_CLAIM")" = "$HELD_PID" ] \
   || fail "the post-delta poll was a new listener"
 if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
   printf 'Continuous listener: owner=%s pid=%s polls=%s; mirrored status: ' \
@@ -1041,8 +1044,8 @@ pass "a preempted reply poll reports a closed window without publishing channel 
 FM_REMOTE_REPLY_POLL_LOG="$TMP_ROOT/preempted-polls" FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 \
   remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
 PREEMPTED_RUNNER=$!
-wait_for "$CLAIMS/$SID.claim" || fail "the preempted-listener case never claimed the source"
-HELD_PID=$(sed -n '2p' "$CLAIMS/$SID.claim")
+wait_for "$REPLY_CLAIM" || fail "the preempted-listener case never claimed the source"
+HELD_PID=$(sed -n '2p' "$REPLY_CLAIM")
 running_poll=''
 for _ in $(seq 1 100); do
   for job in "$TMP_ROOT"/remote-jobs/jobs/job-*; do
@@ -1067,12 +1070,12 @@ case "$(ps -p "$PREEMPTED_RUNNER" -o stat= 2>/dev/null)" in
   ''|Z*) fail "a preempted poll ended the reply listener" ;;
 esac
 [ "$(reply_owner)" = live ] || fail "a preempted poll released the listener's claim"
-[ "$(sed -n '2p' "$CLAIMS/$SID.claim")" = "$HELD_PID" ] \
+[ "$(sed -n '2p' "$REPLY_CLAIM")" = "$HELD_PID" ] \
   || fail "a preempted poll replaced the reply listener"
 reconcile_out=$(remote_env "$ROOT/bin/fm-procevent.sh" reconcile)
 assert_contains "$reconcile_out" 'started=0' \
   "reconcile relaunched a listener after a preempted poll"
-[ "$(sed -n '2p' "$CLAIMS/$SID.claim")" = "$HELD_PID" ] \
+[ "$(sed -n '2p' "$REPLY_CLAIM")" = "$HELD_PID" ] \
   || fail "reconcile replaced the preempted listener"
 stop_reply_listener || fail "the preempted listener did not stop"
 wait "$PREEMPTED_RUNNER" 2>/dev/null || true
@@ -1431,5 +1434,205 @@ assert_absent "$PARENT/state/remote-replies/ios.cursor" \
 [ "$(cat "$PARENT/state/remote-replies/ios.retirements")" = "$count_before" ] \
   || fail "a retirement that stopped after removal changed the count"
 pass "a retirement that stops after removing the cursor leaves the old count"
+
+# --- two parent homes registering one remote second mate --------------------
+# Two parent homes sharing one FM_PROCEVENT_CLAIM_ROOT register the same remote
+# second mate. Because remote-reply is a non-destructive per-parent mirror, its
+# claims are home-scoped: both parents run their own listeners, mirror replies
+# from their own cursors, and resolve their own marked requests without either
+# home starving the other.
+TWO_A="$TMP_ROOT/two-parent-main"
+TWO_B="$TMP_ROOT/two-parent-pm"
+TWO_REMOTE="$TMP_ROOT/two-parent-remote"
+mkdir -p "$TWO_A/data" "$TWO_A/state" "$TWO_B/data" "$TWO_B/state" "$TWO_REMOTE/state"
+chmod 700 "$TWO_A/state" "$TWO_B/state" "$TWO_REMOTE/state"
+for tp in "$TWO_A" "$TWO_B"; do
+  cat > "$tp/data/secondmates.md" <<EOF
+- slowgp - SlowGP remote seat (host: remote-mac; root: $ROOT; home: $TWO_REMOTE; scope: slowGP work; projects: alpha; added 2026-12-01)
+EOF
+done
+: > "$TWO_REMOTE/state/parent-replies.status"
+
+two_parent_env() {
+  local home=$1
+  shift
+  FM_HOME="$home" \
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_PROCEVENT_CLAIM_ROOT="$CLAIMS" \
+  FM_SSH_BIN="$FAKEBIN/fake-ssh" \
+  FM_FAKE_REMOTE_ENTRYPOINT="$ROOT/bin/fm-remote-entrypoint.sh" \
+  FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+  FM_REMOTE_JOB_STATE_ROOT="$TMP_ROOT/remote-jobs" \
+  FM_REMOTE_REPLY_WAIT_SECONDS=3 \
+  FM_REMOTE_DELTA_POLL_SECONDS=0.1 \
+  "$@"
+}
+fm_test_track_procevent_home "$TWO_A" "$CLAIMS"
+fm_test_track_procevent_home "$TWO_B" "$CLAIMS"
+
+TWO_SID=$(two_parent_env "$TWO_A" "$ADAPTER" source-id slowgp)
+two_parent_env "$TWO_B" "$ADAPTER" arm slowgp >/dev/null
+two_parent_env "$TWO_B" "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null
+wait_for "$TWO_B/state/procevent/claims/$TWO_SID.claim" \
+  || fail "second parent never claimed its home-scoped remote reply source"
+assert_absent "$CLAIMS/$TWO_SID.claim" \
+  "home-scoped remote reply source collided in the machine-wide claim root"
+
+# First parent arms while second parent already has a live listener. Before the
+# first parent reconciles, its `list` must report `none` (not `live`).
+two_parent_env "$TWO_A" "$ADAPTER" arm slowgp >/dev/null
+two_a_before=$(two_parent_env "$TWO_A" "$ROOT/bin/fm-procevent.sh" list \
+  | awk -v id="$TWO_SID" 'NR > 1 && $1 == id { print $3; exit }')
+[ "$two_a_before" = none ] \
+  || fail "first parent reported $two_a_before instead of none before starting its own listener"
+
+two_a_rec=$(two_parent_env "$TWO_A" "$ROOT/bin/fm-procevent.sh" reconcile)
+assert_contains "$two_a_rec" "started=1" \
+  "first parent reconcile did not start its own remote reply listener: $two_a_rec"
+wait_for "$TWO_A/state/procevent/claims/$TWO_SID.claim" \
+  || fail "first parent never claimed its own home-scoped remote reply source"
+two_a_pid=$(sed -n '2p' "$TWO_A/state/procevent/claims/$TWO_SID.claim")
+two_b_pid=$(sed -n '2p' "$TWO_B/state/procevent/claims/$TWO_SID.claim")
+[ -n "$two_a_pid" ] && [ -n "$two_b_pid" ] && [ "$two_a_pid" != "$two_b_pid" ] \
+  || fail "both parents did not run distinct listeners (a=$two_a_pid b=$two_b_pid)"
+
+# Marked requests from both parents each receive and resolve their correlated reply.
+# shellcheck source=bin/fm-pending-reply-lib.sh
+. "$ROOT/bin/fm-pending-reply-lib.sh"
+TWO_CORR_A=$(fm_pending_reply_create "$TWO_A" "$TWO_A/state" slowgp "persist before restart")
+fm_pending_reply_mark_delivered "$TWO_A/state" "$TWO_CORR_A" >/dev/null
+TWO_CORR_B=$(fm_pending_reply_create "$TWO_B" "$TWO_B/state" slowgp "ticket status check")
+fm_pending_reply_mark_delivered "$TWO_B/state" "$TWO_CORR_B" >/dev/null
+printf 'done [corr=%s] [at=1700001001]: persisted open work for parent A\n' "$TWO_CORR_A" \
+  >> "$TWO_REMOTE/state/parent-replies.status"
+printf 'done [corr=%s] [at=1700001002]: ticket complete for parent B\n' "$TWO_CORR_B" \
+  >> "$TWO_REMOTE/state/parent-replies.status"
+
+for _ in $(seq 1 120); do
+  [ "$(fm_pending_reply_get "$TWO_A/state/pending-replies/$TWO_CORR_A" phase 2>/dev/null || true)" = resolved ] \
+    && [ "$(fm_pending_reply_get "$TWO_B/state/pending-replies/$TWO_CORR_B" phase 2>/dev/null || true)" = resolved ] \
+    && break
+  sleep 0.1
+done
+assert_grep "corr=$TWO_CORR_A" "$TWO_A/state/slowgp.status" \
+  "first parent did not receive its correlated reply while second parent also listened"
+[ "$(fm_pending_reply_get "$TWO_A/state/pending-replies/$TWO_CORR_A" phase 2>/dev/null || true)" = resolved ] \
+  || fail "first parent pending-reply record did not resolve"
+assert_grep "corr=$TWO_CORR_B" "$TWO_B/state/slowgp.status" \
+  "second parent did not receive its correlated reply while first parent also listened"
+[ "$(fm_pending_reply_get "$TWO_B/state/pending-replies/$TWO_CORR_B" phase 2>/dev/null || true)" = resolved ] \
+  || fail "second parent pending-reply record did not resolve"
+
+# Retiring the second parent's source leaves the first parent's listener live.
+two_parent_env "$TWO_B" "$ROOT/bin/fm-procevent.sh" retire "$TWO_SID" >/dev/null
+kill -0 "$two_a_pid" 2>/dev/null \
+  || fail "retiring the second parent stopped the first parent's remote reply listener"
+TWO_CORR_A2=$(fm_pending_reply_create "$TWO_A" "$TWO_A/state" slowgp "after B retired")
+fm_pending_reply_mark_delivered "$TWO_A/state" "$TWO_CORR_A2" >/dev/null
+printf 'done [corr=%s] [at=1700001003]: reply after parent B retired\n' "$TWO_CORR_A2" \
+  >> "$TWO_REMOTE/state/parent-replies.status"
+for _ in $(seq 1 120); do
+  [ "$(fm_pending_reply_get "$TWO_A/state/pending-replies/$TWO_CORR_A2" phase 2>/dev/null || true)" = resolved ] && break
+  sleep 0.1
+done
+[ "$(fm_pending_reply_get "$TWO_A/state/pending-replies/$TWO_CORR_A2" phase 2>/dev/null || true)" = resolved ] \
+  || fail "first parent stopped receiving replies after second parent retired"
+two_parent_env "$TWO_A" "$ROOT/bin/fm-procevent.sh" retire "$TWO_SID" >/dev/null
+pass "two parent homes registering one remote second mate both mirror and resolve marked replies"
+
+# --- pre-upgrade legacy machine-wide claim compatibility --------------------
+# Simulate a pre-upgrade second parent holding a live claim in the legacy
+# machine-wide claim root (exact live upgrade shape when one parent updates
+# ahead of the other). The upgraded first parent ignores the foreign legacy
+# claim, starts its own home-scoped listener, and receives its reply; meanwhile
+# the second parent still recognizes its own live legacy runner without
+# spawning a duplicate and cleanly stops it on retire.
+LEG_A="$TMP_ROOT/leg-parent-main"
+LEG_B="$TMP_ROOT/leg-parent-pm"
+LEG_REMOTE="$TMP_ROOT/leg-remote"
+mkdir -p "$LEG_A/data" "$LEG_A/state" "$LEG_B/data" "$LEG_B/state" "$LEG_REMOTE/state"
+chmod 700 "$LEG_A/state" "$LEG_B/state" "$LEG_REMOTE/state"
+for lp in "$LEG_A" "$LEG_B"; do
+  cat > "$lp/data/secondmates.md" <<EOF
+- legmate - Legacy mate (host: remote-mac; root: $ROOT; home: $LEG_REMOTE; scope: legacy; projects: alpha; added 2026-12-01)
+EOF
+done
+: > "$LEG_REMOTE/state/parent-replies.status"
+fm_test_track_procevent_home "$LEG_A" "$CLAIMS"
+fm_test_track_procevent_home "$LEG_B" "$CLAIMS"
+LEG_SID=$(two_parent_env "$LEG_B" "$ADAPTER" source-id legmate)
+two_parent_env "$LEG_B" "$ADAPTER" arm legmate >/dev/null
+# Start a dummy isolated process group pretending to be LEG_B's pre-upgrade runner.
+LEG_PID=$(perl -e '
+  defined(my $p = fork) or die;
+  if ($p == 0) {
+    setpgrp(0, 0) or exit 1;
+    open STDIN, "<", "/dev/null";
+    open STDOUT, ">", "/dev/null";
+    open STDERR, ">", "/dev/null";
+    exec "/bin/sleep", "60";
+    exit 1;
+  }
+  print "$p\n";
+')
+# shellcheck source=bin/fm-pr-lib.sh
+. "$ROOT/bin/fm-pr-lib.sh"
+# shellcheck source=bin/fm-procevent-lib.sh
+. "$ROOT/bin/fm-procevent-lib.sh"
+LEG_IDENT=$(fm_pid_identity "$LEG_PID")
+LEG_REG_IDENT=$(fm_pr_file_identity "$LEG_B/state/procevent/$LEG_SID.source")
+IFS=$'\t' read -r leg_sr leg_dev leg_ino leg_own leg_mode \
+  < <(fm_procevent_claim_state_root_identity "$LEG_B/state")
+printf '%s\n%s\nlegacy-token\n%s\n%s\n%s\nactive\n%s\n%s\n%s\n%s\n%s\n' \
+  "$LEG_B" "$LEG_PID" "$LEG_IDENT" "$LEG_B/state/procevent" "$LEG_REG_IDENT" \
+  "$leg_sr" "$leg_dev" "$leg_ino" "$leg_own" "$leg_mode" > "$CLAIMS/$LEG_SID.claim"
+chmod 600 "$CLAIMS/$LEG_SID.claim"
+
+# Upgraded LEG_A must not report bare `live` before starting, must start its own
+# home-scoped listener, and must receive its correlated reply while LEG_B's
+# legacy runner remains live and untouched.
+two_parent_env "$LEG_A" "$ADAPTER" arm legmate >/dev/null
+leg_a_before=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" list \
+  | awk -v id="$LEG_SID" 'NR > 1 && $1 == id { print $3; exit }')
+[ "$leg_a_before" = none ] \
+  || fail "upgraded first parent reported $leg_a_before on foreign legacy claim before reconcile"
+leg_a_rec=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" reconcile)
+assert_contains "$leg_a_rec" "started=1" \
+  "upgraded first parent failed to start beside foreign legacy claim: $leg_a_rec"
+LEG_CORR=$(fm_pending_reply_create "$LEG_A" "$LEG_A/state" legmate "legacy coexistence check")
+fm_pending_reply_mark_delivered "$LEG_A/state" "$LEG_CORR" >/dev/null
+printf 'done [corr=%s] [at=1700002001]: answered beside foreign legacy claim\n' "$LEG_CORR" \
+  >> "$LEG_REMOTE/state/parent-replies.status"
+for _ in $(seq 1 120); do
+  [ "$(fm_pending_reply_get "$LEG_A/state/pending-replies/$LEG_CORR" phase 2>/dev/null || true)" = resolved ] && break
+  sleep 0.1
+done
+[ "$(fm_pending_reply_get "$LEG_A/state/pending-replies/$LEG_CORR" phase 2>/dev/null || true)" = resolved ] \
+  || fail "upgraded first parent did not receive its reply beside foreign legacy claim"
+kill -0 "$LEG_PID" 2>/dev/null || fail "upgraded first parent displaced second parent's legacy runner"
+
+# Upgraded LEG_B recognizes its own legacy runner without spawning a duplicate,
+# and retires it cleanly without disturbing LEG_A.
+leg_b_owner=$(two_parent_env "$LEG_B" "$ROOT/bin/fm-procevent.sh" list \
+  | awk -v id="$LEG_SID" 'NR > 1 && $1 == id { print $3; exit }')
+[ "$leg_b_owner" = live ] \
+  || fail "upgraded second parent did not recognize its own live legacy runner: $leg_b_owner"
+leg_b_rec=$(two_parent_env "$LEG_B" "$ROOT/bin/fm-procevent.sh" reconcile)
+assert_contains "$leg_b_rec" "started=0" \
+  "upgraded second parent spawned a duplicate runner beside its own legacy claim: $leg_b_rec"
+assert_absent "$LEG_B/state/procevent/claims/$LEG_SID.claim" \
+  "upgraded second parent created a duplicate home-scoped claim beside its live legacy claim"
+leg_b_start=$(two_parent_env "$LEG_B" "$ROOT/bin/fm-procevent.sh" start "$LEG_SID")
+assert_contains "$leg_b_start" "already owned" \
+  "upgraded second parent start did not honor its own live legacy claim: $leg_b_start"
+two_parent_env "$LEG_B" "$ROOT/bin/fm-procevent.sh" retire "$LEG_SID" >/dev/null
+assert_absent "$CLAIMS/$LEG_SID.claim" "upgraded second parent retire did not reclaim its legacy claim"
+! kill -0 "$LEG_PID" 2>/dev/null || fail "upgraded second parent retire left its legacy runner alive"
+leg_a_after=$(two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" list \
+  | awk -v id="$LEG_SID" 'NR > 1 && $1 == id { print $3; exit }')
+[ "$leg_a_after" = live ] \
+  || fail "retiring second parent's legacy claim disturbed first parent's live listener: $leg_a_after"
+two_parent_env "$LEG_A" "$ROOT/bin/fm-procevent.sh" retire "$LEG_SID" >/dev/null
+pass "upgraded parents coexist with pre-upgrade machine-wide remote-reply claims and retire them cleanly"
 
 echo "ALL TESTS PASSED"

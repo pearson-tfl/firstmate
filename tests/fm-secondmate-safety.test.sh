@@ -1801,6 +1801,33 @@ test_secondmate_teardown_sweeps_process_events_before_removal() {
   pass "normal secondmate teardown sweeps process events before removal"
 }
 
+test_secondmate_teardown_sweeps_home_scoped_claim_only() {
+  local home subhome subhome_abs fakebin log sweep_log
+  home="$TMP_ROOT/home-claim-teardown-home"
+  subhome="$TMP_ROOT/home-claim-teardown-subhome"
+  sweep_log="$TMP_ROOT/home-claim-teardown-sweep.log"
+  mkdir -p "$home/state" "$home/data" "$subhome/state/procevent/claims"
+  mark_firstmate_home "$subhome"
+  printf 'domain\n' > "$subhome/.fm-secondmate-home"
+  printf '%s\n999999\ntoken\nidentity\n' "$subhome" > "$subhome/state/procevent/claims/remote-reply-peer.claim"
+  install_fake_process_event_sweep "$subhome" "$sweep_log"
+  subhome_abs=$(cd "$subhome" && pwd -P)
+  fm_write_secondmate_meta "$home/state/domain.meta" "$subhome"
+  printf '%s\n' '- domain - design domain (home: '"$subhome"'; scope: design domain; projects: alpha; added 2026-06-22)' > "$home/data/secondmates.md"
+  fakebin=$(make_fake_tmux "$TMP_ROOT/home-claim-teardown-fake")
+  log="$TMP_ROOT/home-claim-teardown-fake/tmux.log"
+
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_FAKE_TMUX_LOG="$log" \
+    FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/home-claim-teardown-fake/pane.txt" \
+    FM_FAKE_PROCEVENT_SWEEP_LOG="$sweep_log" \
+    "$ROOT/bin/fm-teardown.sh" domain >/dev/null 2>/dev/null \
+    || fail "teardown failed after sweeping a home-scoped claim-only home"
+  grep -Fx "$subhome_abs" "$sweep_log" >/dev/null \
+    || fail "teardown missed a home-scoped claim when .source and .runner were absent"
+  [ ! -d "$subhome" ] || fail "teardown retained a swept home-scoped claim-only home"
+  pass "secondmate teardown sweeps a home-scoped claim even without .source or .runner"
+}
+
 test_secondmate_teardown_refuses_process_events_without_sweep_script() {
   local home subhome fakebin log err claim_root
   home="$TMP_ROOT/procevent-refusal-home"
@@ -3216,6 +3243,7 @@ test_secondmate_teardown_retires_empty_home
 test_branch_actor_cannot_retire_secondmate
 test_secondmate_teardown_refuses_ambiguous_and_mismatched_registry_bindings
 test_secondmate_teardown_sweeps_process_events_before_removal
+test_secondmate_teardown_sweeps_home_scoped_claim_only
 test_secondmate_teardown_refuses_process_events_without_sweep_script
 test_secondmate_teardown_preserves_process_events_on_later_refusal
 test_secondmate_force_teardown_sweeps_nested_homes

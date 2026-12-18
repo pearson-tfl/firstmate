@@ -31,8 +31,27 @@
 
 # Machine-wide claim root. Homes can share one underlying source store, so the
 # "one owner per canonical source" rule cannot live inside a single home.
-fm_procevent_claim_root() {
+fm_procevent_machine_claim_root() {
   printf '%s\n' "${FM_PROCEVENT_CLAIM_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/procevent-claims}"
+}
+
+# Home-scoped claim root for adapters whose source is non-destructive and
+# cursor-anchored per home (for example remote-reply), so two homes mirroring
+# the same remote log each own their own runner without contending on one
+# machine-wide claim.
+fm_procevent_home_claim_root() {  # <state>
+  printf '%s/claims\n' "$(fm_procevent_registry_dir "$1")"
+}
+
+# Active claim root for the current operation. Defaults to the machine-wide
+# claim root; bin/fm-procevent.sh locally binds FM_PROCEVENT_ACTIVE_CLAIM_ROOT
+# when operating on a home-scoped adapter.
+fm_procevent_claim_root() {
+  if [ -n "${FM_PROCEVENT_ACTIVE_CLAIM_ROOT:-}" ]; then
+    printf '%s\n' "$FM_PROCEVENT_ACTIVE_CLAIM_ROOT"
+  else
+    fm_procevent_machine_claim_root
+  fi
 }
 
 fm_procevent_registry_dir() { printf '%s\n' "$1/procevent"; }

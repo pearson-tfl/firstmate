@@ -2973,8 +2973,17 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend>
 }
 
 firstmate_home_has_process_events() {
-  local home=$1 path owner claim_root
+  local home=$1 path owner claim_root home_claim_root
   for path in "$home/state/procevent"/*.source "$home/state/procevent"/*.runner; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      return 0
+    fi
+  done
+  home_claim_root="$home/state/procevent/claims"
+  if [ -L "$home_claim_root" ] || { [ -e "$home_claim_root" ] && [ ! -d "$home_claim_root" ]; }; then
+    return 0
+  fi
+  for path in "$home_claim_root"/*.claim; do
     if [ -e "$path" ] || [ -L "$path" ]; then
       return 0
     fi
