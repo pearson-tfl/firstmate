@@ -1504,6 +1504,142 @@ test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading() {
   pass "a login past its mark, or with no reading, is not chosen from the pool"
 }
 
+# Estate stock carries `# limit 2 20` so other seats leave Andrew's login 2 at
+# 20% while leaving the remaining headroom for Andrew's own projects and seats.
+# A direct single-login `project <name> <num>` pin must use the ordinary 95%
+# headroom mark rather than losing to `# limit <num> <pct>` and falling through
+# to the pool. Multi-login project preferences, `project secondmates`, non-pinned
+# ships, `forbid`, `pool` omission, and the 95% ceiling still hold.
+test_a_single_login_project_pin_beats_an_other_seats_limit_cap() {
+  local out rc sm remote_bare
+  new_case andrew-project-pin andrew-new-website
+  # Match andrewhetzner's project path and remote name locally (no network).
+  PROJ="$HOME_DIR/projects/andrew-new-website"
+  WT="$CASE/fm-anw-800-trial-record"
+  remote_bare="$CASE/remotes/pearson-tfl/andrew-new-website.git"
+  mkdir -p "$HOME_DIR/projects" "$(dirname "$remote_bare")"
+  fm_git_init_commit "$PROJ"
+  fm_git_add_origin "$PROJ" "$remote_bare"
+  git -C "$PROJ" worktree add --quiet -b wt-andrew-pin "$WT"
+  cat > "$HOME_DIR/data/projects.md" <<'EOF'
+- andrew-new-website [direct-PR +yolo] - Andrew Pain's website build; tracker GitHub pearson-tfl/andrew-new-website with gh-axi
+- andrew-pain-workspace [direct-PR +yolo] - Andrew Pain's workspace repository; tracker GitHub pearson-tfl/andrew-pain-workspace with gh-axi
+EOF
+  write_rules \
+    '# Estate stock limit/pool/forbid from AHR; stock project lines win; local extra project and forbid lines kept.' \
+    '# limit 2 20' \
+    '# pool 8 9 10 5 6 7 4 1 2 11' \
+    'forbid 3' \
+    'project secondmates 11 8 9 10 5 6 7 4 1' \
+    'project andrew-pm 2' \
+    'project andrew-assistant 2' \
+    '# 18 Dec 2026 andrew-pm: Andrew work bills login 2 only (ruling AM4); pin both his repositories so launches pick it directly.' \
+    'project andrew-new-website 2' \
+    'project andrew-pain-workspace 2'
+  # Every allowed login has room under 95%; login 2 is at 28% (over the 20%
+  # other-seats cap, 72% weekly headroom left), login 3 is forbidden at 0%.
+  fm_test_cswap_accounts "$CASE" 6 \
+    1:10:10 2:0:28 3:0:0 4:10:10 5:0:0 6:0:45 7:0:82 8:4:84 9:39:87 10:13:10 11:5:5
+
+  fm_test_spawn_brief "$HOME_DIR" anw-800-trial-record "Fix trial record"
+  cat >> "$HOME_DIR/data/anw-800-trial-record/brief.md" <<'EOF'
+
+# Definition of done
+Delivery contract: mode=direct-PR
+EOF
+  : > "$CASE/launch.log"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-800-trial-record "$PROJ" \
+    --mode direct-PR --yolo on --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "andrew-new-website ship spawn should succeed: $out"
+  assert_contains "$out" 'account=cswap:2' \
+    "project andrew-new-website 2 must choose login 2 at 28% instead of losing to # limit 2 20 and picking pool login 8"
+  run_pane
+  assert_grep "CLAUDE_CONFIG_DIR=$CASE/sessions/2" "$CASE/claude-worker" \
+    "the launched worker must receive cswap login 2's profile root"
+
+  # project secondmates still governs a non-Andrew secondmate launch.
+  sm="$CASE/homes/signal"
+  make_rules_secondmate_home "$sm" signal
+  out=$(spawn_rules_secondmate signal "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "a non-Andrew secondmate should follow project secondmates: $out"
+  assert_contains "$out" 'account=cswap:11' \
+    "project secondmates must still govern a non-Andrew secondmate launch"
+
+  # A named single-login secondmate pin (andrew-pm) also uses the 95% ceiling.
+  sm="$CASE/homes/andrew-pm"
+  make_rules_secondmate_home "$sm" andrew-pm
+  out=$(spawn_rules_secondmate andrew-pm "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "andrew-pm secondmate should land on login 2 at 28%: $out"
+  assert_contains "$out" 'account=cswap:2' \
+    "project andrew-pm 2 must keep login 2 above the other-seats 20% cap"
+
+  # Other seats still leave login 2 at 20%: when every other pool login is
+  # spent and only login 2 is at 28% (plus forbidden login 3 at 0%), a
+  # non-Andrew secondmate must refuse rather than use login 2 or forbidden 3.
+  fm_test_cswap_accounts "$CASE" 6 \
+    1:100:100 2:0:28 3:0:0 4:100:100 5:100:100 6:100:100 7:100:100 8:100:100 9:100:100 10:100:100 11:100:100
+  sm="$CASE/homes/other-mate"
+  make_rules_secondmate_home "$sm" other-mate
+  : > "$CASE/launch.log"
+  out=$(spawn_rules_secondmate other-mate "$sm" 2>&1); rc=$?
+  expect_code 1 "$rc" "other seats must still obey limit 2 20 and forbid 3: $out"
+  assert_refused_before_launch other-mate "$out" "allows no cswap account with headroom"
+
+  # Even a single-login `project secondmates` alias must still obey limit 2 20.
+  write_rules '# limit 2 20' '# pool 8 2' 'forbid 3' 'project secondmates 2'
+  fm_test_cswap_accounts "$CASE" 1 2:0:28 3:0:0 8:10:40
+  sm="$CASE/homes/alias-mate"
+  make_rules_secondmate_home "$sm" alias-mate
+  out=$(spawn_rules_secondmate alias-mate "$sm" 2>&1); rc=$?
+  expect_code 0 "$rc" "project secondmates 2 at 28% should fall through to pool 8: $out"
+  assert_contains "$out" 'account=cswap:8' \
+    "project secondmates is a fallback alias and must still obey limit 2 20"
+
+  # A multi-login project preference still obeys limit 2 20.
+  fm_test_cswap_accounts "$CASE" 1 2:0:28 3:0:0 8:10:40
+  write_rules '# limit 2 20' '# pool 8 2' 'forbid 3' 'project andrew-new-website 2 8'
+  fm_test_spawn_brief "$HOME_DIR" anw-multi "Multi-login preference"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-multi "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "a multi-login preference should still fall through at limit 2 20: $out"
+  assert_contains "$out" 'account=cswap:8' \
+    "a multi-login project preference must still obey limit 2 20"
+
+  # A single-login project pin still obeys the 95% ceiling, forbid, and pool.
+  fm_test_cswap_accounts "$CASE" 1 2:0:95 3:0:0 8:10:40
+  write_rules '# limit 2 20' '# pool 8 2' 'forbid 3' 'project andrew-new-website 2'
+  fm_test_spawn_brief "$HOME_DIR" anw-over95 "Login 2 spent"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-over95 "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "a pinned login at 95% should fall through to the pool: $out"
+  assert_contains "$out" 'account=cswap:8' \
+    "a single-login project pin must still respect the 95% headroom ceiling"
+
+  fm_test_cswap_accounts "$CASE" 1 2:0:28 3:0:0 8:10:40
+  write_rules '# limit 2 20' '# pool 8 2' 'forbid 3' 'project andrew-new-website 3'
+  fm_test_spawn_brief "$HOME_DIR" anw-forbid "Forbidden pin"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-forbid "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "forbid must still beat a project pin: $out"
+  assert_contains "$out" 'account=cswap:8' \
+    "forbid 3 must still exclude login 3 even when named on a project line"
+
+  write_rules '# limit 2 20' '# pool 8' 'forbid 3' 'project andrew-new-website 2'
+  fm_test_spawn_brief "$HOME_DIR" anw-pool-omit "Omitted from pool"
+  out=$(HOME="$HOME_DIR/user-home" FM_FAKE_LAUNCH_LOG="$CASE/launch.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT" "$FAKEBIN" anw-pool-omit "$PROJ" \
+    --mode no-mistakes --yolo off --mac-reason 'account: macOS Keychain credential fixture' 2>&1); rc=$?
+  expect_code 0 "$rc" "pool omission must still exclude login 2: $out"
+  assert_contains "$out" 'account=cswap:8' \
+    "a single-login project pin must not admit a login omitted from the pool"
+
+  pass "a single-login project pin uses the 95% ceiling past an other-seats limit cap while preserving secondmates, forbid, pool, and multi-login limits"
+}
+
 test_launch_readback_rejects_the_served_root_not_the_requested_root() {
   local out rc receipt
   new_case launch-readback
@@ -1755,5 +1891,6 @@ test_a_missing_reading_does_not_override_a_secondmate_pin_on_respawn
 test_an_idle_ok_login_with_no_five_hour_window_counts_as_zero
 test_a_fresh_usage_monitor_reading_fills_a_cswap_unread_login
 test_a_login_past_its_mark_is_not_chosen_when_cswap_has_no_reading
+test_a_single_login_project_pin_beats_an_other_seats_limit_cap
 
 echo "# all fm-account-rules tests passed"

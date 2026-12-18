@@ -1662,19 +1662,20 @@ A secondmate also matches a `project secondmates` line when no line names that h
 A `# limit` or `# pool` comment is still that directive, so an older file that only commented them still steers launches.
 For example, `forbid 3` and `project bb-signal-prototype 5 4` keep account 3 out of every launch and put accounts 5 and 4 first for that project.
 Other allowed logins follow when those are spent.
-`limit 2 20` moves Andrew's login off at 20% instead of 95%.
+`limit 2 20` moves other seats off Andrew's login 2 at 20% instead of 95%.
 `pool 8 9 10 5 6 7 4 1 2` is the allowed set and the default order when a project has no line.
 A project line is that project's order among the allowed set.
 It does not add a login the pool omitted, and it does not exclude other pool logins.
 When there is no pool, every login except `forbid` is allowed, and the project line is only order.
-A reached `limit` also excludes a login.
+A reached `limit` also excludes a login for pool launches, multi-login project preferences, and `project secondmates`.
+A direct single-login `project <name> <num>` pin keeps the standard 95% headroom mark for that login instead of the other-seats `limit` cap, so projects and seats assigned to login 2 (such as `project andrew-new-website 2` or `project andrew-pm 2`) keep choosing it until 95%.
 Andrew's seats prefer login 2 because a `project andrew-pm` or `project andrew-assistant` line names that home folder, so they do not take `project secondmates` (John, 9 Dec 2026: andrew-pm and andrew-assistant stay on login 2 always).
 A pool that merely starts with 2 still falls through when login 2 is spent.
 Isolation to login 2 alone needs that home's pool to name only 2.
 A forbid always wins.
 Among the allowed accounts the first in that order that still has room wins.
 With neither a pool nor a matching project line, the lowest current usage wins, as before.
-A login at or over its mark (95%, or its `limit`) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
+A login at or over its mark (95%, or its `limit` when that cap applies) on the session or weekly window is skipped, as is one a limit has stopped (session, weekly, or the organisation's spend limit).
 Both the session and weekly windows must be numeric.
 On macOS the sources remain live cswap usage, last-good when live is unreadable, or a local usage-monitor `logins.json` reading within `best-login.py`'s 25-minute age limit when cswap has neither.
 On Linux, unreadable cswap usage instead uses the Mac monitor's live per-account source over read-only SSH, with credential identity and table-plus-measurement freshness validated as in Agent-Harness-Reconfig's placement reader.

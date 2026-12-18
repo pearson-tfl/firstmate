@@ -847,7 +847,10 @@ fm_account_rules_list() {
 # allowed set, then every other allowed login. A `pool` is the allowed set
 # when present. Without a pool, every login except `forbid` is allowed.
 # Only `forbid`, a `pool` omission, and a `limit` that is reached, exclude
-# a login. An account over its limit, or with an unexpired exhausted-login
+# a login. A direct single-login `project <name> <num>` pin uses the ordinary
+# 95% headroom mark for that login instead of an other-seats `limit` cap;
+# `project secondmates`, multi-login project lists, and pool launches still
+# obey `limit`. An account over its mark, or with an unexpired exhausted-login
 # record, is left out. An absent rules file allows every account.
 # A non-empty fifth argument is a secondmate id: a `project secondmates`
 # line then matches unless a line names this project's own folder.
@@ -857,7 +860,7 @@ fm_account_rules_ranked() {
   local config=$1 project=$2 list=$3 rules='' forbidden=${4:-} mate=${5:-} allowed='' pool='' ranked line name want pct
   local limits='{}' source=all alias_allowed='' name_lc um='{}' um_dir um_file now
   local monitor='{}' candidates platform helper exhausted preferred=''
-  local have_rules=0
+  local have_rules=0 direct_project=0
   if [ -e "$config/account-rules" ] || [ -L "$config/account-rules" ]; then
     rules=$(fm_account_rules_parse "$config/account-rules") || return 1
     have_rules=1
@@ -883,6 +886,7 @@ fm_account_rules_ranked() {
       if [ "$name_lc" = "$want" ]; then
         allowed=${line#"project $name "}
         source=project
+        [ "$name_lc" = "secondmates" ] || direct_project=1
       elif [ -n "$mate" ] && [ "$name_lc" = "secondmates" ]; then
         alias_allowed=${line#"project $name "}
       fi
@@ -954,7 +958,7 @@ fm_account_rules_ranked() {
     [ -n "$um" ] || um='{}'
   fi
   ranked=$(printf '%s\n' "$list" | jq -r \
-    --arg allowed "$allowed" --arg pref "$preferred" --arg source "$source" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
+    --arg allowed "$allowed" --arg pref "$preferred" --arg source "$source" --arg direct_project "$direct_project" --argjson limits "$limits" --argjson um "$um" --argjson monitor "$monitor" '
     ($allowed | split(" ") | map(select(. != "") | tonumber)) as $only
     | ($pref | split(" ") | map(select(. != "") | tonumber)) as $pref_nums
     | [ .accounts[]
@@ -988,7 +992,8 @@ fm_account_rules_ranked() {
         | $windows.seven as $seven
         | (($five | type) == "number") as $has5
         | (($seven | type) == "number") as $has7
-        | ($limits[($a.number|tostring)] // 95) as $mark
+        | ($source == "project" and $direct_project == "1" and (($pref_nums | unique | length) == 1) and ($a.number | IN($pref_nums[]))) as $project_pin
+        | (if $project_pin then 95 else ($limits[($a.number|tostring)] // 95) end) as $mark
         | (
             ($has5 and $five >= $mark)
             or ($has7 and $seven >= $mark)
