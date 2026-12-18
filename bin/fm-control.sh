@@ -2191,84 +2191,121 @@ PY
       fm_backend_orca_close_replaced_terminal "$failed_new_h" "$ORCA_REPLACE_OLD_WORKTREE_ID" "$WT" "$ORCA_REPLACE_OLD_T" >/dev/null 2>&1 || true
     fi
   fi
-  if [ -f "$META_PRIOR" ]; then
-    if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
-      # shellcheck source=bin/fm-tasks-axi-lib.sh
-      . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-      # shellcheck source=bin/fm-backlog-transition-lib.sh
-      . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
-    fi
-    if meta_lock=$(fm_meta_lock_path "$META" 2>/dev/null); then
-      fm_lock_acquire_wait "$meta_lock"
-      if tmp_meta=$(mktemp "$STATE/.$ID.meta.restore.XXXXXX" 2>/dev/null); then
-        if ! cp -p "$META_PRIOR" "$tmp_meta" 2>/dev/null \
-          || ! fm_backlog_atomic_transition publish "$tmp_meta" "$META" "task record" "$STATE" >/dev/null 2>&1; then
-          rm -f -- "$tmp_meta" 2>/dev/null || true
-          echo "error: rollback failed to restore task record $META from $META_PRIOR" >&2
+  if [ -n "$META_PRIOR" ]; then
+    if [ ! -f "$META_PRIOR" ] || [ ! -r "$META_PRIOR" ]; then
+      echo "error: rollback failed to read prior task record $META_PRIOR" >&2
+      restore_ok=0
+    else
+      if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
+        # shellcheck source=bin/fm-tasks-axi-lib.sh
+        . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+        # shellcheck source=bin/fm-backlog-transition-lib.sh
+        . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+      fi
+      if meta_lock=$(fm_meta_lock_path "$META" 2>/dev/null); then
+        if fm_lock_acquire_wait "$meta_lock"; then
+          if tmp_meta=$(mktemp "$STATE/.$ID.meta.restore.XXXXXX" 2>/dev/null); then
+            if ! cp -p "$META_PRIOR" "$tmp_meta" 2>/dev/null \
+              || ! fm_backlog_atomic_transition publish "$tmp_meta" "$META" "task record" "$STATE" >/dev/null 2>&1; then
+              rm -f -- "$tmp_meta" 2>/dev/null || true
+              echo "error: rollback failed to restore task record $META from $META_PRIOR" >&2
+              restore_ok=0
+            fi
+          else
+            echo "error: rollback failed to allocate temp file to restore $META" >&2
+            restore_ok=0
+          fi
+          fm_lock_release "$meta_lock" || true
+        else
+          echo "error: rollback failed to acquire lock $meta_lock for $META" >&2
           restore_ok=0
         fi
       else
-        echo "error: rollback failed to allocate temp file to restore $META" >&2
+        echo "error: rollback failed to resolve lock path for $META" >&2
         restore_ok=0
       fi
-      fm_lock_release "$meta_lock" || true
-    else
-      echo "error: rollback failed to resolve lock path for $META" >&2
+    fi
+  fi
+  if [ -n "$ORCA_REPLACE_PRIOR_DIR" ]; then
+    if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" ] || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" ]; then
+      echo "error: rollback failed to read prior artifact manifest $ORCA_REPLACE_PRIOR_DIR/manifest.tsv" >&2
+      restore_ok=0
+    elif ! {
+      while IFS=$'\t' read -r idx present path || [ -n "$idx$present$path" ]; do
+        [ -n "$path" ] || continue
+        if [ "$present" = 1 ]; then
+          if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ] \
+            || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ] \
+            || ! mkdir -p "$(dirname "$path")" 2>/dev/null \
+            || ! cp -p "$ORCA_REPLACE_PRIOR_DIR/file.$idx" "$path" 2>/dev/null; then
+            echo "error: rollback failed to restore $path from $ORCA_REPLACE_PRIOR_DIR/file.$idx" >&2
+            restore_ok=0
+          fi
+        elif [ "$present" = 0 ]; then
+          if [ -e "$path" ] || [ -L "$path" ]; then
+            if ! rm -f -- "$path" 2>/dev/null; then
+              echo "error: rollback failed to remove newly created $path" >&2
+              restore_ok=0
+            fi
+          fi
+        else
+          echo "error: rollback encountered malformed manifest entry for $path" >&2
+          restore_ok=0
+        fi
+      done
+    } < "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv"; then
+      echo "error: rollback failed while reading $ORCA_REPLACE_PRIOR_DIR/manifest.tsv" >&2
       restore_ok=0
     fi
   fi
-  if [ -n "$ORCA_REPLACE_PRIOR_DIR" ] && [ -f "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" ]; then
-    while IFS=$'\t' read -r idx present path; do
-      [ -n "$path" ] || continue
-      if [ "$present" = 1 ]; then
-        if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ] \
-          || ! mkdir -p "$(dirname "$path")" 2>/dev/null \
-          || ! cp -p "$ORCA_REPLACE_PRIOR_DIR/file.$idx" "$path" 2>/dev/null; then
-          echo "error: rollback failed to restore $path from $ORCA_REPLACE_PRIOR_DIR/file.$idx" >&2
-          restore_ok=0
-        fi
-      elif [ "$present" = 0 ]; then
-        if [ -e "$path" ] || [ -L "$path" ]; then
-          if ! rm -f -- "$path" 2>/dev/null; then
-            echo "error: rollback failed to remove newly created $path" >&2
-            restore_ok=0
-          fi
-        fi
-      fi
-    done < "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv"
-  fi
-  if [ "$ORCA_REPLACE_LOCK_MINTED" = 1 ] && [ -d "$ORCA_REPLACE_PRIOR_DIR/home-lock" ]; then
-    claim_lock="$home_state/.lock.acquire"
-    fm_lock_acquire_wait "$claim_lock"
-    local lock_restore_ok=1
-    for f in .lock-receipt .lock-session .lock-released .lock; do
-      if [ -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" ]; then
-        present=$(cat "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" 2>/dev/null) || {
-          echo "error: rollback failed to read presence marker for $home_state/$f" >&2
-          lock_restore_ok=0
-          continue
-        }
-        if [ "$present" = 1 ]; then
-          if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" ] \
-            || ! cp -p "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" "$home_state/$f" 2>/dev/null; then
-            echo "error: rollback failed to restore $home_state/$f" >&2
+  if [ "$ORCA_REPLACE_LOCK_MINTED" = 1 ]; then
+    if [ -z "$ORCA_REPLACE_PRIOR_DIR" ] || [ ! -d "$ORCA_REPLACE_PRIOR_DIR/home-lock" ] || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/home-lock" ]; then
+      echo "error: rollback missing home-lock snapshot under ${ORCA_REPLACE_PRIOR_DIR:-unset}/home-lock" >&2
+      restore_ok=0
+    else
+      claim_lock="$home_state/.lock.acquire"
+      if fm_lock_acquire_wait "$claim_lock"; then
+        local lock_restore_ok=1
+        for f in .lock-receipt .lock-session .lock-released .lock; do
+          if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" ] || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" ]; then
+            echo "error: rollback missing presence marker for $home_state/$f" >&2
             lock_restore_ok=0
+            continue
           fi
-        elif [ "$present" = 0 ]; then
-          if [ -e "$home_state/$f" ] || [ -L "$home_state/$f" ]; then
-            if ! rm -f -- "$home_state/$f" 2>/dev/null; then
-              echo "error: rollback failed to remove uncommitted $home_state/$f" >&2
+          present=$(cat "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" 2>/dev/null) || {
+            echo "error: rollback failed to read presence marker for $home_state/$f" >&2
+            lock_restore_ok=0
+            continue
+          }
+          if [ "$present" = 1 ]; then
+            if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" ] \
+              || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" ] \
+              || ! cp -p "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" "$home_state/$f" 2>/dev/null; then
+              echo "error: rollback failed to restore $home_state/$f" >&2
               lock_restore_ok=0
             fi
+          elif [ "$present" = 0 ]; then
+            if [ -e "$home_state/$f" ] || [ -L "$home_state/$f" ]; then
+              if ! rm -f -- "$home_state/$f" 2>/dev/null; then
+                echo "error: rollback failed to remove uncommitted $home_state/$f" >&2
+                lock_restore_ok=0
+              fi
+            fi
+          else
+            echo "error: rollback encountered malformed presence marker for $home_state/$f" >&2
+            lock_restore_ok=0
           fi
+        done
+        fm_lock_release "$claim_lock" || true
+        if [ "$lock_restore_ok" = 1 ]; then
+          ORCA_REPLACE_LOCK_MINTED=0
+        else
+          restore_ok=0
         fi
+      else
+        echo "error: rollback failed to acquire home-lock mutex $claim_lock" >&2
+        restore_ok=0
       fi
-    done
-    fm_lock_release "$claim_lock" || true
-    if [ "$lock_restore_ok" = 1 ]; then
-      ORCA_REPLACE_LOCK_MINTED=0
-    else
-      restore_ok=0
     fi
   fi
   T=$ORCA_REPLACE_OLD_T

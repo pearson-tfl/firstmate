@@ -1348,7 +1348,7 @@ SH
 make_orca_secondmate_fixture() {  # <case-dir> <id> <smhome> <old-handle> <old-mode>
   local dir=$1 id=$2 smhome=$3 old_handle=$4 old_mode=${5:-shell-surviving}
   local d="$dir/fake" fb="$dir/fakebin"
-  mkdir -p "$d/terms" "$fb"
+  mkdir -p "$d/terms" "$fb" "$dir/user-home/.claude"
   printf '%s' "$smhome" > "$d/orca-home"
   printf '%s' "$id" > "$d/orca-id"
   printf '%s' "$old_mode" > "$d/orca-default-mode"
@@ -1468,7 +1468,7 @@ PY
     /bin/sleep 0.05
     wait_i=$((wait_i + 1))
   done
-  [ -f "$d/terms/$old_handle.agent_ready" ] || fail "initial claude.js fixture did not start"
+  [ -f "$d/terms/$old_handle.agent_ready" ] || fail "initial stand-in claude fixture did not start"
   printf 'idle' > "$d/terms/$old_handle.agent_state"
   python3 "$ROOT/bin/fm-orca-agent-check.py" record-root \
     "$dir/home/state/$id.orca-process.json" "$old_handle" "$(cat "$d/terms/$old_handle.shell_pid")" "$smhome" \
@@ -1773,7 +1773,8 @@ test_local_orca_secondmate_restart_replaces_then_exits_and_closes_old_tab() {
     make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" "$mode"
     arm_answer "$dir" signal-pm
 
-    out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+    out=$(HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+      FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
       FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
       run_restart "$dir" signal-pm); rc=$?
 
@@ -1829,7 +1830,8 @@ test_local_orca_secondmate_restart_replaces_then_exits_and_closes_old_tab() {
     fi
 
     # Consecutive second restart: proves lock receipt handoff works repeatedly with no leaked terminals.
-    out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+    out=$(HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+      FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
       FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
       run_restart "$dir" signal-pm); rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -1893,7 +1895,8 @@ test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
     fail "initial fixture should start without .lock-receipt"
   }
 
-  out=$(FM_TEST_ROOT="$ROOT" FM_FAKE_ORCA_FAIL_LAUNCH=1 FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+  out=$(HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+    FM_TEST_ROOT="$ROOT" FM_FAKE_ORCA_FAIL_LAUNCH=1 FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
     FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
     run_restart "$dir" signal-pm); rc=$?
 
@@ -1930,62 +1933,71 @@ test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
   }
   cleanup_orca_secondmate_fixture "$dir"
 
-  # Also prove a partial rollback failure is never concealed and retains its snapshot.
-  local dir2 smhome2 out2 rc2
-  dir2=$(new_case orca-sm-rollback-partial)
-  add_local_mate "$dir2" signal-pm claude orca
-  smhome2="$dir2/signal-pm-home"
-  {
-    echo "window=fm-signal-pm"
-    echo "endpoint_task_id=signal-pm"
-    echo "worktree=$smhome2"
-    echo "project=$smhome2"
-    echo "harness=claude"
-    echo "kind=secondmate"
-    echo "mode=secondmate"
-    echo "yolo=off"
-    echo "model=default"
-    echo "effort=default"
-    echo "home=$smhome2"
-    echo "backend=orca"
-    echo "orca_worktree_id=repo-home::$smhome2"
-    echo "terminal=$old_h"
-    echo "agent_session_id=$old_sid"
-  } > "$dir2/home/state/signal-pm.meta"
-  make_orca_secondmate_fixture "$dir2" signal-pm "$smhome2" "$old_h" shell-surviving
-  mv "$dir2/fakebin/orca-ide" "$dir2/fakebin/orca-ide-real"
-  # Break snapshot readability right when replacement fails launch so rollback restore fails.
-  cat > "$dir2/fakebin/orca-ide" <<'SH'
+  # Also prove a partial rollback failure (both unreadable manifest.tsv and
+  # unreadable snapshot files) is never concealed and retains its snapshot.
+  local dir2 smhome2 out2 rc2 break_mode
+  for break_mode in manifest file; do
+    dir2=$(new_case "orca-sm-rollback-partial-$break_mode")
+    add_local_mate "$dir2" signal-pm claude orca
+    smhome2="$dir2/signal-pm-home"
+    {
+      echo "window=fm-signal-pm"
+      echo "endpoint_task_id=signal-pm"
+      echo "worktree=$smhome2"
+      echo "project=$smhome2"
+      echo "harness=claude"
+      echo "kind=secondmate"
+      echo "mode=secondmate"
+      echo "yolo=off"
+      echo "model=default"
+      echo "effort=default"
+      echo "home=$smhome2"
+      echo "backend=orca"
+      echo "orca_worktree_id=repo-home::$smhome2"
+      echo "terminal=$old_h"
+      echo "agent_session_id=$old_sid"
+    } > "$dir2/home/state/signal-pm.meta"
+    make_orca_secondmate_fixture "$dir2" signal-pm "$smhome2" "$old_h" shell-surviving
+    mv "$dir2/fakebin/orca-ide" "$dir2/fakebin/orca-ide-real"
+    # Break snapshot readability right when replacement fails launch so rollback restore fails.
+    cat > "$dir2/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-} ${2:-}" = 'terminal send' ]; then
   case "$*" in
     *launch.*.sh*)
-      chmod 000 "$FM_PARTIAL_SNAP_DIR"/file.* 2>/dev/null || true
+      if [ "${FM_PARTIAL_BREAK_MODE:-file}" = manifest ]; then
+        chmod 000 "$FM_PARTIAL_SNAP_DIR/manifest.tsv" 2>/dev/null || true
+      else
+        chmod 000 "$FM_PARTIAL_SNAP_DIR"/file.* 2>/dev/null || true
+      fi
       ;;
   esac
 fi
 exec "$FM_PARTIAL_ORIG_ORCA" "$@"
 SH
-  chmod +x "$dir2/fakebin/orca-ide"
-  ln -sf orca-ide "$dir2/fakebin/orca"
-  out2=$(env PATH="$dir2/fakebin:$PATH" FM_HOME="$dir2/home" FM_FAKE_DIR="$dir2/fake" \
-    FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_FAIL_LAUNCH=1 \
-    FM_PARTIAL_ORIG_ORCA="$dir2/fakebin/orca-ide-real" \
-    FM_PARTIAL_SNAP_DIR="$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" \
-    FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
-    bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc2=$?
-  chmod -R u+rwX "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" 2>/dev/null || true
-  if [ "$rc2" -eq 0 ]; then
+    chmod +x "$dir2/fakebin/orca-ide"
+    ln -sf orca-ide "$dir2/fakebin/orca"
+    out2=$(env PATH="$dir2/fakebin:$PATH" HOME="$dir2/user-home" CLAUDE_CONFIG_DIR="$dir2/user-home/.claude" \
+      FM_HOME="$dir2/home" FM_FAKE_DIR="$dir2/fake" \
+      FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_FAIL_LAUNCH=1 \
+      FM_PARTIAL_BREAK_MODE="$break_mode" \
+      FM_PARTIAL_ORIG_ORCA="$dir2/fakebin/orca-ide-real" \
+      FM_PARTIAL_SNAP_DIR="$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" \
+      FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
+      bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc2=$?
+    chmod -R u+rwX "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" 2>/dev/null || true
+    if [ "$rc2" -eq 0 ]; then
+      cleanup_orca_secondmate_fixture "$dir2"
+      fail "partial rollback failure ($break_mode) must fail loudly: $out2"
+    fi
+    assert_grep 'rollback=partial-restore-failed' "$dir2/home/state/signal-pm.control-relaunch" \
+      "partial rollback failure ($break_mode) must be recorded in the relaunch journal"
+    [ -d "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" ] || {
+      cleanup_orca_secondmate_fixture "$dir2"
+      fail "partial rollback failure ($break_mode) must retain its recovery snapshot directory"
+    }
     cleanup_orca_secondmate_fixture "$dir2"
-    fail "partial rollback failure must fail loudly: $out2"
-  fi
-  assert_grep 'rollback=partial-restore-failed' "$dir2/home/state/signal-pm.control-relaunch" \
-    "partial rollback failure must be recorded in the relaunch journal"
-  [ -d "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" ] || {
-    cleanup_orca_secondmate_fixture "$dir2"
-    fail "partial rollback failure must retain its recovery snapshot directory"
-  }
-  cleanup_orca_secondmate_fixture "$dir2"
+  done
   pass "T21 failed replacement rolls back cleanly, keeps the live old Orca seat untouched, and surfaces partial rollback failures"
 }
 
@@ -2020,7 +2032,8 @@ test_local_orca_secondmate_restart_split_tab_and_retire_failure_safety() {
   printf 'tab-shared' > "$dir/fake/terms/term_signalscreens.tab"
   arm_answer "$dir" signal-pm
 
-  out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+  out=$(HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+    FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
     FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
     run_restart "$dir" signal-pm); rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -2065,7 +2078,8 @@ test_local_orca_secondmate_restart_split_tab_and_retire_failure_safety() {
   } > "$dir/home/state/signal-pm.meta"
   make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" shell-surviving
 
-  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+  out=$(env PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+    FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_IGNORE_EXIT=1 \
     FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=0.2 FM_CONTROL_LAUNCH_WAIT=5 \
     bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc=$?
@@ -2122,7 +2136,8 @@ test_local_orca_secondmate_non_claude_and_direct_spawn_refusal() {
 
   # Direct fm-spawn --relaunch without fm-control must STILL refuse a live seat,
   # even if FM_CONTROL_ORCA_REPLACE_LIVE=1 is set in the environment.
-  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+  out=$(env PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+    FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_CONTROL_ORCA_REPLACE_LIVE=1 \
     FM_FAKE_ORCA_HARNESS=pi \
     bash "$ROOT/bin/fm-spawn.sh" pi-mate --relaunch 2>&1); rc=$?
@@ -2137,7 +2152,8 @@ test_local_orca_secondmate_non_claude_and_direct_spawn_refusal() {
   fi
 
   # Now run through fm-control.sh relaunch for non-Claude (pi) harness.
-  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+  out=$(env PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" CLAUDE_CONFIG_DIR="$dir/user-home/.claude" \
+    FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_HARNESS=pi \
     FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
     bash "$ROOT/bin/fm-control.sh" pi-mate relaunch 2>&1); rc=$?
