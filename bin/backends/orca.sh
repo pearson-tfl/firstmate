@@ -395,6 +395,91 @@ fm_backend_orca_close_empty() {  # <handle> <worktree-id> <path> [create-record]
   fm_backend_orca_empty_shell "$@"
 }
 
+# Close ONLY a superseded terminal that Firstmate itself just replaced and
+# proved agent-free (or already exited). Never touches another handle, refuses
+# when the old handle still shows a live/unverified agent or matches the
+# replacement handle, uses `--tab` only when replace-close-mode proves the old
+# handle is the sole pane in its tab (falling back to pane-only close on a
+# split/mixed tab so sibling panes such as companion tabs stay open), and
+# proves removal before returning.
+fm_backend_orca_close_replaced_terminal() {  # <old-handle> <worktree-id> <path> <new-handle>
+  local old=${1:-} worktree_id=${2:-} path=${3:-} new=${4:-}
+  local checker state out mode_line tab_id='' close_out close_rc=0 i reason='' list_out dir
+  local -a close_args=(terminal close --terminal "$old")
+  local -a absent_args=("$old")
+  checker="${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py"
+  if [[ ! "$old" =~ ^term[_-][A-Za-z0-9_-]+$ ]] || [ -z "$worktree_id" ] || [ -z "$path" ]; then
+    echo "error: refusing to close unverified Orca terminal handle '${old:-none}'" >&2
+    return 1
+  fi
+  if [ -n "$new" ] && [ "$old" = "$new" ]; then
+    echo "error: refusing to close Orca terminal $old because it matches the replacement handle" >&2
+    return 1
+  fi
+  fm_backend_orca_tool_check || return 1
+  state=$(FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1 fm_backend_orca_agent_state "$old")
+  case "$state" in
+    dead|missing) ;;
+    *)
+      echo "error: refusing to close superseded Orca terminal $old while its agent state reads '$state'" >&2
+      return 1
+      ;;
+  esac
+  out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --include-visual-layouts --json 2>/dev/null) || {
+    echo "error: could not list Orca terminals in workspace $worktree_id before closing $old" >&2
+    return 1
+  }
+  mode_line=$(printf '%s' "$out" | python3 "$checker" replace-close-mode "$old" "$worktree_id" "$path" 2>/dev/null) || {
+    echo "error: refusing to close Orca terminal $old: placement in workspace $worktree_id could not be proven" >&2
+    return 1
+  }
+  case "$mode_line" in
+    absent)
+      if reason=$(fm_backend_orca_terminal_closed "$old"); then
+        dir=$(fm_backend_orca_scrollback_dir "$old") && rm -rf -- "$dir"
+        fm_backend_orca_alert_clear empty "$old" || true
+        return 0
+      fi
+      echo "error: Orca terminal $old is absent from workspace listing but closure was not proven: $reason" >&2
+      return 1
+      ;;
+    tab$'\t'*)
+      tab_id=${mode_line#*$'\t'}
+      close_args+=(--tab)
+      absent_args+=("$tab_id")
+      ;;
+    pane)
+      ;;
+    *)
+      echo "error: unrecognized Orca close mode for $old" >&2
+      return 1
+      ;;
+  esac
+  close_out=$(fm_backend_orca_cli "${close_args[@]}" --json 2>/dev/null) || close_rc=$?
+  if ! printf '%s' "$close_out" | node -e '
+let d;
+try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (err) { process.exit(1); }
+if (d && d.ok === true) process.exit(0);
+if (d && d.ok === false && d.error && d.error.code === "terminal_handle_stale") process.exit(0);
+process.exit(1);
+' 2>/dev/null; then
+    echo "error: orca terminal close failed for superseded terminal $old (rc=$close_rc)" >&2
+    return 1
+  fi
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if reason=$(fm_backend_orca_terminal_closed "$old") \
+      && list_out=$(fm_backend_orca_cli terminal list --worktree "id:$worktree_id" --include-visual-layouts --json 2>/dev/null) \
+      && printf '%s' "$list_out" | python3 "$checker" replace-tab-absent "${absent_args[@]}" >/dev/null 2>&1; then
+      dir=$(fm_backend_orca_scrollback_dir "$old") && rm -rf -- "$dir"
+      fm_backend_orca_alert_clear empty "$old" || true
+      return 0
+    fi
+    [ "$i" = 10 ] || sleep 0.2
+  done
+  echo "error: superseded Orca terminal $old did not close cleanly: ${reason:-still listed in Orca}" >&2
+  return 1
+}
+
 # Namespace removal can close terminals too. Only a complete, empty inventory
 # permits it; even a disconnected terminal prevents abort-time removal.
 fm_backend_orca_workspace_empty() {  # <worktree-id>
@@ -1259,7 +1344,7 @@ fm_backend_orca_local_shell_only_in() {  # <dir>
 # unreadable tree stays unverified; absence from the agent listing alone is no
 # proof.
 fm_backend_orca_agent_state() {  # <terminal-id>
-  local out dir tree
+  local out dir tree=''
   case "$(fm_backend_orca_agent_probe "$1")" in
     missing) printf 'missing' ;;
     unreadable) printf 'unreadable' ;;
@@ -1269,14 +1354,18 @@ fm_backend_orca_agent_state() {  # <terminal-id>
       if [ -n "$dir" ] && [ -n "${FM_BACKEND_ORCA_PROCESS_RECORD:-}" ] \
         && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" root-shell "$1" "$dir" "$FM_BACKEND_ORCA_PROCESS_RECORD" >/dev/null 2>&1; then
         printf 'dead'
-      elif [ -n "$dir" ] && fm_backend_orca_local_agent_in "$dir"; then
-        printf 'alive'
       elif [ -n "${dir:-}" ] && [ -n "${FM_BACKEND_ORCA_SHELL_RECORD:-}" ] \
         && python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" idle-shell "$1" "$dir" "$FM_BACKEND_ORCA_SHELL_RECORD" >/dev/null 2>&1; then
         printf 'dead'
+      elif [ -n "${dir:-}" ] && fm_backend_orca_handle_agent_live "$1"; then
+        printf 'alive'
       elif [ -n "${dir:-}" ] \
         && tree=$(python3 "${BASH_SOURCE[0]%/*}/../fm-orca-agent-check.py" tree "$1" "$dir" 2>/dev/null); then
         printf 'dead'
+      elif [ "${FM_BACKEND_ORCA_EXACT_HANDLE_ONLY:-0}" = 1 ]; then
+        printf 'unverified'
+      elif [ -n "$dir" ] && fm_backend_orca_local_agent_in "$dir"; then
+        printf 'alive'
       elif [ -n "${dir:-}" ] && [ "${tree:-}" = empty ] \
         && fm_backend_orca_local_shell_only_in "$dir"; then
         printf 'dead'

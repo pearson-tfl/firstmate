@@ -141,6 +141,7 @@ Keep the backup until recovery is complete; it is not a prompt to submit.
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Stop the old agent** through the `exit` verb, with its postcondition.
+   A live local `kind=secondmate` fresh `relaunch` on Orca reverses steps 4 and 5: it mints a cooperative session-lock receipt on the seat home, opens and confirms the replacement terminal in the seat's existing Orca workspace first, and exits and closes only the superseded terminal afterward (rolling back the record, sidecars, wiring, and lock if replacement fails before confirmation, and leaving companion tabs untouched).
 5. **Launch the replacement** through its single owner, `bin/fm-spawn.sh --relaunch`, which reuses the recorded worktree instead of creating one, adopts the recorded endpoint when it still exists, clears the previous harness's per-task wiring, and arms a fresh busy generation.
    When the recorded endpoint is [proven gone](#reclaiming-a-task-whose-endpoint-is-gone) rather than merely idle or unreachable, the launch owner creates one fresh endpoint in that same worktree and republishes the binding.
 6. **Preserve runtime-bound status authority where supported.**
@@ -246,7 +247,7 @@ The worktree and the task's records are unaffected either way.
 - An ambiguous or unreadable endpoint state refuses.
   Only a positively classified state acts; a Rex `unreadable` acts only once the absence proof above settles it.
 - `exit`'s composer-empty check, above, is itself a fail-closed boundary that `relaunch` inherits by stopping the old agent through `exit`.
-- `fm-spawn --relaunch` independently refuses unless the endpoint is positively agent-free - either a `dead` endpoint that survives, or a Herdr, Rex, or Orca endpoint proven gone by the absence proof above - so a replacement can never join a live agent.
+- `fm-spawn --relaunch` independently refuses unless the endpoint is positively agent-free - either a `dead` endpoint that survives, or a Herdr, Rex, or Orca endpoint proven gone by the absence proof above - so a replacement can never join a live agent; the only exception is an `fm-control`-owned live Orca secondmate replace-before-exit transaction (carrying the delegated control lock), where `fm-control` retires and closes the old terminal once the replacement is proven alive.
   An `alive`, `ambiguous`, or `unreadable` verdict all refuse (a Rex `unreadable` after the absence proof cannot settle it), and so does any endpoint whose absence is not provable, which on tmux is every `missing`; absence is claimed only from positive evidence of it.
   It also requires the shell to be in the recorded worktree: every backend but Orca (which owns its own task worktree with no current-path probe) gets one explicit `cd` to the recorded path, then a pre-launch path read that refuses before any harness starts unless it confirms the endpoint is sitting in the recorded copy.
 

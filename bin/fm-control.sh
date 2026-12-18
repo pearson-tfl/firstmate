@@ -554,11 +554,18 @@ fi
 
 # --- shared helpers ---------------------------------------------------------
 
+BUSY_VERDICT_ORCA_NATIVE_ONLY=0
+RETIRE_BUSY_SKIP=0
+
 agent_state() {
   fm_backend_agent_state "$BACKEND" "$T"
 }
 
 busy_verdict() {
+  if [ "${BUSY_VERDICT_ORCA_NATIVE_ONLY:-0}" = 1 ] && [ "$BACKEND" = orca ]; then
+    fm_backend_orca_busy_state "$T"
+    return 0
+  fi
   fm_busy_classify_meta "$META" "$ID" "$STATE"
 }
 
@@ -974,6 +981,7 @@ clear_retired_meta_busy_gen() {  # <gen>
 }
 
 retire_busy_incarnation() {
+  [ "${RETIRE_BUSY_SKIP:-0}" != 1 ] || return 0
   local gen=
   if [ -f "$STATE/$ID.busy-gen" ]; then
     gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
@@ -1214,6 +1222,18 @@ RELAUNCH_POSTCONDITIONS_CONFIRMED=0
 RELAUNCH_MISMATCH_LIVE=0
 RELAUNCH_TX=
 RELAUNCH_BRIEF=
+ORCA_REPLACE_LIVE=0
+ORCA_REPLACE_OLD_T=
+ORCA_REPLACE_OLD_WORKTREE_ID=
+ORCA_REPLACE_OLD_HARNESS=
+ORCA_REPLACE_OLD_OPENCODE_MAJOR=
+ORCA_REPLACE_NEW_T=
+ORCA_REPLACE_PRIOR_DIR=
+ORCA_REPLACE_OLD_PROCESS_RECORD=
+ORCA_REPLACE_OLD_SHELL_RECORD=
+ORCA_REPLACE_LOCK_RECEIPT=
+ORCA_REPLACE_LOCK_MINTED=0
+ORCA_CLOSE_EXITED_OLD=0
 PRIOR_HARNESS=$HARNESS
 PRIOR_RECORDED_HARNESS=$RECORDED_HARNESS
 CONFIG_HARNESS=
@@ -1303,6 +1323,23 @@ relaunch_rollback() {
           echo "error: relaunch of $ID failed while stopping the old agent and its state is '$state', so it was not proven stopped; its original instructions were restored and the durable record was retained for recovery" >&2
           ;;
       esac
+      ;;
+    replacing)
+      if [ "$RELAUNCH_MISMATCH_LIVE" = 1 ]; then
+        printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line not-stopped)")" >>"$STATE/$ID.status" || true
+      fi
+      orca_replace_restore_prior || true
+      if [ "$RELAUNCH_MISMATCH_LIVE" = 1 ]; then
+        journal_write "failed:replacing" "rollback=prior-seat-preserved-mismatched-replacement-not-stopped" "old_endpoint=$ORCA_REPLACE_OLD_T" "new_endpoint=$ORCA_REPLACE_NEW_T" || true
+        echo "error: mismatched replacement for $ID on $ORCA_REPLACE_NEW_T could not be proven stopped; prior seat on $ORCA_REPLACE_OLD_T was left running and its record was restored" >&2
+      else
+        journal_write "failed:replacing" "rollback=prior-seat-preserved" "old_endpoint=$ORCA_REPLACE_OLD_T" || true
+        echo "error: replacement for $ID failed before confirmation; prior seat on $ORCA_REPLACE_OLD_T was left running and its record was restored" >&2
+      fi
+      ;;
+    retiring-old)
+      journal_write "failed:retiring-old" "rollback=none-new-agent-confirmed" "old_endpoint=$ORCA_REPLACE_OLD_T" "new_endpoint=$ORCA_REPLACE_NEW_T" || true
+      echo "error: replacement for $ID is running on $ORCA_REPLACE_NEW_T and its published record was kept, but superseded Orca terminal $ORCA_REPLACE_OLD_T did not retire cleanly; inspect and close $ORCA_REPLACE_OLD_T" >&2
       ;;
     exited|launching)
       rebind_failed_resume_orca_terminal || true
@@ -1990,8 +2027,210 @@ move_session_census() {
     || die "session $RESUME_SESSION_ID of $ID runs in $count live processes ($(printf '%s' "$pids" | tr '\n' ' ')) $2; refusing to start a second live copy on $MOVE_BACKEND"
 }
 
+# --- Orca live secondmate replace-before-exit helpers -----------------------
+
+# Snapshot prior sidecars, harness wiring, and the old terminal's root process
+# identity before opening the replacement terminal, so a failed replacement
+# restores the old seat byte-exact and post-confirmation exit proves the old
+# terminal dead even after fm-spawn overwrote state/<id>.orca-process.json.
+orca_replace_snapshot_file() {  # <abs-path>
+  local path=$1 idx
+  [ -n "$path" ] || return 0
+  if [ -f "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" ] \
+    && awk -F'\t' -v p="$path" '$3 == p { found = 1 } END { exit !found }' "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv"; then
+    return 0
+  fi
+  ORCA_REPLACE_SNAP_IDX=$((ORCA_REPLACE_SNAP_IDX + 1))
+  idx=$ORCA_REPLACE_SNAP_IDX
+  if [ -f "$path" ] && [ ! -L "$path" ]; then
+    cp -p "$path" "$ORCA_REPLACE_PRIOR_DIR/file.$idx" || return 1
+    printf '%s\t1\t%s\n' "$idx" "$path" >> "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" || return 1
+  elif [ ! -e "$path" ] && [ ! -L "$path" ]; then
+    printf '%s\t0\t%s\n' "$idx" "$path" >> "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" || return 1
+  fi
+}
+
+orca_replace_snapshot_prior() {
+  local p token_path token auth_path
+  ORCA_REPLACE_PRIOR_DIR="$JOURNAL.orca-replace-prior"
+  ORCA_REPLACE_SNAP_IDX=0
+  rm -rf -- "$ORCA_REPLACE_PRIOR_DIR" 2>/dev/null || true
+  (umask 077 && mkdir -p "$ORCA_REPLACE_PRIOR_DIR/home-lock") \
+    || die "could not create replacement rollback snapshot directory for $ID"
+  : > "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" \
+    || die "could not initialize replacement rollback manifest for $ID"
+  for p in "$STATE/$ID.orca-process.json" "$STATE/$ID.orca-shell.json" \
+    "$STATE/$ID.busy-gen" "$STATE/$ID.busy-state" "$STATE/$ID.launch-readback.json"; do
+    orca_replace_snapshot_file "$p" \
+      || die "could not preserve $p before launching replacement for $ID"
+  done
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    orca_replace_snapshot_file "$p" \
+      || die "could not preserve harness wiring $p before launching replacement for $ID"
+  done <<EOF
+$(fm_control_harness_wiring_paths "$PRIOR_HARNESS" "$WT" "$STATE" "$ID" "$KIND")
+$(fm_control_harness_wiring_paths "$TARGET_HARNESS" "$WT" "$STATE" "$ID" "$KIND")
+EOF
+  token_path=$(fm_control_harness_turnend_token_path "$PRIOR_HARNESS" "$STATE" "$ID") || token_path=
+  if [ -n "$token_path" ] && [ -f "$token_path" ]; then
+    IFS= read -r token < "$token_path" || token=
+    auth_path=$(fm_control_harness_turnend_auth_path "$PRIOR_HARNESS" "$token") || auth_path=
+    [ -z "$auth_path" ] || orca_replace_snapshot_file "$auth_path" || true
+  fi
+  ORCA_REPLACE_OLD_PROCESS_RECORD=
+  if [ -f "$STATE/$ID.orca-process.json" ] \
+    && python3 "$SCRIPT_DIR/fm-orca-agent-check.py" root-fields "$STATE/$ID.orca-process.json" "$ORCA_REPLACE_OLD_T" >/dev/null 2>&1; then
+    cp -p "$STATE/$ID.orca-process.json" "$ORCA_REPLACE_PRIOR_DIR/old-orca-process.json" \
+      || die "could not copy prior Orca process record for $ID"
+    ORCA_REPLACE_OLD_PROCESS_RECORD="$ORCA_REPLACE_PRIOR_DIR/old-orca-process.json"
+  elif FM_BACKEND_ORCA_FIRST_TERMINAL_WAIT_S=0 python3 "$SCRIPT_DIR/fm-orca-agent-check.py" \
+    handle-root "$ORCA_REPLACE_PRIOR_DIR/old-orca-process.json" "$ORCA_REPLACE_OLD_T" "$WT" >/dev/null 2>&1; then
+    ORCA_REPLACE_OLD_PROCESS_RECORD="$ORCA_REPLACE_PRIOR_DIR/old-orca-process.json"
+  fi
+  ORCA_REPLACE_OLD_SHELL_RECORD=
+  if [ -f "$STATE/$ID.orca-shell.json" ]; then
+    cp -p "$STATE/$ID.orca-shell.json" "$ORCA_REPLACE_PRIOR_DIR/old-orca-shell.json" \
+      || die "could not copy prior Orca shell record for $ID"
+    ORCA_REPLACE_OLD_SHELL_RECORD="$ORCA_REPLACE_PRIOR_DIR/old-orca-shell.json"
+  fi
+}
+
+# Mint a cooperative lock receipt on the secondmate home BEFORE launching the
+# replacement so the replacement passes fm-lock.sh while the old seat is still
+# alive, while fencing the old seat out of re-acquiring the lock.
+orca_replace_mint_home_lock() {
+  local home_state="$WT/state" f recorded identity cur_receipt receipt
+  if [ -e "$home_state/.helm" ] || [ -L "$home_state/.helm" ]; then
+    die "secondmate $ID's home $WT is helm-managed; refusing Orca live replacement before helm release"
+  fi
+  for f in .lock .lock-session .lock-receipt .lock-released; do
+    if [ -f "$home_state/$f" ] && [ ! -L "$home_state/$f" ]; then
+      cp -p "$home_state/$f" "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" \
+        || die "could not snapshot $home_state/$f before launching replacement for $ID"
+      printf '1' > "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present"
+    elif [ ! -e "$home_state/$f" ] && [ ! -L "$home_state/$f" ]; then
+      printf '0' > "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present"
+    else
+      die "secondmate $ID's lock path $home_state/$f is not a regular file; refusing replacement"
+    fi
+  done
+  if [ ! -e "$home_state/.lock" ] && [ ! -L "$home_state/.lock" ]; then
+    receipt=$(FM_HOME="$WT" FM_STATE_OVERRIDE="$home_state" FM_LOCK_HOLDER="$ID" \
+      "$SCRIPT_DIR/fm-lock.sh" reserve --absent-only 2>/dev/null) \
+      || die "could not reserve secondmate $ID's session lock for replacement"
+  else
+    recorded=$(cat "$home_state/.lock" 2>/dev/null) || recorded=
+    if [ "$recorded" != "holder:$ID" ]; then
+      die "secondmate $ID's session lock at $home_state/.lock is held by '${recorded:-unknown}', not holder:$ID; refusing replacement"
+    fi
+    if [ ! -e "$home_state/.lock-receipt" ] && [ ! -L "$home_state/.lock-receipt" ]; then
+      identity=$(python3 - "$home_state/.lock" <<'PY'
+import os, sys
+s = os.lstat(sys.argv[1])
+print(f"{s.st_dev}:{s.st_ino}:{s.st_ctime_ns}:{s.st_mtime_ns}:{s.st_size}")
+PY
+) || die "could not stat secondmate $ID's session lock at $home_state/.lock"
+      receipt=$(FM_HOME="$WT" FM_STATE_OVERRIDE="$home_state" FM_LOCK_HOLDER="$ID" \
+        "$SCRIPT_DIR/fm-lock.sh" handoff-legacy --expect-file "$identity" 2>/dev/null) \
+        || die "could not hand off secondmate $ID's legacy session lock for replacement"
+    else
+      cur_receipt=$(cat "$home_state/.lock-receipt" 2>/dev/null) || cur_receipt=
+      if [[ ! "$cur_receipt" =~ ^v1:[0-9a-f]{32}$ ]]; then
+        die "secondmate $ID's session lock receipt at $home_state/.lock-receipt is malformed; refusing replacement"
+      fi
+      receipt=$(FM_HOME="$WT" FM_STATE_OVERRIDE="$home_state" FM_LOCK_HOLDER="$ID" \
+        FM_LOCK_RECEIPT="$cur_receipt" "$SCRIPT_DIR/fm-lock.sh" handoff-receipt 2>/dev/null) \
+        || die "could not rotate secondmate $ID's session lock receipt for replacement"
+    fi
+  fi
+  if [[ ! "$receipt" =~ ^v1:[0-9a-f]{32}$ ]]; then
+    die "secondmate $ID's lock handoff did not return a valid receipt"
+  fi
+  ORCA_REPLACE_LOCK_RECEIPT=$receipt
+  ORCA_REPLACE_LOCK_MINTED=1
+}
+
+orca_replace_restore_prior() {
+  local failed_new_h='' idx present path home_state="$WT/state" claim_lock f meta_lock tmp_meta
+  if [ "$RELAUNCH_MISMATCH_LIVE" != 1 ]; then
+    if [ -n "$ORCA_REPLACE_NEW_T" ] && [ "$ORCA_REPLACE_NEW_T" != "$ORCA_REPLACE_OLD_T" ]; then
+      failed_new_h=$ORCA_REPLACE_NEW_T
+    elif [ -f "$STATE/$ID.orca-process.json" ]; then
+      failed_new_h=$(python3 - "$STATE/$ID.orca-process.json" <<'PY' 2>/dev/null || true
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text())
+h = d.get('handle', '')
+if isinstance(h, str):
+    print(h)
+PY
+)
+      [ "$failed_new_h" != "$ORCA_REPLACE_OLD_T" ] || failed_new_h=
+    fi
+    if [ -n "$failed_new_h" ] && [ -n "$ORCA_REPLACE_OLD_WORKTREE_ID" ]; then
+      fm_backend_orca_close_replaced_terminal "$failed_new_h" "$ORCA_REPLACE_OLD_WORKTREE_ID" "$WT" "$ORCA_REPLACE_OLD_T" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -f "$META_PRIOR" ]; then
+    if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
+      # shellcheck source=bin/fm-tasks-axi-lib.sh
+      . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+      # shellcheck source=bin/fm-backlog-transition-lib.sh
+      . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+    fi
+    if meta_lock=$(fm_meta_lock_path "$META" 2>/dev/null); then
+      fm_lock_acquire_wait "$meta_lock"
+      if tmp_meta=$(mktemp "$STATE/.$ID.meta.restore.XXXXXX" 2>/dev/null); then
+        if cp -p "$META_PRIOR" "$tmp_meta" 2>/dev/null; then
+          fm_backlog_atomic_transition publish "$tmp_meta" "$META" "task record" "$STATE" >/dev/null 2>&1 || rm -f -- "$tmp_meta"
+        else
+          rm -f -- "$tmp_meta"
+        fi
+      fi
+      fm_lock_release "$meta_lock" || true
+    fi
+  fi
+  if [ -n "$ORCA_REPLACE_PRIOR_DIR" ] && [ -f "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv" ]; then
+    while IFS=$'\t' read -r idx present path; do
+      [ -n "$path" ] || continue
+      if [ "$present" = 1 ] && [ -f "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ]; then
+        mkdir -p "$(dirname "$path")" 2>/dev/null || true
+        cp -p "$ORCA_REPLACE_PRIOR_DIR/file.$idx" "$path" 2>/dev/null || true
+      elif [ "$present" = 0 ]; then
+        rm -f -- "$path" 2>/dev/null || true
+      fi
+    done < "$ORCA_REPLACE_PRIOR_DIR/manifest.tsv"
+  fi
+  if [ "$ORCA_REPLACE_LOCK_MINTED" = 1 ] && [ -d "$ORCA_REPLACE_PRIOR_DIR/home-lock" ]; then
+    claim_lock="$home_state/.lock.acquire"
+    fm_lock_acquire_wait "$claim_lock"
+    for f in .lock-receipt .lock-session .lock-released .lock; do
+      if [ -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" ]; then
+        present=$(cat "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f.present" 2>/dev/null || printf 0)
+        if [ "$present" = 1 ] && [ -f "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" ]; then
+          cp -p "$ORCA_REPLACE_PRIOR_DIR/home-lock/$f" "$home_state/$f" 2>/dev/null || true
+        elif [ "$present" = 0 ]; then
+          rm -f -- "$home_state/$f" 2>/dev/null || true
+        fi
+      fi
+    done
+    fm_lock_release "$claim_lock" || true
+    ORCA_REPLACE_LOCK_MINTED=0
+  fi
+  T=$ORCA_REPLACE_OLD_T
+  HARNESS=$ORCA_REPLACE_OLD_HARNESS
+  OPENCODE_MAJOR=$ORCA_REPLACE_OLD_OPENCODE_MAJOR
+  FM_COMPOSER_HARNESS=$ORCA_REPLACE_OLD_HARNESS
+  export FM_BACKEND_ORCA_PROCESS_RECORD="$STATE/$ID.orca-process.json"
+  FM_BACKEND_ORCA_SHELL_RECORD="$STATE/$ID.orca-shell.json"
+  FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=0
+  BUSY_VERDICT_ORCA_NATIVE_ONLY=0
+  RETIRE_BUSY_SKIP=0
+  [ -z "$ORCA_REPLACE_PRIOR_DIR" ] || rm -rf -- "$ORCA_REPLACE_PRIOR_DIR" 2>/dev/null || true
+}
+
 do_relaunch() {
-  local exit_result state note_line elapsed
+  local exit_result state note_line elapsed old_initial_state new_proc_rec new_shell_rec
   local RELAUNCH_BG_FIELD=
   local -a spawn_args
 
@@ -2083,6 +2322,154 @@ do_relaunch() {
     [ -z "$MOVE_FROM" ] || note_line="$note_line"$'\n'"move_from=$MOVE_FROM"
   fi
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
+
+  ORCA_REPLACE_LIVE=0
+  ORCA_CLOSE_EXITED_OLD=0
+  ORCA_REPLACE_OLD_T=$T
+  ORCA_REPLACE_OLD_WORKTREE_ID=
+  ORCA_REPLACE_OLD_HARNESS=$HARNESS
+  ORCA_REPLACE_OLD_OPENCODE_MAJOR=$OPENCODE_MAJOR
+  ORCA_REPLACE_NEW_T=
+  ORCA_REPLACE_LOCK_RECEIPT=
+  ORCA_REPLACE_LOCK_MINTED=0
+  if [ "$BACKEND" = orca ] && [ "$KIND" = secondmate ] && [ "$RESUME" = 0 ] \
+    && [ -z "$MOVE_BACKEND" ] && [ -z "$ACCOUNT_NUMBER" ] && [ -z "$ORCA_RESTORE_SHELL" ]; then
+    ORCA_REPLACE_OLD_WORKTREE_ID=$(fm_meta_get "$META" orca_worktree_id)
+    old_initial_state=$(agent_state)
+    if [ "$old_initial_state" = alive ]; then
+      ORCA_REPLACE_LIVE=1
+    elif [ "$old_initial_state" = missing ]; then
+      ORCA_CLOSE_EXITED_OLD=1
+    fi
+  fi
+
+  if [ "$ORCA_REPLACE_LIVE" = 1 ]; then
+    # Live Orca secondmate restart: launch and prove the replacement in the
+    # same Orca workspace FIRST (keeping its sidebar slot), then exit and close
+    # ONLY the superseded terminal. A failed replacement leaves the old seat
+    # alive and untouched.
+    orca_replace_snapshot_prior
+    orca_replace_mint_home_lock
+    RELAUNCH_TX="${BASHPID:-$$}.$(date -u +%Y%m%dT%H%M%SZ).$RANDOM"
+    journal_write replacing "${CHECKPOINT_LINES[@]}" "$note_line" "old_endpoint=$ORCA_REPLACE_OLD_T"
+    if FM_CONTROL_LOCK_OWNER="$CONTROL_LOCK_DELEGATED" \
+        FM_CONTROL_ORCA_REPLACE_LIVE=1 \
+        FM_CONTROL_SECONDMATE_LOCK_RECEIPT="$ORCA_REPLACE_LOCK_RECEIPT" \
+        FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+        "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
+      RELAUNCH_META_PUBLISHED=1
+      if fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
+         && [ -n "$FM_BACKEND_VALIDATED_TARGET" ]; then
+        T=$FM_BACKEND_VALIDATED_TARGET
+        BACKEND=$FM_BACKEND_VALIDATED_BACKEND
+        ORCA_REPLACE_NEW_T=$T
+      else
+        die "the replacement agent for $ID was launched, but task $ID's republished record no longer passes endpoint validation; restoring prior seat $ORCA_REPLACE_OLD_T"
+      fi
+      [ "$ORCA_REPLACE_NEW_T" != "$ORCA_REPLACE_OLD_T" ] \
+        || die "the replacement for $ID reused old Orca terminal $ORCA_REPLACE_OLD_T instead of opening a fresh replacement terminal"
+    else
+      spawn_result=$?
+      [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
+        || RELAUNCH_META_PUBLISHED=1
+      if [ "$spawn_result" -eq 76 ] && [ "$RELAUNCH_META_PUBLISHED" = 1 ]; then
+        RELAUNCH_MISMATCH_LIVE=1
+        if fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
+           && [ -n "$FM_BACKEND_VALIDATED_TARGET" ] \
+           && [ "$FM_BACKEND_VALIDATED_TARGET" != "$ORCA_REPLACE_OLD_T" ]; then
+          T=$FM_BACKEND_VALIDATED_TARGET
+          BACKEND=$FM_BACKEND_VALIDATED_BACKEND
+          ORCA_REPLACE_NEW_T=$T
+          HARNESS=$(fm_control_harness_family "$TARGET_HARNESS") || exit 1
+          # shellcheck disable=SC2034 # Consumed by the sourced composer classifier.
+          FM_COMPOSER_HARNESS=$HARNESS
+          if (RETIRE_BUSY_SKIP=1 BUSY_VERDICT_ORCA_NATIVE_ONLY=1 FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1 do_exit >/dev/null); then
+            RELAUNCH_MISMATCH_LIVE=0
+            printf '%s\n' "$(status_stamp_line "$(fm_control_launch_mismatch_line stopped)")" >>"$STATE/$ID.status"
+          else
+            die "the mismatched replacement for $ID could not be proven stopped on $ORCA_REPLACE_NEW_T"
+          fi
+        else
+          die "mismatched replacement endpoint could not be validated; inspect $META"
+        fi
+      fi
+      die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
+    fi
+
+    # Prove the replacement is alive on its EXACT handle (never fooled by the
+    # still-running old seat in the same workspace folder).
+    state=$(FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1 wait_agent_state "$LAUNCH_WAIT" alive) || {
+      die "the replacement agent for $ID did not come up on $ORCA_REPLACE_NEW_T within ${LAUNCH_WAIT}s (endpoint reads '$state')"
+    }
+    case "$TARGET_HARNESS" in
+      claude|codex)
+        elapsed=0
+        while ! fm_backend_orca_exact_agent_state "$ORCA_REPLACE_NEW_T" "$TARGET_HARNESS" "$(fm_meta_get "$META" agent_session_id)" >/dev/null; do
+          awk -v e="$elapsed" -v t="$LAUNCH_WAIT" 'BEGIN{exit !(e < t)}' \
+            || die "replacement for $ID has no live agent on its exact handle/session ($ORCA_REPLACE_NEW_T)"
+          sleep "$POLL"
+          elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{print e + p}')
+        done
+        ;;
+    esac
+    RELAUNCH_AGENT_CONFIRMED=1
+
+    # Replacement is proven running; now exit and close ONLY the superseded terminal.
+    journal_write retiring-old "${CHECKPOINT_LINES[@]}" "$note_line" \
+      "old_endpoint=$ORCA_REPLACE_OLD_T" "new_endpoint=$ORCA_REPLACE_NEW_T"
+    new_proc_rec=${FM_BACKEND_ORCA_PROCESS_RECORD:-}
+    new_shell_rec=${FM_BACKEND_ORCA_SHELL_RECORD:-}
+    T=$ORCA_REPLACE_OLD_T
+    HARNESS=$ORCA_REPLACE_OLD_HARNESS
+    OPENCODE_MAJOR=$ORCA_REPLACE_OLD_OPENCODE_MAJOR
+    FM_COMPOSER_HARNESS=$ORCA_REPLACE_OLD_HARNESS
+    export FM_BACKEND_ORCA_PROCESS_RECORD=$ORCA_REPLACE_OLD_PROCESS_RECORD
+    FM_BACKEND_ORCA_SHELL_RECORD=$ORCA_REPLACE_OLD_SHELL_RECORD
+    FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1
+    BUSY_VERDICT_ORCA_NATIVE_ONLY=1
+    RETIRE_BUSY_SKIP=1
+    if ! exit_result=$(do_exit); then
+      T=$ORCA_REPLACE_NEW_T
+      HARNESS=$(fm_control_harness_family "$TARGET_HARNESS" 2>/dev/null || printf '%s' "$TARGET_HARNESS")
+      FM_COMPOSER_HARNESS=$HARNESS
+      export FM_BACKEND_ORCA_PROCESS_RECORD=$new_proc_rec
+      FM_BACKEND_ORCA_SHELL_RECORD=$new_shell_rec
+      FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=0
+      BUSY_VERDICT_ORCA_NATIVE_ONLY=0
+      RETIRE_BUSY_SKIP=0
+      die "replacement for $ID is running on $ORCA_REPLACE_NEW_T, but superseded terminal $ORCA_REPLACE_OLD_T could not be exited cleanly; inspect and close $ORCA_REPLACE_OLD_T"
+    fi
+    split_exit_result "$exit_result"
+    exit_result=$EXIT_KIND
+    RELAUNCH_BG_FIELD=$EXIT_BG_FIELD
+    if ! fm_backend_orca_close_replaced_terminal "$ORCA_REPLACE_OLD_T" "$ORCA_REPLACE_OLD_WORKTREE_ID" "$WT" "$ORCA_REPLACE_NEW_T"; then
+      T=$ORCA_REPLACE_NEW_T
+      HARNESS=$(fm_control_harness_family "$TARGET_HARNESS" 2>/dev/null || printf '%s' "$TARGET_HARNESS")
+      FM_COMPOSER_HARNESS=$HARNESS
+      export FM_BACKEND_ORCA_PROCESS_RECORD=$new_proc_rec
+      FM_BACKEND_ORCA_SHELL_RECORD=$new_shell_rec
+      FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=0
+      BUSY_VERDICT_ORCA_NATIVE_ONLY=0
+      RETIRE_BUSY_SKIP=0
+      die "replacement for $ID is running on $ORCA_REPLACE_NEW_T and superseded agent in $ORCA_REPLACE_OLD_T stopped, but $ORCA_REPLACE_OLD_T could not be closed cleanly; inspect and close $ORCA_REPLACE_OLD_T"
+    fi
+    T=$ORCA_REPLACE_NEW_T
+    HARNESS=$(fm_control_harness_family "$TARGET_HARNESS" 2>/dev/null || printf '%s' "$TARGET_HARNESS")
+    FM_COMPOSER_HARNESS=$HARNESS
+    export FM_BACKEND_ORCA_PROCESS_RECORD=$new_proc_rec
+    FM_BACKEND_ORCA_SHELL_RECORD=$new_shell_rec
+    FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=0
+    BUSY_VERDICT_ORCA_NATIVE_ONLY=0
+    RETIRE_BUSY_SKIP=0
+    rm -rf -- "$ORCA_REPLACE_PRIOR_DIR" 2>/dev/null || true
+    RELAUNCH_POSTCONDITIONS_CONFIRMED=1
+
+    journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" \
+      "exit_result=$exit_result" "old_endpoint=$ORCA_REPLACE_OLD_T" "new_endpoint=$ORCA_REPLACE_NEW_T"
+    RELAUNCH_ACTIVE=0
+    echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT$RELAUNCH_BG_FIELD"
+    return 0
+  fi
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
   # Propagate the stop refusal explicitly: never let a later journal write
@@ -2176,6 +2563,15 @@ do_relaunch() {
     esac
   fi
   RELAUNCH_AGENT_CONFIRMED=1
+  if [ "$ORCA_CLOSE_EXITED_OLD" = 1 ] && [ "$BACKEND" = orca ] \
+    && [ -n "$ORCA_REPLACE_OLD_T" ] && [ "$T" != "$ORCA_REPLACE_OLD_T" ] \
+    && [ -n "$ORCA_REPLACE_OLD_WORKTREE_ID" ]; then
+    ORCA_REPLACE_NEW_T=$T
+    journal_write retiring-old "${CHECKPOINT_LINES[@]}" "$note_line" \
+      "old_endpoint=$ORCA_REPLACE_OLD_T" "new_endpoint=$ORCA_REPLACE_NEW_T"
+    fm_backend_orca_close_replaced_terminal "$ORCA_REPLACE_OLD_T" "$ORCA_REPLACE_OLD_WORKTREE_ID" "$WT" "$ORCA_REPLACE_NEW_T" \
+      || die "replacement for $ID is running on $ORCA_REPLACE_NEW_T, but previously exited terminal $ORCA_REPLACE_OLD_T could not be closed cleanly; inspect and close $ORCA_REPLACE_OLD_T"
+  fi
   [ -z "$ACCOUNT_NUMBER" ] || account_verify
   RELAUNCH_POSTCONDITIONS_CONFIRMED=1
 

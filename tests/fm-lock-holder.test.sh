@@ -743,6 +743,96 @@ test_legacy_handoff_uses_existing_mutex_and_rejects_bad_arguments() {
   pass "legacy handoff shares the ordinary mutex and distinguishes busy, mismatch and usage errors"
 }
 
+test_receipt_handoff_rotates_claim_and_refuses_mismatch_unsafe_and_helm() {
+  local home r1 r2 before out kind
+  home=$(new_home receipt-handoff)
+  r1=$(reserve "$home")
+  out=$(in_claude_session "$home" sess-1 '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r1" 2>&1)
+  assert_contains "$out" "rc=0" "initial receipt adoption must succeed"
+  assert_equals sess-1 "$(cat "$home/state/.lock-session")" "session sidecar recorded before rotation"
+
+  # Valid rotation: prints fresh receipt, clears .lock-session, invalidates r1.
+  out=$(in_home "$home" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r1" 2>&1)
+  assert_contains "$out" "rc=0" "matching handoff-receipt must succeed: $out"
+  r2=${out%$'\nrc=0'}
+  [[ "$r2" =~ ^v1:[0-9a-f]{32}$ ]] || fail "handoff-receipt stdout must be one v1 receipt: $out"
+  [ "$r2" != "$r1" ] || fail "handoff-receipt must mint a fresh receipt"
+  [ ! -e "$home/state/.lock-session" ] || fail "handoff-receipt must clear old trusted session"
+  assert_equals "$r2" "$(cat "$home/state/.lock-receipt")" "handoff-receipt stores rotated receipt"
+  assert_equals "lock: held by pocock" "$(status_of "$home")" "holder stays claimed without gap"
+
+  # Old receipt is now refused; new receipt adopts cleanly.
+  out=$(in_claude_session "$home" sess-old '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r1" 2>&1)
+  assert_contains "$out" "rc=74" "superseded receipt must be refused"
+  out=$(in_claude_session "$home" sess-2 '"$LOCK_SH"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r2" 2>&1)
+  assert_contains "$out" "rc=0" "new receipt must adopt cleanly"
+
+  # Bad args / missing or malformed receipt -> 64.
+  before=$(snapshot "$home")
+  out=$(in_home "$home" '"$LOCK_SH" handoff-receipt extra; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r2" 2>&1)
+  assert_contains "$out" "rc=64" "extra arg must refuse with 64"
+  out=$(in_home "$home" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock 2>&1)
+  assert_contains "$out" "rc=64" "missing FM_LOCK_RECEIPT must refuse with 64"
+  out=$(in_home "$home" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT=bad 2>&1)
+  assert_contains "$out" "rc=64" "malformed FM_LOCK_RECEIPT must refuse with 64"
+  assert_equals "$before" "$(snapshot "$home")" "usage refusals change nothing"
+
+  # Busy claim mutex -> 75 without waiting.
+  hold_claim_mutex "$home" 0
+  out=$(in_home "$home" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$r2" 2>&1)
+  : > "$home/state/release-mutex"
+  wait "$MUTEX_HOLDER" || fail "mutex fixture failed"
+  assert_contains "$out" "rc=75" "busy mutex must refuse with 75"
+  assert_equals "$before" "$(snapshot "$home")" "busy refusal changes nothing"
+
+  # Mismatch, foreign holder, missing receipt, unsafe symlinks, and .helm -> 74.
+  for kind in wrong-receipt foreign missing-receipt receipt-symlink lock-symlink hardlink helm; do
+    local khome kr kbefore kout
+    khome=$(new_home "rh-$kind")
+    kr=$(reserve "$khome")
+    case "$kind" in
+      wrong-receipt)
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT=v1:00000000000000000000000000000000 2>&1)
+        ;;
+      foreign)
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=other FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+      missing-receipt)
+        rm -f "$khome/state/.lock-receipt"
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+      receipt-symlink)
+        mv "$khome/state/.lock-receipt" "$khome/rtarget"
+        ln -s "$khome/rtarget" "$khome/state/.lock-receipt"
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+      lock-symlink)
+        mv "$khome/state/.lock" "$khome/ltarget"
+        ln -s "$khome/ltarget" "$khome/state/.lock"
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+      hardlink)
+        ln "$khome/state/.lock-receipt" "$khome/ralias"
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+      helm)
+        : > "$khome/state/.helm"
+        kbefore=$(snapshot "$khome")
+        kout=$(in_home "$khome" '"$LOCK_SH" handoff-receipt; printf "rc=%s\n" "$?"' FM_LOCK_HOLDER=pocock FM_LOCK_RECEIPT="$kr" 2>&1)
+        ;;
+    esac
+    assert_contains "$kout" "rc=74" "handoff-receipt must refuse $kind with 74: $kout"
+    assert_equals "$kbefore" "$(snapshot "$khome")" "refused $kind handoff-receipt changes nothing"
+  done
+  pass "receipt handoff rotates claim cleanly and refuses mismatch, busy, usage, unsafe paths, and helm homes"
+}
+
 start_live_main() {  # <home> <ready-file> [extra args before --] [env assignments...]
   local pid
   pid=$(fm_start_live_py_claude "$PY_CLAUDE" "$@")
@@ -1628,6 +1718,7 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
 }
 
 fm_test_run \
+  test_receipt_handoff_rotates_claim_and_refuses_mismatch_unsafe_and_helm \
   test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactive_second_seat_refuses \
   test_uninspectable_unrelated_processes_do_not_block_lock_while_live_mains_still_refuse \
   test_process_group_cleanup_kills_term_ignoring_descendant_and_reports_survivors \

@@ -2725,6 +2725,12 @@ RELAUNCH_PRIOR_HARNESS=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
+# 1 only when fm-control owns a live Orca secondmate replace-before-exit
+# transaction: open a fresh terminal in the seat's Orca workspace first, and
+# let fm-control retire and close the superseded terminal once the replacement
+# is proven running.
+ORCA_REPLACE_LIVE=0
+SECONDMATE_LOCK_RECEIPT=
 if [ "$RELAUNCH" -eq 1 ]; then
   [ "${#POS[@]}" -eq 1 ] || {
     echo "error: --relaunch takes the task id only; its project or home comes from the task's own record" >&2
@@ -2810,13 +2816,30 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # owns that vocabulary). The proof itself lives in one place for the whole
   # control plane - fm_control_endpoint_absence_verdict - so `exit` and
   # `relaunch` cannot reach two different answers about one endpoint.
+  RELAUNCH_KIND=$(fm_meta_get "$RELAUNCH_META" kind)
+  [ -n "$RELAUNCH_KIND" ] || RELAUNCH_KIND=ship
+  if [ "$BACKEND" = orca ] && [ "$SPAWN_CONTROL_PARENT" -eq 1 ] \
+    && [ "${FM_CONTROL_ORCA_REPLACE_LIVE:-}" = 1 ] \
+    && [ "$RELAUNCH_KIND" = secondmate ] \
+    && [ "$RESUME_SESSION" -eq 0 ] && [ "$BACKEND_SET" -eq 0 ]; then
+    ORCA_REPLACE_LIVE=1
+    if [ -n "${FM_CONTROL_SECONDMATE_LOCK_RECEIPT:-}" ]; then
+      if [[ ! "$FM_CONTROL_SECONDMATE_LOCK_RECEIPT" =~ ^v1:[0-9a-f]{32}$ ]]; then
+        echo "error: invalid secondmate lock handoff receipt for $ID" >&2
+        exit 1
+      fi
+      SECONDMATE_LOCK_RECEIPT=$FM_CONTROL_SECONDMATE_LOCK_RECEIPT
+    fi
+  fi
   if [ "$BACKEND" = orca ]; then
     if [ "${FM_CONTROL_ORCA_PIN_GUARDED:-}" != 1 ]; then
       fm_backend_orca_pin_begin "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" "$ID"
       export FM_CONTROL_ORCA_PIN_GUARDED=1
     fi
-    fm_backend_orca_prune_empty "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" \
-      "$(fm_meta_get "$RELAUNCH_META" worktree)" "$RELAUNCH_TARGET" || true
+    if [ "$PREFLIGHT_SECONDMATE" -eq 0 ] && [ "$ORCA_REPLACE_LIVE" -eq 0 ]; then
+      fm_backend_orca_prune_empty "$(fm_meta_get "$RELAUNCH_META" orca_worktree_id)" \
+        "$(fm_meta_get "$RELAUNCH_META" worktree)" "$RELAUNCH_TARGET" || true
+    fi
   fi
   RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
   if [ "$BACKEND" = orca ] && [ -n "${FM_CONTROL_ORCA_RESTORE:-}" ]; then
@@ -2844,13 +2867,19 @@ if [ "$RELAUNCH" -eq 1 ]; then
     esac
   fi
   case "$RELAUNCH_STATE" in
-    dead) ;;
+    dead)
+      [ "$ORCA_REPLACE_LIVE" -ne 1 ] || RELAUNCH_REBIND=1
+      ;;
     missing) RELAUNCH_REBIND=1 ;;
     alive)
-      [ "$PREFLIGHT_SECONDMATE" -eq 1 ] || {
+      if [ "$ORCA_REPLACE_LIVE" -eq 1 ]; then
+        RELAUNCH_REBIND=1
+      elif [ "$PREFLIGHT_SECONDMATE" -eq 1 ]; then
+        :
+      else
         echo "error: task $ID's endpoint reads 'alive'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh $ID exit)" >&2
         exit 1
-      }
+      fi
       ;;
     *)
       echo "error: task $ID's endpoint reads '$RELAUNCH_STATE'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh $ID exit)" >&2
@@ -2858,8 +2887,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
       ;;
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
-  KIND=$(fm_meta_get "$RELAUNCH_META" kind)
-  [ -n "$KIND" ] || KIND=ship
+  KIND=$RELAUNCH_KIND
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   LOADOUT_ROLE=$(fm_meta_get "$RELAUNCH_META" loadout)
@@ -6055,7 +6083,11 @@ EOF
         fm_backend_orca_pin_begin "$ORCA_WORKTREE_ID" "$ID"
       fi
       # Prune before create so a removable leftover cannot precede the seat.
-      fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$PROJ_ABS" '' || true
+      # Skip during live replace-before-exit: the superseded seat and any
+      # companion tabs stay untouched until fm-control retires only the old seat.
+      if [ "$ORCA_REPLACE_LIVE" -eq 0 ]; then
+        fm_backend_orca_prune_empty "$ORCA_WORKTREE_ID" "$PROJ_ABS" '' || true
+      fi
       ORCA_TERMINAL_ABORT_CLEANUP=1
       ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W" "$STATE/$ID.orca-process.json") || exit 1
       T=$ORCA_TERMINAL
@@ -8424,6 +8456,9 @@ LAUNCH=${LAUNCH//__WORKTREE__/$sq_worktree}
 LOCK_HOLDER_ENV='-u FM_LOCK_HOLDER -u FM_LOCK_RECEIPT'
 if [ "$KIND" = secondmate ]; then
   LOCK_HOLDER_ENV="$LOCK_HOLDER_ENV FM_LOCK_HOLDER=$(shell_quote "$SECONDMATE_LOCK_HOLDER")"
+  if [ "$ORCA_REPLACE_LIVE" -eq 1 ] && [ -n "$SECONDMATE_LOCK_RECEIPT" ]; then
+    LOCK_HOLDER_ENV="$LOCK_HOLDER_ENV FM_LOCK_RECEIPT=$(shell_quote "$SECONDMATE_LOCK_RECEIPT")"
+  fi
 fi
 LAUNCH=${LAUNCH//__FMLOCKHOLDER__/$LOCK_HOLDER_ENV}
 # A record-backed launch brief is published into the state dir of the pane
@@ -8614,7 +8649,11 @@ fi
 # Launch-holder backstop (header): the env-level strip and set above reach only
 # templated commands, so a raw or compound launch is covered here, in the shell.
 if [ "$KIND" = secondmate ]; then
-  LAUNCH="unset FM_LOCK_RECEIPT; export FM_LOCK_HOLDER=$(shell_quote "$SECONDMATE_LOCK_HOLDER"); $LAUNCH"
+  if [ "$ORCA_REPLACE_LIVE" -eq 1 ] && [ -n "$SECONDMATE_LOCK_RECEIPT" ]; then
+    LAUNCH="export FM_LOCK_HOLDER=$(shell_quote "$SECONDMATE_LOCK_HOLDER") FM_LOCK_RECEIPT=$(shell_quote "$SECONDMATE_LOCK_RECEIPT"); $LAUNCH"
+  else
+    LAUNCH="unset FM_LOCK_RECEIPT; export FM_LOCK_HOLDER=$(shell_quote "$SECONDMATE_LOCK_HOLDER"); $LAUNCH"
+  fi
 else
   LAUNCH="unset FM_LOCK_HOLDER FM_LOCK_RECEIPT; $LAUNCH"
 fi

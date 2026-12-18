@@ -1344,6 +1344,763 @@ SH
   pass "T19 a live Orca remote secondmate is routed to the honest re-read nudge by both passes"
 }
 
+# --- T20: local Orca secondmate restart replaces first, then exits & closes old tab ---
+make_orca_secondmate_fixture() {  # <case-dir> <id> <smhome> <old-handle> <old-mode>
+  local dir=$1 id=$2 smhome=$3 old_handle=$4 old_mode=${5:-shell-surviving}
+  local d="$dir/fake" fb="$dir/fakebin"
+  mkdir -p "$d/terms" "$fb"
+  printf '%s' "$smhome" > "$d/orca-home"
+  printf '%s' "$id" > "$d/orca-id"
+  printf '%s' "$old_mode" > "$d/orca-default-mode"
+  printf '0' > "$d/orca-seq"
+  : > "$d/orca-events"
+  : > "$d/orca-calls"
+
+  cat > "$d/pty_shell.py" <<'PY'
+import os, pty, select, signal, shutil, sys, tempfile, time
+from pathlib import Path
+
+handle, cwd, pid_file, ready_file = sys.argv[1:5]
+shell = shutil.which('bash') or '/bin/bash'
+home = tempfile.mkdtemp(prefix='fm-orca-sm-pty-')
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd)
+    env = dict(os.environ, ORCA_TERMINAL_HANDLE=handle, HOME=home,
+               PS1='FM_ORCA_SHELL> ')
+    env.pop('BASH_ENV', None)
+    env.pop('ENV', None)
+    os.execve(shell, ['-bash', '--noprofile', '--norc', '-il'], env)
+
+Path(pid_file).write_text(str(pid) + '\n')
+
+def cleanup(_signum, _frame):
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except OSError:
+        pass
+    shutil.rmtree(home, ignore_errors=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, cleanup)
+signal.signal(signal.SIGINT, cleanup)
+
+buf = b''
+deadline = time.monotonic() + 10
+while b'FM_ORCA_SHELL> ' not in buf and time.monotonic() < deadline:
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            buf += os.read(fd, 4096)
+        except OSError:
+            break
+Path(ready_file).write_text('ready\n')
+while True:
+    try:
+        if select.select([fd], [], [], 0.5)[0]:
+            if not os.read(fd, 4096):
+                break
+    except OSError:
+        break
+cleanup(0, None)
+PY
+
+  cat > "$d/claude.js" <<'JS'
+const { spawnSync } = require("child_process");
+const fs = require("fs");
+if (process.env.FM_TEST_LOCK_SH && process.env.FM_TEST_LOCK_LOG) {
+  const res = spawnSync("bash", [process.env.FM_TEST_LOCK_SH], {
+    env: process.env,
+    encoding: "utf8",
+  });
+  fs.writeFileSync(
+    process.env.FM_TEST_LOCK_LOG,
+    `rc=${res.status}\nstdout=${res.stdout || ""}\nstderr=${res.stderr || ""}\n`
+  );
+}
+if (process.env.FM_TEST_READY_FILE) {
+  fs.writeFileSync(process.env.FM_TEST_READY_FILE, String(process.pid) + "\n");
+}
+setInterval(() => {}, 1000);
+JS
+
+  start_orca_term() {  # <handle> <tab> <leaf> <title> <mode>
+    local h=$1 tab=$2 leaf=$3 title=$4 mode=$5
+    printf 'running' > "$d/terms/$h.status"
+    printf '%s' "$tab" > "$d/terms/$h.tab"
+    printf '%s' "$leaf" > "$d/terms/$h.leaf"
+    printf '%s' "$title" > "$d/terms/$h.title"
+    printf '%s' "$mode" > "$d/terms/$h.mode"
+    printf 'none' > "$d/terms/$h.agent_state"
+    python3 "$d/pty_shell.py" "$h" "$smhome" "$d/terms/$h.shell_pid" "$d/terms/$h.shell_ready" >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$d/terms/$h.pty_pid"
+    local i=0
+    while [ ! -f "$d/terms/$h.shell_ready" ] && [ "$i" -lt 100 ]; do
+      /bin/sleep 0.05
+      i=$((i + 1))
+    done
+    [ -f "$d/terms/$h.shell_ready" ] || fail "stand-in PTY shell for $h did not start"
+  }
+
+  local old_sid="11111111-2222-4333-8444-555555555551"
+  start_orca_term "$old_handle" "tab-old1" "leaf-old1" "fm-$id" "$old_mode"
+  start_orca_term "term_signalscreens" "tab-screens" "leaf-screens" "signalscreens" "shell-surviving"
+  (
+    cd "$smhome" || exit 1
+    ORCA_TERMINAL_HANDLE="$old_handle" FM_HOME="$smhome" FM_STATE_OVERRIDE="$smhome/state" \
+      FM_LOCK_HOLDER="$id" FM_TEST_LOCK_SH="$ROOT/bin/fm-lock.sh" \
+      FM_TEST_LOCK_LOG="$d/lock-acquire.$old_handle" \
+      FM_TEST_READY_FILE="$d/terms/$old_handle.agent_ready" \
+      node "$d/claude.js" --session-id "$old_sid" >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$d/terms/$old_handle.agent_pid"
+  )
+  local wait_i=0
+  while [ ! -f "$d/terms/$old_handle.agent_ready" ] && [ "$wait_i" -lt 100 ]; do
+    /bin/sleep 0.05
+    wait_i=$((wait_i + 1))
+  done
+  [ -f "$d/terms/$old_handle.agent_ready" ] || fail "initial claude.js fixture did not start"
+  printf 'idle' > "$d/terms/$old_handle.agent_state"
+  python3 "$ROOT/bin/fm-orca-agent-check.py" record-root \
+    "$dir/home/state/$id.orca-process.json" "$old_handle" "$(cat "$d/terms/$old_handle.shell_pid")" "$smhome" \
+    || fail "record initial Orca process root"
+
+  cat > "$fb/orca-ide" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_DIR
+home=$(cat "$D/orca-home")
+id=$(cat "$D/orca-id")
+wt="repo-home::$home"
+printf '%s\n' "$*" >> "$D/orca-calls"
+ok() { printf '{"ok":true,"result":%s}\n' "$1"; }
+err() { printf '{"ok":false,"error":{"code":"%s","message":"%s"}}\n' "$1" "$2"; exit 1; }
+
+arg_val() {
+  local want=$1
+  shift
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "$want" ]; then
+      printf '%s' "${2:-}"
+      return 0
+    fi
+    shift
+  done
+  return 1
+}
+
+term_agent_alive() {
+  local h=$1 pid
+  [ -f "$D/terms/$h.agent_pid" ] || return 1
+  pid=$(cat "$D/terms/$h.agent_pid" 2>/dev/null) || return 1
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+case "${1:-} ${2:-}" in
+  'status --json')
+    ok '{"runtime":{"reachable":true,"state":"ready"}}'
+    ;;
+  'repo show')
+    ok "{\"repo\":{\"id\":\"repo-home\",\"path\":\"$home\",\"kind\":\"folder\"}}"
+    ;;
+  'repo add')
+    ok "{\"repo\":{\"id\":\"repo-home\",\"path\":\"$home\",\"kind\":\"folder\"}}"
+    ;;
+  'worktree show')
+    ok "{\"worktree\":{\"id\":\"$wt\",\"path\":\"$home\",\"isPinned\":true}}"
+    ;;
+  'terminal create')
+    seq=$(cat "$D/orca-seq")
+    seq=$((seq + 1))
+    printf '%s' "$seq" > "$D/orca-seq"
+    h="term_new_${seq}"
+    tab="tab-new-${seq}"
+    leaf="leaf-new-${seq}"
+    title=$(arg_val --title "$@" || printf 'fm-%s' "$id")
+    mode=$(cat "$D/orca-default-mode")
+    printf 'running' > "$D/terms/$h.status"
+    printf '%s' "$tab" > "$D/terms/$h.tab"
+    printf '%s' "$leaf" > "$D/terms/$h.leaf"
+    printf '%s' "$title" > "$D/terms/$h.title"
+    printf '%s' "$mode" > "$D/terms/$h.mode"
+    printf 'none' > "$D/terms/$h.agent_state"
+    python3 "$D/pty_shell.py" "$h" "$home" "$D/terms/$h.shell_pid" "$D/terms/$h.shell_ready" >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$D/terms/$h.pty_pid"
+    i=0
+    while [ ! -f "$D/terms/$h.shell_ready" ] && [ "$i" -lt 100 ]; do
+      /bin/sleep 0.05
+      i=$((i + 1))
+    done
+    spid=$(cat "$D/terms/$h.shell_pid")
+    printf 'CREATE %s\n' "$h" >> "$D/orca-events"
+    ok "{\"terminal\":{\"handle\":\"$h\",\"worktreeId\":\"$wt\",\"worktreePath\":\"$home\",\"executionHostId\":\"local\",\"tabId\":\"$tab\",\"leafId\":\"$leaf\",\"title\":\"$title\",\"processId\":$spid}}"
+    ;;
+  'terminal show')
+    h=$(arg_val --terminal "$@" || true)
+    [ -f "$D/terms/$h.status" ] || err terminal_handle_stale "stale handle $h"
+    st=$(cat "$D/terms/$h.status")
+    [ "$st" = running ] || err terminal_handle_stale "terminal $h closed or exited"
+    tab=$(cat "$D/terms/$h.tab")
+    leaf=$(cat "$D/terms/$h.leaf")
+    title=$(cat "$D/terms/$h.title")
+    ok "{\"terminal\":{\"handle\":\"$h\",\"worktreeId\":\"$wt\",\"worktreePath\":\"$home\",\"executionHostId\":\"local\",\"connected\":true,\"writable\":true,\"orphaned\":false,\"tabId\":\"$tab\",\"leafId\":\"$leaf\",\"title\":\"$title\"}}"
+    ;;
+  'terminal read')
+    h=$(arg_val --terminal "$@" || true)
+    [ -f "$D/terms/$h.status" ] || err terminal_handle_stale "stale handle $h"
+    st=$(cat "$D/terms/$h.status")
+    if [ "$st" != running ]; then
+      ok '{"terminal":{"status":"exited","source":"screen","tail":[]}}'
+    elif term_agent_alive "$h"; then
+      if [ "${FM_FAKE_ORCA_HARNESS:-claude}" = pi ]; then
+        ok '{"terminal":{"status":"running","source":"screen","tail":[" Observational memory: reflector running","──────────────────────────────────────────────────","──────────────────────────────────────────────────","GPT-6.1 Sol · thinking: high · context: 10k/500k · ~/seat","web ✓  memory ✓"]}}'
+      else
+        ok '{"terminal":{"status":"running","source":"screen","tail":["────────────────","❯ ","────────────────","  ? for shortcuts"]}}'
+      fi
+    else
+      ok '{"terminal":{"status":"running","source":"screen","tail":["FM_ORCA_SHELL> "]}}'
+    fi
+    ;;
+  'terminal list')
+    python3 - "$D" "$wt" "$home" <<'PY'
+import json, pathlib, sys
+d, wt, home = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+terms = []
+by_tab = {}
+for st_file in sorted((d / 'terms').glob('*.status')):
+    h = st_file.name[:-7]
+    st = st_file.read_text().strip()
+    if st == 'closed':
+        continue
+    connected = (st == 'running')
+    tab = (d / 'terms' / f'{h}.tab').read_text().strip()
+    leaf = (d / 'terms' / f'{h}.leaf').read_text().strip()
+    title = (d / 'terms' / f'{h}.title').read_text().strip()
+    terms.append({
+        'handle': h, 'worktreeId': wt, 'worktreePath': home,
+        'executionHostId': 'local', 'connected': connected,
+        'writable': connected, 'orphaned': False,
+        'tabId': tab, 'leafId': leaf, 'title': title,
+    })
+    by_tab.setdefault(tab, []).append({'type': 'terminal', 'handle': h, 'tabId': tab, 'leafId': leaf})
+tab_nodes = []
+for tab, panes in by_tab.items():
+    if len(panes) == 1:
+        tab_nodes.append({'tabId': tab, 'panes': panes[0]})
+    else:
+        tab_nodes.append({'tabId': tab, 'panes': {'type': 'split', 'children': panes}})
+res = {
+    'ok': True,
+    'result': {
+        'terminals': terms,
+        'totalCount': len(terms),
+        'truncated': False,
+        'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
+        'visualLayouts': [{
+            'worktreeId': wt, 'worktreePath': home,
+            'root': {'tabs': tab_nodes},
+        }],
+    },
+}
+print(json.dumps(res))
+PY
+    ;;
+  'agent list')
+    python3 - "$D" <<'PY'
+import json, os, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+agents = []
+for st_file in sorted((d / 'terms').glob('*.status')):
+    h = st_file.name[:-7]
+    if st_file.read_text().strip() != 'running':
+        continue
+    pid_file = d / 'terms' / f'{h}.agent_pid'
+    if not pid_file.exists():
+        continue
+    pid = int(pid_file.read_text().strip())
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        continue
+    tab = (d / 'terms' / f'{h}.tab').read_text().strip()
+    leaf = (d / 'terms' / f'{h}.leaf').read_text().strip()
+    state = (d / 'terms' / f'{h}.agent_state').read_text().strip()
+    if state != 'none':
+        agents.append({'kind': 'terminal', 'agent': 'claude', 'paneKey': f'{tab}:{leaf}', 'state': state})
+print(json.dumps({'ok': True, 'result': {'agents': agents}}))
+PY
+    ;;
+  'terminal send')
+    h=$(arg_val --terminal "$@" || true)
+    text=$(arg_val --text "$@" || true)
+    printf 'SEND %s %s\n' "$h" "$text" >> "$D/orca-events"
+    [ -f "$D/terms/$h.status" ] || err terminal_handle_stale "stale handle $h"
+    case "$text" in
+      ': Firstmate instruction waiting: '*)
+        if term_agent_alive "$h" && [ -f "$D/answer-inbox" ]; then
+          inbox=$(cat "$D/answer-inbox")
+          corr=$(cat "$inbox"/*.msg 2>/dev/null | grep -oE 'corr=[0-9a-f]{16}' | tail -1)
+          if [ -n "$corr" ]; then
+            printf 'done [%s]: safe to restart, records persisted\n' "$corr" >> "$(cat "$D/answer-status")"
+          fi
+        fi
+        ;;
+      ". '"*"'")
+        staged=${text#". '"}
+        staged=${staged%"'"}
+        payload=$(cat "$staged" 2>/dev/null || true)
+        unquoted=$(printf '%s' "$payload" | sed "s/'\\\\''/'/g")
+        sid=$(printf '%s' "$unquoted" | grep -oE -- "--session-id '?[0-9a-f-]{36}'?" | head -1 | grep -oE '[0-9a-f-]{36}' || true)
+        [ -n "$sid" ] || sid="00000000-0000-4000-8000-000000000000"
+        holder=$(printf '%s' "$unquoted" | grep -oE "FM_LOCK_HOLDER='?[A-Za-z0-9._-]+'?" | head -1 | sed -E "s/^FM_LOCK_HOLDER='?//; s/'$//" || true)
+        receipt=$(printf '%s' "$unquoted" | grep -oE "FM_LOCK_RECEIPT='?v1:[0-9a-f]{32}'?" | head -1 | grep -oE 'v1:[0-9a-f]{32}' || true)
+        printf 'LAUNCH %s sid=%s receipt=%s\n' "$h" "$sid" "${receipt:-none}" >> "$D/orca-events"
+        if [ "${FM_FAKE_ORCA_FAIL_LAUNCH:-0}" != 1 ]; then
+          (
+            cd "$home" || exit 1
+            unset FM_LOCK_RECEIPT
+            [ -z "$receipt" ] || export FM_LOCK_RECEIPT="$receipt"
+            ORCA_TERMINAL_HANDLE="$h" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+              FM_LOCK_HOLDER="${holder:-$id}" FM_TEST_LOCK_SH="$FM_TEST_ROOT/bin/fm-lock.sh" \
+              FM_TEST_LOCK_LOG="$D/lock-acquire.$h" \
+              FM_TEST_READY_FILE="$D/terms/$h.agent_ready" \
+              node "$D/claude.js" --session-id "$sid" >/dev/null 2>&1 &
+            printf '%s\n' "$!" > "$D/terms/$h.agent_pid"
+          )
+          i=0
+          while [ ! -f "$D/terms/$h.agent_ready" ] && [ "$i" -lt 100 ]; do
+            /bin/sleep 0.05
+            i=$((i + 1))
+          done
+          printf 'idle' > "$D/terms/$h.agent_state"
+        fi
+        ;;
+      /exit|/quit)
+        printf 'EXIT %s %s\n' "$h" "$text" >> "$D/orca-events"
+        if [ "${FM_FAKE_ORCA_IGNORE_EXIT:-0}" != 1 ]; then
+          if [ -f "$D/terms/$h.agent_pid" ]; then
+            apid=$(cat "$D/terms/$h.agent_pid")
+            kill "$apid" 2>/dev/null || true
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              kill -0 "$apid" 2>/dev/null || break
+              /bin/sleep 0.05
+            done
+          fi
+          printf 'none' > "$D/terms/$h.agent_state"
+          if [ "$(cat "$D/terms/$h.mode")" = shell-exiting ]; then
+            if [ -f "$D/terms/$h.pty_pid" ]; then
+              kill "$(cat "$D/terms/$h.pty_pid")" 2>/dev/null || true
+            fi
+            printf 'exited' > "$D/terms/$h.status"
+          fi
+        fi
+        ;;
+    esac
+    ok '{}'
+    ;;
+  'terminal close')
+    h=$(arg_val --terminal "$@" || true)
+    has_tab=0
+    for a in "$@"; do [ "$a" != --tab ] || has_tab=1; done
+    printf 'CLOSE %s tab=%s\n' "$h" "$has_tab" >> "$D/orca-events"
+    [ -f "$D/terms/$h.status" ] || err terminal_handle_stale "stale handle $h"
+    if [ "$(cat "$D/terms/$h.status")" = closed ]; then
+      err terminal_handle_stale "already closed $h"
+    fi
+    if [ -f "$D/terms/$h.agent_pid" ]; then
+      kill "$(cat "$D/terms/$h.agent_pid")" 2>/dev/null || true
+    fi
+    if [ -f "$D/terms/$h.pty_pid" ]; then
+      kill "$(cat "$D/terms/$h.pty_pid")" 2>/dev/null || true
+    fi
+    printf 'closed' > "$D/terms/$h.status"
+    ok "{\"close\":{\"handle\":\"$h\",\"closeMode\":\"$([ "$has_tab" = 1 ] && printf tab || printf pane)\"}}"
+    ;;
+  'terminal wait')
+    ok '{"wait":{"status":"exited"}}'
+    ;;
+  *)
+    err unsupported "unsupported orca command: $*"
+    ;;
+esac
+SH
+  chmod +x "$fb/orca-ide"
+  ln -sf orca-ide "$fb/orca"
+}
+
+cleanup_orca_secondmate_fixture() {  # <case-dir>
+  local f pid
+  for f in "$1"/fake/terms/*.agent_pid "$1"/fake/terms/*.pty_pid; do
+    [ -f "$f" ] || continue
+    pid=$(cat "$f" 2>/dev/null || true)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  done
+}
+
+test_local_orca_secondmate_restart_replaces_then_exits_and_closes_old_tab() {
+  local mode dir smhome out rc old_h new_h1 new_h2 create_line launch_line exit_line close_line
+  for mode in shell-surviving shell-exiting; do
+    dir=$(new_case "orca-sm-$mode")
+    add_local_mate "$dir" signal-pm claude orca
+    smhome="$dir/signal-pm-home"
+    old_h="term_old_${mode//-/_}"
+    {
+      echo "window=fm-signal-pm"
+      echo "endpoint_task_id=signal-pm"
+      echo "worktree=$smhome"
+      echo "project=$smhome"
+      echo "harness=claude"
+      echo "kind=secondmate"
+      echo "mode=secondmate"
+      echo "yolo=off"
+      echo "model=default"
+      echo "effort=default"
+      echo "home=$smhome"
+      echo "backend=orca"
+      echo "orca_worktree_id=repo-home::$smhome"
+      echo "terminal=$old_h"
+      echo "agent_session_id=11111111-2222-4333-8444-555555555551"
+    } > "$dir/home/state/signal-pm.meta"
+    make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" "$mode"
+    arm_answer "$dir" signal-pm
+
+    out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+      FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
+      run_restart "$dir" signal-pm); rc=$?
+
+    if [ "$rc" -ne 0 ]; then
+      cleanup_orca_secondmate_fixture "$dir"
+      expect_code 0 "$rc" "local Orca secondmate restart ($mode) must succeed"$'\n'"$out"$'\n'"events:"$'\n'"$(cat "$dir/fake/orca-events")"
+    fi
+    assert_contains "$out" "restarted: signal-pm (claude)" "($mode) restart must report signal-pm restarted"$'\n'"$out"
+    new_h1=$(sed -n 's/^terminal=//p' "$dir/home/state/signal-pm.meta" | tail -1)
+    [ -n "$new_h1" ] && [ "$new_h1" != "$old_h" ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) meta must rebind to a new replacement terminal, got '$new_h1'"
+    }
+    # Order guarantee: replacement create + launch strictly precede old /exit and old close --tab.
+    create_line=$(grep -n "^CREATE $new_h1\$" "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+    launch_line=$(grep -n "^LAUNCH $new_h1 " "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+    exit_line=$(grep -n "^EXIT $old_h /exit\$" "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+    close_line=$(grep -n "^CLOSE $old_h tab=1\$" "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+    if [ -z "$create_line" ] || [ -z "$launch_line" ] || [ -z "$exit_line" ] || [ -z "$close_line" ]; then
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) missing lifecycle steps (create=$create_line launch=$launch_line exit=$exit_line close=$close_line)"$'\n'"$(cat "$dir/fake/orca-events")"
+    fi
+    if [ "$launch_line" -ge "$exit_line" ] || [ "$exit_line" -ge "$close_line" ]; then
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) wrong order: replacement must launch before old exits and closes (create=$create_line launch=$launch_line exit=$exit_line close=$close_line)"
+    fi
+    # Replacement must have acquired the home's real fm-lock.sh while the old agent was still alive!
+    grep -qx 'rc=0' "$dir/fake/lock-acquire.$new_h1" || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) replacement must acquire fm-lock.sh cleanly during overlap: $(cat "$dir/fake/lock-acquire.$new_h1" 2>/dev/null)"
+    }
+    # Companion tab 'signalscreens' must never receive input or close, and must stay running.
+    if grep -E "^(SEND|EXIT|CLOSE) term_signalscreens\\b" "$dir/fake/orca-events"; then
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) companion tab signalscreens must never receive input or close"
+    fi
+    [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) companion tab signalscreens must stay open"
+    }
+    [ "$(cat "$dir/fake/terms/$old_h.status")" = closed ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) old terminal $old_h must be closed"
+    }
+    if kill -0 "$(cat "$dir/fake/terms/$old_h.agent_pid")" 2>/dev/null; then
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) old Claude process must not remain alive"
+    fi
+    # No spurious retained-terminal alert should have been filed for signalscreens.
+    if grep -rqs "term_signalscreens" "$dir/home/state/inbox" 2>/dev/null; then
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) restart must not file a retained-terminal alert for signalscreens"
+    fi
+
+    # Consecutive second restart: proves lock receipt handoff works repeatedly with no leaked terminals.
+    out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+      FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
+      run_restart "$dir" signal-pm); rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cleanup_orca_secondmate_fixture "$dir"
+      expect_code 0 "$rc" "second consecutive Orca secondmate restart ($mode) must succeed"$'\n'"$out"
+    fi
+    new_h2=$(sed -n 's/^terminal=//p' "$dir/home/state/signal-pm.meta" | tail -1)
+    [ -n "$new_h2" ] && [ "$new_h2" != "$new_h1" ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) second restart must rebind to a fresh terminal, got '$new_h2'"
+    }
+    grep -qx 'rc=0' "$dir/fake/lock-acquire.$new_h2" || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) second replacement must acquire fm-lock.sh via handoff-receipt: $(cat "$dir/fake/lock-acquire.$new_h2" 2>/dev/null)"
+    }
+    [ "$(cat "$dir/fake/terms/$new_h1.status")" = closed ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) first replacement $new_h1 must be closed after second restart"
+    }
+    [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+      cleanup_orca_secondmate_fixture "$dir"
+      fail "($mode) signalscreens must still be running after second restart"
+    }
+    cleanup_orca_secondmate_fixture "$dir"
+  done
+  pass "T20 local Orca secondmate restart replaces before exiting and closes only the old tab across consecutive restarts"
+}
+
+# --- T21: failed replacement rolls back and leaves old Orca seat alive --------
+test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
+  local dir smhome out rc old_h="term_old_fail" old_sid="11111111-2222-4333-8444-555555555551"
+  dir=$(new_case orca-sm-rollback)
+  add_local_mate "$dir" signal-pm claude orca
+  smhome="$dir/signal-pm-home"
+  {
+    echo "window=fm-signal-pm"
+    echo "endpoint_task_id=signal-pm"
+    echo "worktree=$smhome"
+    echo "project=$smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$smhome"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-home::$smhome"
+    echo "terminal=$old_h"
+    echo "agent_session_id=$old_sid"
+  } > "$dir/home/state/signal-pm.meta"
+  make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" shell-surviving
+  arm_answer "$dir" signal-pm
+  # Capture pre-restart lock state (legacy holder, no receipt).
+  [ "$(cat "$smhome/state/.lock")" = "holder:signal-pm" ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "initial fixture must hold legacy lock"
+  }
+  [ ! -e "$smhome/state/.lock-receipt" ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "initial fixture should start without .lock-receipt"
+  }
+
+  out=$(FM_TEST_ROOT="$ROOT" FM_FAKE_ORCA_FAIL_LAUNCH=1 FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+    FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
+    run_restart "$dir" signal-pm); rc=$?
+
+  if [ "$rc" -eq 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "failed replacement must not exit 0: $out"
+  fi
+  assert_not_contains "$out" "restarted: signal-pm" "failed replacement must not claim restarted"
+  if grep -E "^(EXIT|CLOSE) $old_h\\b" "$dir/fake/orca-events"; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "failed replacement must never exit or close the old seat: $(cat "$dir/fake/orca-events")"
+  fi
+  if ! kill -0 "$(cat "$dir/fake/terms/$old_h.agent_pid")" 2>/dev/null; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "old seat agent must stay alive after failed replacement"
+  fi
+  assert_grep "terminal=$old_h" "$dir/home/state/signal-pm.meta" "meta must restore prior terminal on rollback"
+  assert_grep "agent_session_id=$old_sid" "$dir/home/state/signal-pm.meta" "meta must restore prior session id on rollback"
+  [ "$(cat "$smhome/state/.lock")" = "holder:signal-pm" ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "rollback must restore holder lock"
+  }
+  [ ! -e "$smhome/state/.lock-receipt" ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "rollback must remove uncommitted handoff receipt"
+  }
+  [ "$(cat "$dir/fake/terms/term_new_1.status")" = closed ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "rollback should close the unconfirmed empty replacement terminal"
+  }
+  [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "signalscreens must stay open after rollback"
+  }
+  cleanup_orca_secondmate_fixture "$dir"
+  pass "T21 failed replacement rolls back cleanly and keeps the live old Orca seat untouched"
+}
+
+# --- T22: split-tab pane-only close safety & post-replacement retire failure ---
+test_local_orca_secondmate_restart_split_tab_and_retire_failure_safety() {
+  local dir smhome out rc old_h new_h
+  # Part A: old seat shares tabId with companion signalscreens -> pane-only close (tab=0).
+  dir=$(new_case orca-sm-split)
+  add_local_mate "$dir" signal-pm claude orca
+  smhome="$dir/signal-pm-home"
+  old_h="term_old_split"
+  {
+    echo "window=fm-signal-pm"
+    echo "endpoint_task_id=signal-pm"
+    echo "worktree=$smhome"
+    echo "project=$smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$smhome"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-home::$smhome"
+    echo "terminal=$old_h"
+    echo "agent_session_id=11111111-2222-4333-8444-555555555551"
+  } > "$dir/home/state/signal-pm.meta"
+  make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" shell-surviving
+  # Put old seat and signalscreens in the same split tabId.
+  printf 'tab-shared' > "$dir/fake/terms/$old_h.tab"
+  printf 'tab-shared' > "$dir/fake/terms/term_signalscreens.tab"
+  arm_answer "$dir" signal-pm
+
+  out=$(FM_TEST_ROOT="$ROOT" FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 \
+    FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
+    run_restart "$dir" signal-pm); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    expect_code 0 "$rc" "split-tab Orca restart must succeed with pane-only close: $out"
+  fi
+  if ! grep -qx "CLOSE $old_h tab=0" "$dir/fake/orca-events"; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "split-tab close must omit --tab (tab=0): $(cat "$dir/fake/orca-events")"
+  fi
+  if grep -qx "CLOSE $old_h tab=1" "$dir/fake/orca-events"; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "split-tab close must never pass --tab"
+  fi
+  [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "sibling pane in split tab must stay open"
+  }
+  cleanup_orca_secondmate_fixture "$dir"
+
+  # Part B: old seat refuses /exit after replacement is live -> fail loudly, keep meta on new, never close old.
+  dir=$(new_case orca-sm-retire-fail)
+  add_local_mate "$dir" signal-pm claude orca
+  smhome="$dir/signal-pm-home"
+  old_h="term_old_stuck"
+  {
+    echo "window=fm-signal-pm"
+    echo "endpoint_task_id=signal-pm"
+    echo "worktree=$smhome"
+    echo "project=$smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$smhome"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-home::$smhome"
+    echo "terminal=$old_h"
+    echo "agent_session_id=11111111-2222-4333-8444-555555555551"
+  } > "$dir/home/state/signal-pm.meta"
+  make_orca_secondmate_fixture "$dir" signal-pm "$smhome" "$old_h" shell-surviving
+
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_IGNORE_EXIT=1 \
+    FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=0.2 FM_CONTROL_LAUNCH_WAIT=5 \
+    bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc=$?
+  if [ "$rc" -eq 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "failed old-seat retirement must fail loudly: $out"
+  fi
+  new_h=$(sed -n 's/^terminal=//p' "$dir/home/state/signal-pm.meta" | tail -1)
+  [ "$new_h" = term_new_1 ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "meta must stay on live replacement term_new_1 after retire failure, got '$new_h'"
+  }
+  assert_contains "$out" "term_new_1" "retire failure must name live replacement"
+  assert_contains "$out" "$old_h" "retire failure must name unretired old terminal"
+  if grep -q "^CLOSE $old_h " "$dir/fake/orca-events"; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "unexited old terminal must never be closed"
+  fi
+  [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "signalscreens must stay open on retire failure"
+  }
+  cleanup_orca_secondmate_fixture "$dir"
+  pass "T22 split-tab close protects sibling panes and retire failure keeps live replacement record without closing unexited old terminal"
+}
+
+# --- T23: non-Claude harness (pi) works & direct fm-spawn --relaunch refuses ---
+test_local_orca_secondmate_non_claude_and_direct_spawn_refusal() {
+  local dir smhome out rc old_h="term_old_pi" create_line exit_line close_line
+  dir=$(new_case orca-sm-pi)
+  printf 'pi\n' > "$dir/home/config/secondmate-harness"
+  add_local_mate "$dir" pi-mate pi orca
+  smhome="$dir/pi-mate-home"
+  {
+    echo "window=fm-pi-mate"
+    echo "endpoint_task_id=pi-mate"
+    echo "worktree=$smhome"
+    echo "project=$smhome"
+    echo "harness=pi"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$smhome"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-home::$smhome"
+    echo "terminal=$old_h"
+  } > "$dir/home/state/pi-mate.meta"
+  make_orca_secondmate_fixture "$dir" pi-mate "$smhome" "$old_h" shell-surviving
+  # Stand-in pi binary so fm-spawn's pi binary check succeeds.
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/pi"
+  chmod +x "$dir/fakebin/pi"
+
+  # Direct fm-spawn --relaunch without fm-control must STILL refuse a live seat,
+  # even if FM_CONTROL_ORCA_REPLACE_LIVE=1 is set in the environment.
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_CONTROL_ORCA_REPLACE_LIVE=1 \
+    FM_FAKE_ORCA_HARNESS=pi \
+    bash "$ROOT/bin/fm-spawn.sh" pi-mate --relaunch 2>&1); rc=$?
+  if [ "$rc" -eq 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "direct fm-spawn --relaunch must refuse a live Orca secondmate: $out"
+  fi
+  assert_contains "$out" "endpoint reads 'alive'" "direct fm-spawn refusal must cite live endpoint"
+  if grep -q '^CREATE ' "$dir/fake/orca-events"; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "refused direct fm-spawn must not create any terminal"
+  fi
+
+  # Now run through fm-control.sh relaunch for non-Claude (pi) harness.
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_TEST_ROOT="$ROOT" FM_SPAWN_NO_GUARD=1 FM_FAKE_ORCA_HARNESS=pi \
+    FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 FM_CONTROL_LAUNCH_WAIT=5 \
+    bash "$ROOT/bin/fm-control.sh" pi-mate relaunch 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    expect_code 0 "$rc" "pi Orca secondmate relaunch must succeed: $out"
+  fi
+  create_line=$(grep -n '^CREATE term_new_1$' "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+  exit_line=$(grep -n "^EXIT $old_h /quit\$" "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+  close_line=$(grep -n "^CLOSE $old_h tab=1\$" "$dir/fake/orca-events" | head -1 | cut -d: -f1)
+  if [ -z "$create_line" ] || [ -z "$exit_line" ] || [ -z "$close_line" ] || [ "$create_line" -ge "$exit_line" ] || [ "$exit_line" -ge "$close_line" ]; then
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "pi relaunch wrong lifecycle order (create=$create_line exit=$exit_line close=$close_line): $(cat "$dir/fake/orca-events")"
+  fi
+  [ "$(cat "$dir/fake/terms/term_signalscreens.status")" = running ] || {
+    cleanup_orca_secondmate_fixture "$dir"
+    fail "signalscreens must stay open during pi relaunch"
+  }
+  cleanup_orca_secondmate_fixture "$dir"
+  pass "T23 non-Claude (pi) Orca secondmate relaunch succeeds in order and direct fm-spawn --relaunch still refuses live seats"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -1377,5 +2134,9 @@ test_t3_mate_stays_on_the_nudge_path
 test_agreeing_claude_pin_restarts_and_mismatched_pin_refuses
 test_agreeing_claude_session_pin_restarts_when_active_or_rotated
 test_remote_orca_mate_stays_on_the_nudge_path
+test_local_orca_secondmate_restart_replaces_then_exits_and_closes_old_tab
+test_local_orca_secondmate_restart_rolls_back_on_failed_replacement
+test_local_orca_secondmate_restart_split_tab_and_retire_failure_safety
+test_local_orca_secondmate_non_claude_and_direct_spawn_refusal
 
 echo "# all fm-secondmate-restart tests passed"

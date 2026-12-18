@@ -340,25 +340,43 @@ def agents(harness):
             continue
         pid, _, command = fields
         name = Path(command).name
-        # Native binaries plus the documented npm launchers. Inspect the
-        # executable script position only, never a prompt mentioning an agent.
-        if name not in ('claude', 'codex', 'node', 'bun'):
+        # Native binaries (including ~/.local/share/claude/versions/<ver>) plus
+        # the documented npm launchers. Inspect the executable script position
+        # only, never a prompt mentioning an agent.
+        versioned_comm = '/claude/versions/' in command
+        versioned_linux = bool(re.fullmatch(r'\d+\.\d+(?:\.\d+)*', name))
+        if name not in ('claude', 'codex', 'node', 'node-MainThread', 'bun') and not versioned_comm and not versioned_linux:
             continue
         try:
             item = process(int(pid))
         except OSError:
+            if versioned_linux and not versioned_comm:
+                continue
             yield None, None
             continue
         if not item:
             continue
         argv = item['argv']
         executable = Path(argv[0]).name
+        exe_path = ''
+        if versioned_linux and sys.platform == 'linux':
+            try:
+                exe_path = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')
+            except OSError:
+                exe_path = ''
+        versioned_claude = (versioned_comm
+                            or (bool(argv) and '/claude/versions/' in argv[0])
+                            or '/claude/versions/' in exe_path)
+        if versioned_linux and not versioned_claude:
+            continue
         if executable in ('node', 'bun'):
             executable = Path(argv[1]).name if len(argv) > 1 else ''
-        if name not in ('claude', 'codex') and executable not in ('claude', 'codex', 'claude.js', 'codex.js'):
+        if (name not in ('claude', 'codex') and not versioned_claude
+                and executable not in ('claude', 'codex', 'claude.js', 'codex.js')):
             yield item, ''
             continue
-        yield item, 'claude' if 'claude' in (name, executable.removesuffix('.js')) else 'codex'
+        is_claude = versioned_claude or 'claude' in (name, executable.removesuffix('.js'))
+        yield item, 'claude' if is_claude else 'codex'
 
 
 def named_session(item, harness):
@@ -679,16 +697,28 @@ def resolve_handle_root_once(handle, workspace, precreate=None):
             cur = root_pid
             cur_item = item
             seen = {cur}
-            # Climb from a handle-bearing child (e.g. a non-Apple tool run by
-            # .zshrc on macOS 27) to its env-hidden login shell in workspace.
-            while cur_item and cur_item['ppid'] > 1 and cur_item['ppid'] not in seen:
-                parent = cur_item['ppid']
+            # Climb from a handle-bearing child (e.g. a non-Apple tool or agent
+            # run by .zshrc or /bin/sh on macOS 27) to its env-hidden login shell
+            # in workspace, traversing same-session non-stopped wrapper ancestors.
+            scan_item = cur_item
+            hops = 0
+            while scan_item and scan_item['ppid'] > 1 and scan_item['ppid'] not in seen and hops < 8:
+                parent = scan_item['ppid']
+                seen.add(parent)
+                hops += 1
                 if is_hidden_login_shell_in_workspace(parent, handle, workspace):
-                    seen.add(parent)
                     cur = parent
                     cur_item = kernel(cur)
-                else:
+                    scan_item = cur_item
+                    continue
+                try:
+                    p_item = kernel(parent)
+                except OSError:
                     break
+                if (not p_item or p_item['uid'] != os.geteuid() or p_item['stopped']
+                        or p_item.get('sid') != cur_item.get('sid')):
+                    break
+                scan_item = p_item
             if cur not in normalized:
                 normalized.append(cur)
         if len(normalized) != 1:
@@ -1166,8 +1196,63 @@ def tab_removed(handle, tab, workspace):
     persisted_tab_removed(tab, workspace)
 
 
+def replace_close_mode(handle, workspace, path):
+    """Decide safe close scope for a superseded terminal after its agent stopped.
+
+    Prints:
+      absent         the handle is already absent from the complete local list
+      tab<TAB><id>   the handle is the sole pane in its tab (safe for --tab)
+      pane           the handle shares a split/mixed tab or has unverified tab
+                     topology (pane-only close, never --tab)
+    Raises ValueError on incomplete, ambiguous, or foreign listings.
+    """
+    r = tab_listing(require_layouts=False)
+    rows = [t for t in r['terminals'] if t['handle'] == handle]
+    if not rows:
+        print('absent')
+        return
+    if len(rows) != 1:
+        raise ValueError('terminal is not uniquely listed')
+    t = rows[0]
+    if (t.get('worktreeId') != workspace or not same_folder(t.get('worktreePath'), path)
+            or t.get('executionHostId') != 'local'):
+        raise ValueError('unverified terminal placement')
+    tab, leaf = t.get('tabId'), t.get('leafId')
+    if (not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_-]+', x) for x in (tab, leaf))
+            or any(other is not t and other.get('tabId') == tab for other in r['terminals'])):
+        print('pane')
+        return
+    layouts = [v for v in r.get('visualLayouts', []) if v['worktreeId'] == workspace
+               and same_folder(v['worktreePath'], path) and v['root'] is not None]
+    if not layouts:
+        print('tab\t' + tab)
+        return
+    tabs = [v for layout in layouts for v in objects(layout['root'])
+            if v.get('tabId') == tab and 'panes' in v]
+    if len(layouts) != 1 or len(tabs) != 1:
+        print('pane')
+        return
+    pane = tabs[0]['panes']
+    if (not isinstance(pane, dict) or pane.get('type') != 'terminal'
+            or pane.get('handle') != handle or pane.get('tabId') != tab or pane.get('leafId') != leaf
+            or any(isinstance(v, (dict, list)) for v in pane.values())):
+        print('pane')
+        return
+    print('tab\t' + tab)
+
+
+def replace_tab_absent(handle, tab=''):
+    """Confirm the closed handle (and whole-tab id when given) left Orca's list."""
+    r = tab_listing(require_layouts=False)
+    if any(t['handle'] == handle or (tab and t.get('tabId') == tab) for t in r['terminals']):
+        raise ValueError('superseded terminal or tab is still listed')
+    if tab and any(v.get('tabId') == tab for layout in r.get('visualLayouts', []) for v in objects(layout)):
+        raise ValueError('superseded tab is still present in visual layout')
+
+
 if __name__ == '__main__':
-    if sys.argv[1:2] in (['sole-tab'], ['tab-removed'], ['workspace-empty']):
+    if sys.argv[1:2] in (['sole-tab'], ['tab-removed'], ['workspace-empty'],
+                         ['replace-close-mode'], ['replace-tab-absent']):
         try:
             if sys.argv[1] == 'sole-tab' and len(sys.argv) == 5:
                 sole_tab(*sys.argv[2:])
@@ -1175,6 +1260,10 @@ if __name__ == '__main__':
                 tab_removed(*sys.argv[2:])
             elif sys.argv[1] == 'workspace-empty' and len(sys.argv) == 3:
                 workspace_empty(sys.argv[2])
+            elif sys.argv[1] == 'replace-close-mode' and len(sys.argv) == 5:
+                replace_close_mode(*sys.argv[2:])
+            elif sys.argv[1] == 'replace-tab-absent' and len(sys.argv) in (3, 4):
+                replace_tab_absent(*sys.argv[2:])
             else:
                 raise ValueError('invalid tab proof arguments')
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):

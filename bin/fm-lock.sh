@@ -68,6 +68,13 @@
 #     On a match, keep the holder claimed, clear the old trusted session and
 #     print a fresh v1 receipt exactly as reserve does, without a free gap.
 #     Exit 74 on any claim/path mismatch; 75 on a busy mutex; 64 on bad input.
+#   FM_LOCK_HOLDER=<name> FM_LOCK_RECEIPT=<old-receipt> fm-lock.sh handoff-receipt
+#     Non-waiting conditional rotation of an existing receipt-backed named claim
+#     (non-helm homes only), under the same claim mutex. Requires regular
+#     non-symlink, single-link lock/receipt/session files matching both holder
+#     and <old-receipt>. On a match, keeps the holder claimed, clears the old
+#     trusted session, publishes a fresh v1 receipt, and prints it on stdout.
+#     Exit 74 on any claim/path/helm mismatch; 75 on a busy mutex; 64 on bad input.
 #   FM_LOCK_RECEIPT=<receipt> on ordinary acquisition or release
 #     Wait for the claim mutex exactly as ordinary acquisition does, then, only
 #     while holding it, require the holder AND receipt to match. Acquisition
@@ -154,6 +161,7 @@ RESERVATION=0
 READOPT_RECEIPT=0
 OTHER_LIVE_MAIN_PID=
 LEGACY_IDENTITY=
+PRIOR_RECEIPT=
 HELM_CLAIM_VALUE=
 RECEIPT=
 case "$OP" in
@@ -167,6 +175,15 @@ case "$OP" in
       exit 64
     fi
     LEGACY_IDENTITY=$3
+    ;;
+  handoff-receipt)
+    RECEIPT_API=1
+    RESERVATION=1
+    if [ "$#" -ne 1 ] || [[ ! "${FM_LOCK_RECEIPT:-}" =~ ^v1:[0-9a-f]{32}$ ]]; then
+      echo "error: usage: FM_LOCK_RECEIPT=v1:<32-hex> fm-lock.sh handoff-receipt" >&2
+      exit 64
+    fi
+    PRIOR_RECEIPT=$FM_LOCK_RECEIPT
     ;;
   reserve)
     RECEIPT_API=1
@@ -1191,6 +1208,10 @@ take_claim_lock() {
   # Managed coordinators carry a receipt AND a kernel/ancestry binding. Check
   # under the existing claim mutex so a same-name caller cannot invalidate it.
   if [ -e "$STATE/.helm" ] || [ -L "$STATE/.helm" ]; then
+    if [ "${OP:-}" = handoff-receipt ]; then
+      echo "error: handoff-receipt is not permitted on a managed helm home; nothing changed" >&2
+      exit 74
+    fi
     HELM_CLAIM_VALUE=$(python3 "$SCRIPT_DIR/fm_helm.py" lock-check --operation "${OP:-acquire}") || exit 74
   fi
 }
@@ -1279,6 +1300,38 @@ except (OSError, ValueError):
 PY
 }
 
+# Only called while holding the ordinary claim mutex. Verifies regular
+# non-symlink single-link lock, receipt, and optional session files match both
+# holder and prior receipt without following symlinks.
+receipt_claim_check() {
+  python3 - "$LOCK" "$LOCK_SESSION" "$LOCK_RECEIPT" "$PRIOR_RECEIPT" "$me" <<'PY'
+import os
+import stat
+import sys
+
+lock, session, receipt, prior_receipt, holder = sys.argv[1:]
+try:
+    for path in (lock, receipt, session):
+        if path == session and not os.path.lexists(path):
+            continue
+        s = os.lstat(path)
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
+            raise ValueError("unsafe claim pathname")
+    fd_lock = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd_lock, "rb") as claim:
+        expected_holder = (holder + "\n").encode("ascii")
+        if claim.read(len(expected_holder) + 1) != expected_holder:
+            raise ValueError("holder claim changed")
+    fd_receipt = os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd_receipt, "rb") as rfile:
+        expected_receipt = (prior_receipt + "\n").encode("ascii")
+        if rfile.read(len(expected_receipt) + 1) != expected_receipt:
+            raise ValueError("receipt claim changed")
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+}
+
 # Receipt checks belong inside the same mutex as ordinary claims. In
 # particular, never check a receipt before a potentially waiting acquisition.
 if [ "$RECEIPT_API" -eq 1 ]; then
@@ -1287,6 +1340,11 @@ if [ "$RECEIPT_API" -eq 1 ]; then
     if [ "$OP" = handoff-legacy ]; then
       if ! legacy_claim_check; then
         echo "error: legacy session claim no longer matches the observation; nothing changed" >&2
+        exit 74
+      fi
+    elif [ "$OP" = handoff-receipt ]; then
+      if ! receipt_claim_check; then
+        echo "error: receipt session claim no longer matches holder and receipt; nothing changed" >&2
         exit 74
       fi
     elif [ -e "$LOCK" ] || [ -L "$LOCK" ]; then

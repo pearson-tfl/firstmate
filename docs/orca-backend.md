@@ -185,7 +185,7 @@ When the recorded session already runs in another terminal of the home, that rel
 A stopped agent's remaining shell and home/endpoint records are retained under the [read-only cleanup admission limit](#shell-ownership) (real PTY shell, synthetic Orca).
 
 The verified CLI exposes pin state but no tab-reordering or pinned-group mutation (Orca help).
-An exact live session can be rebound in its existing workspace, but a remaining shell without primary-input proof blocks replacement rather than being closed (real PTY shell, synthetic Orca).
+An exact live session can be rebound in its existing workspace, and a live local `fm-control.sh <seat> relaunch` replaces the seat in that same workspace before retiring and closing the superseded terminal, while an already-idle remaining shell without primary-input proof still refuses replacement rather than being closed (real PTY shell, synthetic Orca).
 Firstmate cannot guarantee first-tab placement among retained tabs and never changes their order.
 A true-to-false pin transition sends one durable supervising-home alert and one native status message to `bot:firstmate`, naming the workspace and asking John to restore its original pinned group (fake Orca).
 The CLI does not expose that group's name, and Firstmate never edits Orca state files or John's pin order (code).
@@ -227,7 +227,11 @@ The launch-record proof binds the exact handle and workspace to the recorded she
 It uses kernel process facts rather than environment access, so an unrelated process with an unreadable environment does not block the proof; unreadable process stats still refuse (real PTY shell, synthetic Orca).
 A missing or changed shell record does not block the live tree proof; remote terminals and terminals with live jobs stay unproven (real PTY shell, synthetic Orca for live jobs; code for remote terminals).
 An already-stopped `exit` sends nothing and preserves the idle shell (real Orca).
-After launch preflight, a remaining shell refuses adoption or replacement under the [read-only cleanup admission limit](#shell-ownership), preserving the complete seat record without typing into it (real PTY shell, synthetic Orca).
+A live local Orca secondmate `relaunch` (including `fm-secondmate-restart.sh`) launches and proves the replacement in the same Orca workspace first, using a cooperative home session-lock receipt (`fm-lock.sh reserve --absent-only`, `handoff-legacy`, or `handoff-receipt`) so the replacement acquires the seat's lock while the old incarnation is still running, and checks liveness on that exact terminal handle without folder-wide fallback (`FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1`) (real PTY shell, synthetic Orca; live disposable `orcad` 1.4.305 with stand-in Claude).
+Only after the replacement is proven alive does `fm-control.sh` exit the superseded agent on its old handle and close only that superseded terminal via `fm_backend_orca_close_replaced_terminal`, using `--tab` when complete workspace inventory proves the old handle is the sole pane in its tab and falling back to pane-only close when it shares a split or mixed tab so companion tabs stay untouched (fake Orca; real `orcad` 1.4.305 for sole-tab close).
+If the replacement fails before confirmation, `fm-control.sh` rolls back `state/<id>.meta`, sidecars, harness wiring, and the seat's session lock so the prior live seat continues uninterrupted (fake Orca; real `orcad` 1.4.305).
+If retiring or closing the superseded terminal fails after the replacement is confirmed, `fm-control.sh` keeps the live replacement's record, never closes an unexited terminal, and fails naming both handles (fake Orca).
+After launch preflight, an already-stopped remaining shell still refuses adoption or replacement under the [read-only cleanup admission limit](#shell-ownership), preserving the complete seat record without typing into it (real PTY shell, synthetic Orca).
 An absent agent listing alone never licenses closing the terminal or launching a replacement (code).
 A terminal already exited reads as `endpoint-gone`, and the worktree with every uncommitted change stays untouched (code).
 For local Claude/Codex seats with a stale handle, owner control first reconciles Orca's restored pane; Claude `resume` also reconciles an already-recorded restored handle (code).
@@ -269,7 +273,7 @@ Claude [subscription account moves](agent-control.md#claude-subscription-account
 - Agent-unlisted terminal reuse is limited to the proven paths in [Exit and relaunch](#exit-and-relaunch) (code).
 - Orca Codex launches retain hooks, including after a relaunch; they never pass `--disable hooks` (fake Orca).
   Codex still has no owner-control exact-session `resume` form; Orca's own native tab resume is separate.
-- `exit` and `resume --backend` have run against a real Claude second mate on real Orca; `relaunch` has not.
+- `exit` and `resume --backend` have run against a real Claude second mate on real Orca; local `relaunch` (`fm-secondmate-restart.sh`) has run against disposable headless `orcad` 1.4.305 with a stand-in interactive Claude process and has not yet run against a real Claude Code binary on desktop Orca.
 - Cortex and Command Code are refused because Orca supplies no pane identity for their composers (code).
 - Firstmate checks readiness, not Orca's version (code).
 - The [shell-ownership check](#shell-ownership) has screen-based acceptance and prompt-compatibility limits (code).
@@ -288,6 +292,8 @@ tests/fm-bootstrap.test.sh
 tests/fm-teardown-endpoint-safety.test.sh
 tests/fm-daemon.test.sh
 tests/fm-secondmate-liveness.test.sh
+tests/fm-secondmate-restart.test.sh
+tests/fm-lock-holder.test.sh
 ```
 
 These run against the stand-in `orca`; [`verification/runtime-backends.md`](verification/runtime-backends.md#orca) records the real-Orca evidence.

@@ -3509,6 +3509,118 @@ SH
   pass 'Orca doorbell rings unlisted local live interactive agents via exact handle or sole-terminal proof while refusing shells, helpers, stopped agents, ambiguity, and unwritable terminals'
 }
 
+test_close_replaced_terminal_safety_and_exact_handle_state() {
+  local ws out rc
+  orca_case close-replaced-safety
+  ws="$CASE_DIR/seat-ws"
+  mkdir -p "$ws"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_ORCA_LOG"
+case "$1 $2" in
+  'status --json')
+    printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n'
+    ;;
+  'terminal read')
+    if [ "${FM_CR_CLOSED:-0}" = 1 ] || [ -f "$FM_CR_DIR/closed" ]; then
+      printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n'
+    elif [ "${FM_CR_STATUS:-running}" = exited ]; then
+      printf '{"ok":true,"result":{"terminal":{"status":"exited"}}}\n'
+    else
+      printf '{"ok":true,"result":{"terminal":{"status":"running"}}}\n'
+    fi
+    ;;
+  'terminal show')
+    printf '{"ok":true,"result":{"terminal":{"handle":"term_old","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf1"}}}\n' "$FM_CR_WS" "$FM_CR_WS"
+    ;;
+  'agent list')
+    if [ "${FM_CR_AGENT:-none}" = idle ]; then
+      printf '{"ok":true,"result":{"agents":[{"kind":"terminal","paneKey":"tab1:leaf1","state":"done"}]}}\n'
+    else
+      printf '{"ok":true,"result":{"agents":[]}}\n'
+    fi
+    ;;
+  'terminal list')
+    if [ -f "$FM_CR_DIR/closed" ] || [ "${FM_CR_LIST:-sole}" = absent ]; then
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term_screens","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab2","leafId":"leaf2"}],"totalCount":1,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]},"visualLayouts":[{"worktreeId":"wt::%s","worktreePath":"%s","root":{"tabs":[{"tabId":"tab2","panes":{"type":"terminal","handle":"term_screens","tabId":"tab2","leafId":"leaf2"}}]}} ]}}\n' "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS"
+    elif [ "${FM_CR_LIST:-sole}" = split ]; then
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term_old","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf1"},{"handle":"term_screens","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf2"}],"totalCount":2,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]},"visualLayouts":[{"worktreeId":"wt::%s","worktreePath":"%s","root":{"tabs":[{"tabId":"tab1","panes":{"type":"split","children":[{"type":"terminal","handle":"term_old","tabId":"tab1","leafId":"leaf1"},{"type":"terminal","handle":"term_screens","tabId":"tab1","leafId":"leaf2"}]}}]}}]}}\n' "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS"
+    else
+      printf '{"ok":true,"result":{"terminals":[{"handle":"term_old","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf1"},{"handle":"term_screens","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab2","leafId":"leaf2"}],"totalCount":2,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]},"visualLayouts":[{"worktreeId":"wt::%s","worktreePath":"%s","root":{"tabs":[{"tabId":"tab1","panes":{"type":"terminal","handle":"term_old","tabId":"tab1","leafId":"leaf1"}},{"tabId":"tab2","panes":{"type":"terminal","handle":"term_screens","tabId":"tab2","leafId":"leaf2"}}]}} ]}}\n' "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS" "$FM_CR_WS"
+    fi
+    ;;
+  'terminal close')
+    : > "$FM_CR_DIR/closed"
+    printf '{"ok":true,"result":{"close":{"handle":"term_old"}}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FB/orca"
+  ln -sf orca "$FB/orca-ide"
+
+  # 1. Refuses if old == new.
+  : > "$LOG"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=exited \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::$2" "$2" term_old' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 1 "$rc" "refuses when old matches replacement: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal close' 'matching handle must not call close'
+
+  # 2. Refuses if old agent is still alive.
+  : > "$LOG"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_AGENT=idle \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::$2" "$2" term_new' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 1 "$rc" "refuses while old agent is alive: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal close' 'live agent must not be closed'
+
+  # 3. Refuses foreign worktree id.
+  : > "$LOG"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=exited \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::foreign" "$2" term_new' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 1 "$rc" "refuses foreign worktree: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal close' 'foreign worktree must not be closed'
+
+  # 4. Sole tab uses --tab and leaves companion tab untouched.
+  : > "$LOG"
+  rm -f "$CASE_DIR/closed"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=exited FM_CR_LIST=sole \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::$2" "$2" term_new' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 0 "$rc" "sole tab closes with --tab: $out"
+  assert_contains "$(cat "$LOG")" 'terminal close --terminal term_old --tab --json' 'sole tab close must pass --tab'
+
+  # 5. Split tab closes pane-only (NO --tab).
+  : > "$LOG"
+  rm -f "$CASE_DIR/closed"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=exited FM_CR_LIST=split \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::$2" "$2" term_new' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 0 "$rc" "split tab closes pane-only: $out"
+  assert_contains "$(cat "$LOG")" 'terminal close --terminal term_old --json' 'split tab close must omit --tab'
+  assert_not_contains "$(cat "$LOG")" '--tab' 'split tab close must never pass --tab'
+
+  # 6. Already absent + exited succeeds idempotently without calling close.
+  : > "$LOG"
+  rm -f "$CASE_DIR/closed"
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=exited FM_CR_LIST=absent \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_close_replaced_terminal term_old "wt::$2" "$2" term_new' _ "$ROOT" "$ws" 2>&1) || rc=$?
+  expect_code 0 "$rc" "already absent exited terminal succeeds idempotently: $out"
+  assert_not_contains "$(cat "$LOG")" 'terminal close' 'absent terminal needs no close call'
+
+  # 7. Exact-handle mode never falls back to folder-wide agent attribution.
+  rc=0
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_CR_DIR="$CASE_DIR" FM_CR_WS="$ws" FM_CR_STATUS=running FM_CR_AGENT=none \
+    bash -c '. "$1/bin/backends/orca.sh"; fm_backend_orca_local_agent_in() { return 0; }; FM_BACKEND_ORCA_EXACT_HANDLE_ONLY=1 fm_backend_orca_agent_state term_old' _ "$ROOT" 2>&1) || rc=$?
+  expect_code 0 "$rc" "exact-handle state probe succeeds: $out"
+  [ "$out" = unverified ] || fail "exact-handle mode must ignore folder-wide local_agent_in, got '$out'"
+
+  pass 'fm_backend_orca_close_replaced_terminal enforces provenance, split-tab safety, and exact-handle isolation'
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -3616,3 +3728,4 @@ test_agent_state_unlisted_non_login_shell_stays_unverified
 test_absence_recheck_treats_disconnected_only_listing_as_gone
 test_vacant_restore_reuses_only_a_sole_agentless_seat_pane
 test_secondmate_force_teardown_refuses_partial_orca_child
+test_close_replaced_terminal_safety_and_exact_handle_state

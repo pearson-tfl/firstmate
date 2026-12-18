@@ -639,3 +639,56 @@ if [ "$(uname -s)" = Linux ]; then
   python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --detached-proof || fail 'detached descendant refusal proof'
 fi
 python3 "$ROOT/tests/orca-shell-fixture.py" term-shell bash "$0" --restore-proof || fail 'read-only shell restore proof'
+
+# replace-close-mode & replace-tab-absent: prove safe close scope for superseded tabs.
+rcm_ws="$T/rcm-ws"
+mkdir -p "$rcm_ws"
+rcm_list() {
+  local terms=$1 layouts=$2 trunc=${3:-false}
+  printf '{"ok":true,"result":{"terminals":[%s],"truncated":%s,"hostScope":{"hostIds":["local"],"omittedHostIds":[]},"visualLayouts":[%s]}}\n' \
+    "$terms" "$trunc" "$layouts"
+}
+t_old=$(printf '{"handle":"term_old","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf1"}' "$rcm_ws" "$rcm_ws")
+t_sib=$(printf '{"handle":"term_sib","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab2","leafId":"leaf2"}' "$rcm_ws" "$rcm_ws")
+t_split=$(printf '{"handle":"term_sib","worktreeId":"wt::%s","worktreePath":"%s","executionHostId":"local","connected":true,"tabId":"tab1","leafId":"leaf2"}' "$rcm_ws" "$rcm_ws")
+l_sole=$(printf '{"worktreeId":"wt::%s","worktreePath":"%s","root":{"tabs":[{"tabId":"tab1","panes":{"type":"terminal","handle":"term_old","tabId":"tab1","leafId":"leaf1"}},{"tabId":"tab2","panes":{"type":"terminal","handle":"term_sib","tabId":"tab2","leafId":"leaf2"}}]}}' "$rcm_ws" "$rcm_ws")
+l_split=$(printf '{"worktreeId":"wt::%s","worktreePath":"%s","root":{"tabs":[{"tabId":"tab1","panes":{"type":"split","children":[{"type":"terminal","handle":"term_old","tabId":"tab1","leafId":"leaf1"},{"type":"browser","tabId":"tab1","leafId":"leaf9"}]}}]}}' "$rcm_ws" "$rcm_ws")
+# Real Orca 1.4.310 signal-pm layout: horizontal split of two tab groups (first: signalscreens + old seat, second: replacement seat).
+l_groups=$(printf '{"worktreeId":"wt::%s","worktreePath":"%s","root":{"type":"split","direction":"horizontal","first":{"type":"group","groupId":"g1","activeTabId":"tab2","tabs":[{"tabId":"tab2","title":"signalscreens","activeLeafId":"leaf2","panes":{"type":"terminal","handle":"term_sib","tabId":"tab2","leafId":"leaf2","connected":true,"active":true}},{"tabId":"tab1","title":"signal-pm","activeLeafId":"leaf1","panes":{"type":"terminal","handle":"term_old","tabId":"tab1","leafId":"leaf1","connected":true,"active":true}}]},"second":{"type":"group","groupId":"g2","activeTabId":"tab3","tabs":[{"tabId":"tab3","title":"fm-signal-pm","activeLeafId":"leaf3","panes":{"type":"terminal","handle":"term_new","tabId":"tab3","leafId":"leaf3","connected":true,"active":true}}]}}}' "$rcm_ws" "$rcm_ws")
+
+out=$(rcm_list "$t_old,$t_sib" "$l_sole" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "sole tab with separate companion tab permits --tab: $out"
+[ "$out" = $'tab\ttab1' ] || fail "expected tab\\ttab1, got '$out'"
+
+out=$(rcm_list "$t_old,$t_sib" "$l_groups" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "Orca 1.4.310 split-group sole tab permits --tab: $out"
+[ "$out" = $'tab\ttab1' ] || fail "expected tab\\ttab1 for split-group layout, got '$out'"
+
+out=$(rcm_list "$t_old,$t_sib" "" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "headless no-layout sole tabId permits --tab: $out"
+[ "$out" = $'tab\ttab1' ] || fail "expected headless tab\\ttab1, got '$out'"
+
+out=$(rcm_list "$t_old,$t_split" "" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "shared tabId in terminals must fall back to pane-only: $out"
+[ "$out" = pane ] || fail "expected pane for shared tabId, got '$out'"
+
+out=$(rcm_list "$t_old" "$l_split" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "mixed visualLayout tab must fall back to pane-only: $out"
+[ "$out" = pane ] || fail "expected pane for mixed visualLayout tab, got '$out'"
+
+out=$(rcm_list "$t_sib" "$l_sole" | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws"); rc=$?
+expect_code 0 "$rc" "absent handle must report absent: $out"
+[ "$out" = absent ] || fail "expected absent, got '$out'"
+
+rcm_list "$t_old" "$l_sole" true | check replace-close-mode term_old "wt::$rcm_ws" "$rcm_ws" >/dev/null 2>&1; rc=$?
+expect_code 2 "$rc" "truncated listing must refuse replace-close-mode"
+
+rcm_list "$t_old" "$l_sole" | check replace-close-mode term_old "wt::other" "$rcm_ws" >/dev/null 2>&1; rc=$?
+expect_code 2 "$rc" "foreign worktreeId must refuse replace-close-mode"
+
+rcm_list "$t_sib" "" | check replace-tab-absent term_old tab1; rc=$?
+expect_code 0 "$rc" "replace-tab-absent passes once handle and tabId are gone"
+
+rcm_list "$t_old" "" | check replace-tab-absent term_old tab1 >/dev/null 2>&1; rc=$?
+expect_code 2 "$rc" "replace-tab-absent refuses while handle remains listed"
+pass 'replace-close-mode and replace-tab-absent separate sole-tab, split-tab pane-only, absent, and unverified listings'
