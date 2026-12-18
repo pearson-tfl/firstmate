@@ -1528,6 +1528,7 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-omp-print" pocock "$omp_bin" -p "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-opencode-run" pocock "$opencode_bin" run "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-opencode-serve-stdio" pocock "$opencode_bin" serve --stdio --port 0)")
+  helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-opencode-serve-service" pocock "$opencode_bin" serve --service)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-print" pocock "$grok_bin" -p "review")")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-single-eq" pocock "$grok_bin" --single=review)")
   helper_pids+=("$(start_orphaned_standin "$home" "$rev_wd" "$home/ready-grok-agent" pocock "$grok_bin" agent "review")")
@@ -1605,6 +1606,7 @@ test_orphaned_reviewer_and_helper_subprocesses_do_not_lock_seat_while_interactiv
   assert_interactive_refuses_acquire pi-interactive "live main pid" "$pi_bin" --model openai-codex/gpt-6.1-sol
   assert_interactive_refuses_acquire omp-interactive "live main pid" "$omp_bin" --auto-approve
   assert_interactive_refuses_acquire opencode-model-run "live main pid" "$opencode_bin" --model run
+  assert_interactive_refuses_acquire opencode-serve-port "live main pid" "$opencode_bin" serve --port 4096
   assert_interactive_refuses_acquire grok-interactive "live main pid" "$grok_bin" --always-approve
   assert_interactive_refuses_acquire grok-resume-short-agent "live main pid" "$grok_bin" -r agent
   assert_interactive_refuses_acquire grok-resume-long-agent "live main pid" "$grok_bin" --resume agent

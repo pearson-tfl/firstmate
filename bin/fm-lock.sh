@@ -83,7 +83,7 @@
 #     as codex exec/e/review/sandbox, codex-linux-sandbox, omp worker daemons
 #     and -p/--print, claude/pi/cursor-agent -p/--print, agy -p/--print/--prompt/
 #     --bg-updater and non-interactive subcommands (e.g. login/usage/models),
-#     opencode run / serve --stdio, and grok -p/--single/--prompt-file/
+#     opencode run / serve --stdio|--service, and grok -p/--single/--prompt-file/
 #     --prompt-json/agent); if proven to be the sole live main, it re-adopts its
 #     receipt into state/.lock-receipt instead of locking itself out read-only.
 #     Another live main (including a parent/child nested main), a different or
@@ -841,7 +841,10 @@ def is_helper_subprocess(comm, argv, exe=''):
         if sub == 'run':
             return True
         if sub == 'serve' and sub_idx >= 0:
-            return has_cli_flag(harness_args[sub_idx + 1:], ('--stdio',), (), OPENCODE_SERVE_VALUE_FLAGS)
+            return has_cli_flag(
+                harness_args[sub_idx + 1:], ('--stdio', '--service'), (),
+                OPENCODE_SERVE_VALUE_FLAGS,
+            )
         return False
     if kind == 'grok':
         if has_cli_flag(harness_args, ('-p', '--single', '--prompt-file', '--prompt-json'),
