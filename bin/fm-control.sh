@@ -1233,6 +1233,7 @@ ORCA_REPLACE_OLD_HARNESS=
 ORCA_REPLACE_OLD_OPENCODE_MAJOR=
 ORCA_REPLACE_NEW_T=
 ORCA_REPLACE_PRIOR_DIR=
+ORCA_REPLACE_META_PRIOR_SHA256=
 ORCA_REPLACE_OLD_PROCESS_RECORD=
 ORCA_REPLACE_OLD_SHELL_RECORD=
 ORCA_REPLACE_LOCK_RECEIPT=
@@ -2058,10 +2059,16 @@ orca_replace_snapshot_file() {  # <abs-path>
   fi
 }
 
+orca_replace_file_sha256() {  # <path>
+  python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$1" 2>/dev/null
+}
+
 orca_replace_snapshot_prior() {
   local p token_path token auth_path
   ORCA_REPLACE_PRIOR_DIR="$JOURNAL.orca-replace-prior"
   ORCA_REPLACE_SNAP_IDX=0
+  ORCA_REPLACE_META_PRIOR_SHA256=$(orca_replace_file_sha256 "$META_PRIOR") \
+    || die "could not digest prior task record $META_PRIOR before launching replacement for $ID"
   rm -rf -- "$ORCA_REPLACE_PRIOR_DIR" 2>/dev/null || true
   (umask 077 && mkdir -p "$ORCA_REPLACE_PRIOR_DIR/home-lock") \
     || die "could not create replacement rollback snapshot directory for $ID"
@@ -2192,8 +2199,12 @@ PY
     fi
   fi
   if [ -n "$META_PRIOR" ]; then
+    local restored_sha=''
     if [ ! -f "$META_PRIOR" ] || [ ! -r "$META_PRIOR" ]; then
       echo "error: rollback failed to read prior task record $META_PRIOR" >&2
+      restore_ok=0
+    elif [[ ! "$ORCA_REPLACE_META_PRIOR_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "error: rollback missing recorded digest for prior task record $META_PRIOR" >&2
       restore_ok=0
     else
       if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
@@ -2205,8 +2216,16 @@ PY
       if meta_lock=$(fm_meta_lock_path "$META" 2>/dev/null); then
         if fm_lock_acquire_wait "$meta_lock"; then
           if tmp_meta=$(mktemp "$STATE/.$ID.meta.restore.XXXXXX" 2>/dev/null); then
-            if ! cp -p "$META_PRIOR" "$tmp_meta" 2>/dev/null \
-              || ! fm_backlog_atomic_transition publish "$tmp_meta" "$META" "task record" "$STATE" >/dev/null 2>&1; then
+            if ! cp -p "$META_PRIOR" "$tmp_meta" 2>/dev/null; then
+              rm -f -- "$tmp_meta" 2>/dev/null || true
+              echo "error: rollback failed to copy prior task record $META_PRIOR" >&2
+              restore_ok=0
+            elif ! restored_sha=$(orca_replace_file_sha256 "$tmp_meta") \
+              || [ "$restored_sha" != "$ORCA_REPLACE_META_PRIOR_SHA256" ]; then
+              rm -f -- "$tmp_meta" 2>/dev/null || true
+              echo "error: rollback refused to restore $META because $META_PRIOR failed SHA-256 verification" >&2
+              restore_ok=0
+            elif ! fm_backlog_atomic_transition publish "$tmp_meta" "$META" "task record" "$STATE" >/dev/null 2>&1; then
               rm -f -- "$tmp_meta" 2>/dev/null || true
               echo "error: rollback failed to restore task record $META from $META_PRIOR" >&2
               restore_ok=0
@@ -2231,8 +2250,22 @@ PY
       echo "error: rollback failed to read prior artifact manifest $ORCA_REPLACE_PRIOR_DIR/manifest.tsv" >&2
       restore_ok=0
     elif ! {
-      while IFS=$'\t' read -r idx present path || [ -n "$idx$present$path" ]; do
-        [ -n "$path" ] || continue
+      local mline extra
+      while IFS= read -r mline || [ -n "$mline" ]; do
+        case "$mline" in
+          *$'\t'*$'\t'*) ;;
+          *)
+            echo "error: rollback encountered truncated or malformed manifest line in $ORCA_REPLACE_PRIOR_DIR/manifest.tsv" >&2
+            restore_ok=0
+            continue
+            ;;
+        esac
+        IFS=$'\t' read -r idx present path extra <<<"$mline"
+        if [[ ! "$idx" =~ ^[0-9]+$ ]] || [ -z "$path" ] || [ -n "${extra:-}" ]; then
+          echo "error: rollback encountered malformed manifest entry in $ORCA_REPLACE_PRIOR_DIR/manifest.tsv" >&2
+          restore_ok=0
+          continue
+        fi
         if [ "$present" = 1 ]; then
           if [ ! -f "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ] \
             || [ ! -r "$ORCA_REPLACE_PRIOR_DIR/file.$idx" ] \

@@ -1933,10 +1933,11 @@ test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
   }
   cleanup_orca_secondmate_fixture "$dir"
 
-  # Also prove a partial rollback failure (both unreadable manifest.tsv and
-  # unreadable snapshot files) is never concealed and retains its snapshot.
+  # Also prove a partial rollback failure (unreadable manifest.tsv, truncated
+  # manifest row, unreadable snapshot files, and corrupted META_PRIOR digest)
+  # is never concealed and retains its snapshot.
   local dir2 smhome2 out2 rc2 break_mode
-  for break_mode in manifest file; do
+  for break_mode in manifest manifest-truncated file meta-corrupt; do
     dir2=$(new_case "orca-sm-rollback-partial-$break_mode")
     add_local_mate "$dir2" signal-pm claude orca
     smhome2="$dir2/signal-pm-home"
@@ -1959,17 +1960,26 @@ test_local_orca_secondmate_restart_rolls_back_on_failed_replacement() {
     } > "$dir2/home/state/signal-pm.meta"
     make_orca_secondmate_fixture "$dir2" signal-pm "$smhome2" "$old_h" shell-surviving
     mv "$dir2/fakebin/orca-ide" "$dir2/fakebin/orca-ide-real"
-    # Break snapshot readability right when replacement fails launch so rollback restore fails.
+    # Break snapshot readability/integrity right when replacement fails launch so rollback restore fails.
     cat > "$dir2/fakebin/orca-ide" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-} ${2:-}" = 'terminal send' ]; then
   case "$*" in
     *launch.*.sh*)
-      if [ "${FM_PARTIAL_BREAK_MODE:-file}" = manifest ]; then
-        chmod 000 "$FM_PARTIAL_SNAP_DIR/manifest.tsv" 2>/dev/null || true
-      else
-        chmod 000 "$FM_PARTIAL_SNAP_DIR"/file.* 2>/dev/null || true
-      fi
+      case "${FM_PARTIAL_BREAK_MODE:-file}" in
+        manifest)
+          chmod 000 "$FM_PARTIAL_SNAP_DIR/manifest.tsv" 2>/dev/null || true
+          ;;
+        manifest-truncated)
+          printf '1\t1\n' > "$FM_PARTIAL_SNAP_DIR/manifest.tsv" 2>/dev/null || true
+          ;;
+        meta-corrupt)
+          printf 'garbage\n' > "$FM_PARTIAL_META_PRIOR" 2>/dev/null || true
+          ;;
+        *)
+          chmod 000 "$FM_PARTIAL_SNAP_DIR"/file.* 2>/dev/null || true
+          ;;
+      esac
       ;;
   esac
 fi
@@ -1983,6 +1993,7 @@ SH
       FM_PARTIAL_BREAK_MODE="$break_mode" \
       FM_PARTIAL_ORIG_ORCA="$dir2/fakebin/orca-ide-real" \
       FM_PARTIAL_SNAP_DIR="$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" \
+      FM_PARTIAL_META_PRIOR="$dir2/home/state/signal-pm.control-relaunch.meta-prior" \
       FM_BACKEND_ORCA_FRESH_SHELL_WAIT_S=5 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=0.3 \
       bash "$ROOT/bin/fm-control.sh" signal-pm relaunch 2>&1); rc2=$?
     chmod -R u+rwX "$dir2/home/state/signal-pm.control-relaunch.orca-replace-prior" 2>/dev/null || true
@@ -1996,6 +2007,12 @@ SH
       cleanup_orca_secondmate_fixture "$dir2"
       fail "partial rollback failure ($break_mode) must retain its recovery snapshot directory"
     }
+    if [ "$break_mode" = meta-corrupt ]; then
+      if grep -qx 'garbage' "$dir2/home/state/signal-pm.meta" 2>/dev/null; then
+        cleanup_orca_secondmate_fixture "$dir2"
+        fail "corrupted META_PRIOR must never be published over state/signal-pm.meta"
+      fi
+    fi
     cleanup_orca_secondmate_fixture "$dir2"
   done
   pass "T21 failed replacement rolls back cleanly, keeps the live old Orca seat untouched, and surfaces partial rollback failures"
