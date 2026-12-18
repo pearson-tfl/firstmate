@@ -1294,12 +1294,60 @@ Verified 2026-12-18 on Linux with Claude Code 2.1.352, cswap 0.27.0b1+estate.1, 
 In a disposable scratch primary home (`HOME_DIR`) with `config/backend=tmux`, `config/secondmate-harness=claude`, `config/secondmate-accounts/live-pin-agree/claude-account` pointing to the active cswap slot's session directory (`ACTIVE_SESS`), `state/live-pin-agree.meta` holding `account_override=cswap:6`, a private `tmux -S "$TMUX_SOCK"` shim ahead on `PATH`, and a scratch responder answering the seat's persist doorbell on `state/live-pin-agree.status`:
 
 ```bash
+ACTIVE_BEFORE=$(cswap list --json | jq -r '.activeAccountNumber')
+find_pane_claude_pid() {
+  local win pane_pid
+  win=$(awk -F= '$1=="window"{print $2}' "$HOME_DIR/state/live-pin-agree.meta")
+  pane_pid=$(tmux -S "$TMUX_SOCK" display-message -p -t "$win" '#{pane_pid}')
+  python3 - "$pane_pid" <<'PY'
+import pathlib, sys
+root = int(sys.argv[1])
+children, procs = {}, {}
+for p in pathlib.Path("/proc").iterdir():
+    if not p.name.isdigit():
+        continue
+    pid = int(p.name)
+    try:
+        st = (p / "stat").read_text()
+        r = st.rfind(")")
+        comm = st[st.find("(") + 1:r]
+        ppid = int(st[r + 2:].split()[1])
+        cmd = (p / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        procs[pid] = (comm, cmd)
+        children.setdefault(ppid, []).append(pid)
+    except OSError:
+        pass
+stack = [root]
+while stack:
+    cur = stack.pop()
+    if cur != root:
+        comm, cmd = procs.get(cur, ("", ""))
+        if "claude" in comm or "--session-id" in cmd:
+            print(cur)
+            sys.exit(0)
+    stack.extend(children.get(cur, []))
+sys.exit(1)
+PY
+}
+
 FM_HOME="$HOME_DIR" FM_SPAWN_NO_GUARD=1 FM_LAUNCH_VERIFY_TIMEOUT=45 \
   bash bin/fm-spawn.sh live-pin-agree "$SM_HOME" --secondmate
+PID_BEFORE=$(find_pane_claude_pid)
+ENV_BEFORE=$(tr '\0' '\n' < "/proc/$PID_BEFORE/environ" | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
+printf 'PID_BEFORE=%s CLAUDE_CONFIG_DIR=%s\n' "$PID_BEFORE" "$ENV_BEFORE"
+
 FM_HOME="$HOME_DIR" FM_SPAWN_NO_GUARD=1 FM_SECONDMATE_PERSIST_POLL=1 \
   FM_SECONDMATE_PERSIST_WAIT=15 FM_LAUNCH_VERIFY_TIMEOUT=45 \
   bash bin/fm-secondmate-restart.sh live-pin-agree
-cswap list --json | jq -r '.activeAccountNumber'
+PID_AFTER=$(find_pane_claude_pid)
+ENV_AFTER=$(tr '\0' '\n' < "/proc/$PID_AFTER/environ" | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
+printf 'PID_AFTER=%s (replaced PID_BEFORE=%s) CLAUDE_CONFIG_DIR=%s\n' "$PID_AFTER" "$PID_BEFORE" "$ENV_AFTER"
+printf 'Post-restart meta: account=%s account_override=%s account_root=%s\n' \
+  "$(awk -F= '$1=="account"{print $2}' "$HOME_DIR/state/live-pin-agree.meta")" \
+  "$(awk -F= '$1=="account_override"{print $2}' "$HOME_DIR/state/live-pin-agree.meta")" \
+  "$(awk -F= '$1=="account_root"{print $2}' "$HOME_DIR/state/live-pin-agree.meta")"
+printf 'Active cswap slot after restart: %s (before: %s)\n' \
+  "$(cswap list --json | jq -r '.activeAccountNumber')" "$ACTIVE_BEFORE"
 ```
 
 Observed output (with personal account slug redacted):
@@ -1308,12 +1356,15 @@ Observed output (with personal account slug redacted):
 LAUNCH VERIFIED live-pin-agree: account-root=/Users/johnp/.local/share/claude-swap/sessions/6-<REDACTED> model=unrequested effort=unrequested
 account-switch: 2026-12-18T04:48:29Z task=live-pin-agree from=none to=cswap:6
 spawned live-pin-agree harness=claude kind=secondmate mode=secondmate yolo=off window=firstmate:fm-live-pin-agree worktree=<SCRATCH>/live-pin-agree-home account=cswap:6
+PID_BEFORE=3161061 CLAUDE_CONFIG_DIR=/Users/johnp/.local/share/claude-swap/sessions/6-<REDACTED>
 restarted: live-pin-agree (claude)
 summary: 1 of 1 restarted, 0 nudged, 0 unreached
-6
+PID_AFTER=3257081 (replaced PID_BEFORE=3161061) CLAUDE_CONFIG_DIR=/Users/johnp/.local/share/claude-swap/sessions/6-<REDACTED>
+Post-restart meta: account=cswap:6 account_override=cswap:6 account_root=/Users/johnp/.local/share/claude-swap/sessions/6-<REDACTED>
+Active cswap slot after restart: 6 (before: 6)
 ```
 
-The replacement Claude process replaced the prior PID (`3257081` replaced `3161061`), kept `CLAUDE_CONFIG_DIR` on `ACTIVE_SESS`, preserved `account=cswap:6`, `account_override=cswap:6`, and `account_root` in `state/live-pin-agree.meta`, and left the active global cswap slot on 6.
+The replacement Claude process replaced the prior PID, kept `CLAUDE_CONFIG_DIR` on `ACTIVE_SESS`, preserved `account=cswap:6`, `account_override=cswap:6`, and `account_root` in `state/live-pin-agree.meta`, and left the active global cswap slot on 6.
 
 #### Rotated live token and relocated symlinked session store
 
