@@ -3255,11 +3255,10 @@ Some built-in sources carry the captain's answer to a captain-held task, and wha
 
 Ownership is machine-wide per canonical source by default, because separate homes can share one underlying source store; the `bin/fm-procevent.sh` header owns the `home-scoped` adapter exception, pre-upgrade legacy-claim recognition, and `list` foreign-owner reporting contract.
 
-- Machine-wide claims live under `$XDG_STATE_HOME/firstmate/procevent-claims` (override with `FM_PROCEVENT_CLAIM_ROOT`), while `home-scoped` built-in adapters such as `remote-reply` store their claims under each home's `state/procevent/claims`.
+- Machine-wide claims live under `$XDG_STATE_HOME/firstmate/procevent-claims` (override with `FM_PROCEVENT_CLAIM_ROOT`).
 - Each claim binds its caller-reported home and runner PID to a process identity, unique claim generation, exact registration-file generation, and resolved state-root identity.
 - Registration, acquisition, replacement, retirement, and generation-bound release are serialized at that source's claim boundary.
 - A live identity-matched owner is never displaced, and release removes only the exact generation the caller acquired.
-- `bin/fm-procevent.sh list` reports `live` only when this home owns the live claim, naming the owning home instead when another home holds it.
 
 **Prove ownership before stopping a runner**
 
