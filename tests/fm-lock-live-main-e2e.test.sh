@@ -384,9 +384,14 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
   [ ! -e "$home/state/.lock-receipt" ] \
     || fail "$harness ($version): setup ordinary acquire kept .lock-receipt"
 
+  opencode_major=0
+  if [ "$harness" = opencode ]; then
+    oc_semver=$(printf '%s\n' "$version" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    [ -n "$oc_semver" ] && opencode_major=${oc_semver%%.*}
+  fi
   extra_args=()
   [ "$harness" = cursor ] && extra_args=(--trust)
-  [ "$harness" = opencode ] && extra_args=(--standalone)
+  [ "$harness" = opencode ] && [ "$opencode_major" -ge 2 ] && extra_args=(--standalone)
   launcher_pid=$(start_bare_harness_pty "$home" "$cwd" "$home/harness.ready" "$bin_path" ${extra_args[@]+"${extra_args[@]}"}) \
     || fail "$harness ($version): failed to start bare PTY process"
   ACTIVE_LAUNCHER_PID=$launcher_pid
@@ -475,7 +480,9 @@ for harness in claude codex opencode pi omp agy cursor grok kimi; do
       ;;
     opencode)
       verify_live_helper_excluded "opencode-run" 1 0 "$bin_path" run
-      verify_live_helper_excluded "opencode-serve-service" 0 0 "$bin_path" serve --service
+      if [ "$opencode_major" -ge 2 ]; then
+        verify_live_helper_excluded "opencode-serve-service" 0 0 "$bin_path" serve --service
+      fi
       ;;
     pi)
       verify_live_helper_excluded "pi-print" 1 0 \
