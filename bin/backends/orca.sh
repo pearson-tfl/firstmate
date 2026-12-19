@@ -489,9 +489,9 @@ fm_backend_orca_workspace_empty() {  # <worktree-id>
   printf '%s' "$out" | python3 "$checker" workspace-empty "$1"
 }
 
-# Retain any unprovable pane and send a single durable alert for the episode.
+# Retain any unprovable pane and send a single durable supervising-home alert.
 # A successful later proof clears the episode marker so another loss can alert.
-fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]
+fm_backend_orca_seat_alert() (  # <kind> <identity> <message>
   local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key marker home=${FM_HOME:-} parent i episode
   # shellcheck source=bin/fm-wake-lib.sh
   . "${BASH_SOURCE[0]%/*}/../fm-wake-lib.sh"
@@ -517,13 +517,6 @@ fm_backend_orca_seat_alert() (  # <kind> <identity> <message> [bot]
   done
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     bash "${BASH_SOURCE[0]%/*}/../fm-inbox.sh" note --request-id "orca-$key-$episode" "$3" >/dev/null || return 1
-  if [ "${4:-}" = bot ] && [ ! -e "$marker.bot" ]; then
-    # Mail cannot be replayed safely after an ambiguous transport failure.
-    # Record the attempt first; main's durable alert owns any failed delivery.
-    : > "$marker.bot" || return 1
-    fm_backend_orca_run_json fm_backend_orca_cli orchestration send --to bot:firstmate --type status \
-      --subject 'Orca seat lost its pin' --body "$3" --json >/dev/null || return 1
-  fi
   : > "$marker"
 )
 
@@ -561,7 +554,7 @@ fm_backend_orca_pin_end() {
     fm_backend_orca_alert_clear pin "$FM_ORCA_PIN_WORKTREE" || true
   elif [ "${FM_ORCA_PIN_BEFORE:-unknown}" = true ] && [ "$after" = false ]; then
     fm_backend_orca_seat_alert pin "$FM_ORCA_PIN_WORKTREE" \
-      "Orca seat $FM_ORCA_PIN_SEAT workspace $FM_ORCA_PIN_WORKTREE lost its pin during relaunch/restore. John must restore it to its original pinned group (the CLI exposes isPinned, not the group name); Firstmate did not change pin order." bot || true
+      "Orca seat $FM_ORCA_PIN_SEAT workspace $FM_ORCA_PIN_WORKTREE lost its pin during relaunch/restore. John must restore it to its original pinned group (the CLI exposes isPinned, not the group name); Firstmate did not change pin order." || true
   elif [ "$after" = unknown ]; then
     echo "warning: could not verify Orca pin state for seat $FM_ORCA_PIN_SEAT workspace $FM_ORCA_PIN_WORKTREE" >&2
   fi

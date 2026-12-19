@@ -187,7 +187,7 @@ A stopped agent's remaining shell and home/endpoint records are retained under t
 The verified CLI exposes pin state but no tab-reordering or pinned-group mutation (Orca help).
 An exact live session can be rebound in its existing workspace, and a live local `fm-control.sh <seat> relaunch` replaces the seat in that same workspace before retiring and closing the superseded terminal, while an already-idle remaining shell without primary-input proof still refuses replacement rather than being closed (real PTY shell, synthetic Orca).
 Firstmate cannot guarantee first-tab placement among retained tabs and never changes their order.
-A true-to-false pin transition sends one durable supervising-home alert and one native status message to `bot:firstmate`, naming the workspace and asking John to restore its original pinned group (fake Orca).
+A true-to-false pin transition sends one durable supervising-home alert, naming the workspace and asking John to restore its original pinned group (fake Orca).
 The CLI does not expose that group's name, and Firstmate never edits Orca state files or John's pin order (code).
 
 Away mode accepts a seat running in an Orca terminal; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns endpoint discovery and its nested-multiplexer precedence (fake Orca).

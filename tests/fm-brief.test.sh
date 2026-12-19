@@ -1232,8 +1232,8 @@ test_scout_completion_write_exception_is_task_scoped() {
       "scout did not receive the empty-inventory command for its own task and home"
     assert_grep 'This exception permits only that command, not direct metadata edits, another task, or any backlog write.' "$brief" \
       "scout completion exception granted broader write authority"
-    assert_grep 'If any captain call remains, ask firstmate to put it on its carrier - the tracker issue marked ready-for-human for its bot'"'"'s item, or mail to the firstmate bot - and attest completion with that carrier before you report done; no captain-held task is needed, and work the call still blocks takes a plain hold as that skill defines.' "$brief" \
-      "scout Definition of done did not route a remaining captain call to its issue or firstmate-bot mail carrier"
+    assert_grep 'If any captain call remains, ask firstmate to put it on its carrier - the tracker issue marked ready-for-human for its bot'"'"'s item, or a question sent to main - and attest completion with that carrier before you report done; no captain-held task is needed, and work the call still blocks takes a plain hold as that skill defines.' "$brief" \
+      "scout Definition of done did not route a remaining captain call to its issue or a question sent to main"
     assert_grep 'If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.' "$brief" \
       "scout was allowed to bypass a refused completion"
   done

@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Shared bot:firstmate outage delivery.
+# Shared outage delivery to the supervising home's inbox.
 # Source under bash; set STATE to the owning home's state directory.
-# fm_bot_alert <episode-key> <subject> <body> [secondmate-id] sends a handoff
-# once per episode. Keys contain only A-Za-z0-9._-.
+# fm_bot_alert <episode-key> <subject> <body> [secondmate-id] posts one
+# fm-inbox.sh note per episode to the supervising home (local parent walk,
+# otherwise this home). Keys contain only A-Za-z0-9._-.
 # The optional seat guard uses fm_secondmate_stopped, re-read after locking
-# and before every attempt; its owner must be loaded when retrying that mail.
-# Each call tries twice; main gets one durable check on transport failure.
-# Original payload and Orca request id survive checks; retries replay receipts.
+# and before every attempt; its owner must be loaded when retrying that note.
+# Each call tries twice; a saved note is delivery, including exit 3 (saved,
+# wake not announced). An unsaved note leaves episode state and one durable
+# check on this home so the alert is not dropped.
 # fm_bot_alert_clear <key> ends the current episode after positive recovery:
 # delivered state is removed, undelivered state is atomically retired to the
 # backlog, independently of the next outage. It never recreates an absent home.
 # fm_bot_alert_retry_pending [key] drains retired episodes (all, or one key).
-# Bootstrap and watcher call it once per liveness pass, even with no down seats;
-# a new alert also retries its key's older episodes. Failed/stopped mail stays.
+# A new alert also retries its key's older episodes. Failed/stopped notes stay.
 # Per-key active locks and per-retired-event locks serialize delivery/retirement.
-# FM_BOT_ALERT_FAILURE_NEW reports a newly queued main failure notice.
+# FM_BOT_ALERT_FAILURE_NEW reports a newly queued local failure notice.
 # FM_BOT_ALERT_PENDING=1 after a failed fm_bot_alert means only sends failed:
-# the alert's own send failed with main's failure notice stored, or only a
+# the alert's own send failed with a failure notice stored, or only a
 # retired retry failed. FM_BOT_ALERT_SEND_FAILED marks a delivery that tried.
 # FM_BOT_ALERT_SUBJECT_PREFIX may mark isolated live proofs as TEST.
 
@@ -25,29 +26,28 @@ FM_BOT_ALERT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 fm_bot_alert_require() {
   # shellcheck source=bin/fm-wake-lib.sh
   command -v fm_lock_acquire_wait_bounded >/dev/null 2>&1 || . "$FM_BOT_ALERT_LIB_DIR/fm-wake-lib.sh"
-  # shellcheck source=bin/fm-backend.sh
-  . "$FM_BOT_ALERT_LIB_DIR/fm-backend.sh"
-  fm_backend_source orca
+  # shellcheck source=bin/fm-secondmate-parent-lib.sh
+  . "$FM_BOT_ALERT_LIB_DIR/fm-secondmate-parent-lib.sh"
 }
 
 fm_bot_alert_key_valid() {
   case "$1" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-fm_bot_alert_request_id() {
-  python3 -c '
-import json, re, sys
-text = sys.stdin.read()
-for match in re.finditer(r"\{", text):
-    try:
-        obj, _ = json.JSONDecoder().raw_decode(text[match.start():])
-        value = obj.get("error", {}).get("data", {}).get("orchestrationRequestId", "")
-        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]+", value):
-            print(value)
-            break
-    except (ValueError, AttributeError):
-        continue
-'
+# Walk explicit local parent bindings only; no personal home is hardcoded.
+fm_bot_alert_destination_home() {
+  local home parent i
+  [ -n "$STATE" ] || return 1
+  home=$(cd -- "$(dirname -- "$STATE")" && pwd -P) || return 1
+  for ((i = 0; i < 16; i++)); do
+    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
+    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
+    parent=$FM_SECONDMATE_PARENT_HOME
+    [ "$parent" != "$home" ] || break
+    [ -d "$parent/state" ] || break
+    home=$parent
+  done
+  printf '%s\n' "$home"
 }
 
 fm_bot_alert_seat_allowed() {
@@ -78,10 +78,22 @@ fm_bot_alert_remove_state() {
     "$base/sent" "$base/failure-noted" && rmdir "$base"
 }
 
+fm_bot_alert_episode_request_id() {  # <base> <key> -> id on stdout
+  local base=$1 key=$2 request
+  if [ -e "$base/request" ]; then
+    request=$(cat "$base/request") && fm_bot_alert_key_valid "$request" || return 1
+    printf '%s\n' "$request"
+    return 0
+  fi
+  request="bot-alert-$key-$(date +%s)-$RANDOM"
+  fm_bot_alert_key_valid "$request" || return 1
+  printf '%s\n' "$request" > "$base/request" || return 1
+  printf '%s\n' "$request"
+}
+
 # Caller holds the active-key or retired-event lock throughout this operation.
 fm_bot_alert_deliver_locked() {
-  local base=$1 key subject body seat='' request='' cli out _ receipt_status rc=1
-  local -a retry=()
+  local base=$1 key subject body seat='' dest out rc=1 _ note_rc request
   FM_BOT_ALERT_SEND_FAILED=0
   fm_bot_alert_state_valid "$base" || return 1
   [ ! -e "$base/sent" ] || return 0
@@ -90,37 +102,25 @@ fm_bot_alert_deliver_locked() {
   if [ -e "$base/seat" ]; then
     seat=$(cat "$base/seat") && fm_bot_alert_key_valid "$seat" || return 1
   fi
-  if [ -e "$base/request" ]; then
-    request=$(cat "$base/request") && fm_bot_alert_key_valid "$request" || return 1
-  fi
-  cli=${ORCA_CLI_COMMAND:-}
-  [ -n "$cli" ] || cli=$(fm_backend_orca_bin) || cli=''
-  # shellcheck source=bin/fm-timeout-lib.sh
-  . "$FM_BOT_ALERT_LIB_DIR/fm-timeout-lib.sh"
+  request=$(fm_bot_alert_episode_request_id "$base" "$key") || return 1
+  dest=$(fm_bot_alert_destination_home) || return 1
   for _ in 1 2; do
     fm_bot_alert_seat_allowed "$seat" || return 0
-    retry=()
-    [ -z "$request" ] || retry=(--retry-request "$request")
     out=''
-    if [ -n "$cli" ] && out=$(fm_run_timed 20 "$cli" orchestration send --to bot:firstmate --type handoff \
-      --subject "$subject" --body-file "$base/body" ${retry[@]+"${retry[@]}"} --json 2>&1); then
-      FM_BOT_ALERT_SEND_FAILED=0
-      if printf '%s\n' "$out" > "$base/sent"; then rc=0; fi
-      break
-    fi
+    note_rc=0
+    out=$(env FM_HOME="$dest" FM_STATE_OVERRIDE="$dest/state" \
+      FM_DATA_OVERRIDE="$dest/data" FM_CONFIG_OVERRIDE="$dest/config" \
+      bash "$FM_BOT_ALERT_LIB_DIR/fm-inbox.sh" note \
+      --request-id "$request" --json -- "${subject}: ${body}" 2>&1) || note_rc=$?
+    # 0 = saved and announced; 3 = saved, wake not announced. Both keep the note.
+    case "$note_rc" in
+      0|3)
+        FM_BOT_ALERT_SEND_FAILED=0
+        if printf '%s\n' "$out" > "$base/sent"; then rc=0; fi
+        break
+        ;;
+    esac
     FM_BOT_ALERT_SEND_FAILED=1
-    # Receipt identity must survive every notification failure/stop/lock wait.
-    # A parser failure still owes main a notice, but cannot safely retry now.
-    receipt_status=0
-    if [ -z "$request" ]; then
-      if request=$(printf '%s' "$out" | fm_bot_alert_request_id); then
-        if [ -n "$request" ] && ! printf '%s\n' "$request" > "$base/request"; then
-          receipt_status=1
-        fi
-      else
-        receipt_status=1
-      fi
-    fi
     if [ ! -e "$base/failure-noted" ]; then
       fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || break
       if ! fm_bot_alert_seat_allowed "$seat"; then
@@ -128,7 +128,7 @@ fm_bot_alert_deliver_locked() {
         return 0
       fi
       if fm_wake_append_locked check "bot-alert-failed-$key-$(date +%s)-$RANDOM" \
-        "check: bot:firstmate alert delivery failed; retry pending: $subject; $body" \
+        "check: supervising-home inbox note failed; retry pending: $subject; $body" \
         && printf 'notified\n' > "$base/failure-noted"; then
         FM_BOT_ALERT_FAILURE_NEW=1
       else
@@ -137,7 +137,6 @@ fm_bot_alert_deliver_locked() {
       fi
       fm_lock_release "$FM_WAKE_QUEUE_LOCK" || break
     fi
-    [ "$receipt_status" = 0 ] || break
   done
   return "$rc"
 }

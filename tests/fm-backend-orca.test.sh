@@ -3163,10 +3163,10 @@ assert worktree('john-first.json') == {'id':'wt-john-first','isPinned':True,'sor
 PY
   count=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "one loss must yield exactly one durable alert, got $count: $out; calls=$(cat "$LOG")"
-  [ "$(grep -c 'orchestration send --to bot:firstmate --type status' "$LOG")" = 1 ] || fail 'bot must receive the same loss exactly once'
+  [ "$(grep -c 'orchestration send --to bot:firstmate' "$LOG")" = 0 ] || fail "pin loss must not send to bot:firstmate: $(cat "$LOG")"
   assert_not_contains "$(cat "$LOG")" 'worktree set' 'pin checks must not mutate pin/order metadata'
   assert_not_contains "$(cat "$LOG")" 'terminal switch' 'pin checks must not switch focus'
-  pass 'profile-store pinned=true snapshots preserve placement/order and alert home plus bot once on loss'
+  pass 'profile-store pinned=true snapshots preserve placement/order and alert the supervising home once on loss'
 }
 
 test_orca_doorbell_requires_a_listed_agent() {

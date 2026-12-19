@@ -498,11 +498,11 @@ test_branch_outcomes_date_a_legacy_backlog_without_adopting_it() {
     "a days-old captain outcome must say when it was recorded"
   assert_contains "$drained" "[seq 3, recorded 3d ago] beta: beta PR" "every captain outcome must say when it was recorded"
   assert_contains "$drained" "check the task's current state first" "the section must ask main to check the current state before acting"
-  assert_contains "$drained" "route a question or update for John to the owning bot unless it is already there" \
-    "the section must route questions and updates to the owning bot without duplicate sends"
+  assert_contains "$drained" "route a question or update for John to the project's own bot where it has one, otherwise ask him in this pane, unless it is already there" \
+    "the section must route questions and updates without duplicate sends"
   assert_contains "$drained" "a settled one needs only the acknowledgement" "settled outcomes must not prompt a new send"
-  assert_contains "$drained" "never list or repeat questions for John in this pane" "the pane must not become another question surface"
-  assert_contains "$drained" "end the turn with at most one plain line in the pane" "the section must bound the pane close"
+  assert_contains "$drained" "ask one question at a time" "the section must keep the no-batching bound"
+  assert_contains "$drained" "never repeat a question already on its route" "the pane must not repeat an ask already delivered"
   assert_not_contains "$drained" "tell the captain" "the old ambiguous send instruction must be gone"
   assert_not_contains "$drained" "your reply to the captain covers" "the section must not invite a pane recap"
   assert_contains "$drained" "mark-processed --through 3;" "the backlog must still carry its acknowledgement"

@@ -10,13 +10,13 @@ metadata:
 # Captain-hold lifecycle
 
 A captain question lives on its carrier, never on a backlog row made for it.
-The carrier is the tracker issue marked ready-for-human together with the Needs-you item the project's bot makes from it, on a project paired with a bot, or mail to the firstmate bot that links the tracker issue, everywhere else.
+The carrier is the tracker issue marked ready-for-human together with the Needs-you item the project's bot makes from it, on a project paired with a bot, or a question sent to main that links the tracker issue, everywhere else.
 The agent performs the semantic inventory because scripts must not infer captain calls from report prose, visual-review artifacts, terminal output, or chat.
 
 ## Policy
 
 Every unresolved question that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must be on its carrier before that work or review may be treated as complete.
-On a bot project the question goes on the tracker issue as `.agents/firstmate-supervisor.md` section 9 states for a secondmate home; everywhere else it goes as mail to the firstmate bot, through main from a secondmate home.
+On a bot project the question goes on the tracker issue as `.agents/firstmate-supervisor.md` section 9 states for a secondmate home; everywhere else it goes to main, through the parent channel from a secondmate home, and main asks John in its pane.
 Keep one carrier per genuine gate: a multi-question review is one issue or one mail pointing at its report, not one per question.
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with `--carrier <ref>` for every carrier and every still-open captain-held task id, or with `--none` when nothing waits on the captain.

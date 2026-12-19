@@ -174,7 +174,7 @@ fm_secondmate_stopped() {  # <id>
 
 # Publish unavailable recovery to main's durable wake queue only, once per
 # episode, shared by bootstrap and watcher. Main owns recovery and decides
-# what needs John; this alert never mails bot:firstmate. A seat episode ends only
+# what needs John; this alert never sends to bot:firstmate. A seat episode ends only
 # on a positive healthy probe, not a changed reason, drain, or successful spawn.
 # SSH transport failure groups every non-stopped mate recorded on that machine
 # under one host episode; a late join never resends it. Successful remote state

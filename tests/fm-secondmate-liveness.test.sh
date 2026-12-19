@@ -798,107 +798,81 @@ test_recovery_failure_alerts_main_only
 
 # Send failures cannot mark delivery complete or disappear behind main's dedup.
 test_bot_alert_retries_and_tells_main() {
-  local w fb out
+  local w out notes
   w=$(new_world bot-retry)
-  fb=$(fm_fakebin "$w")
-  cat > "$fb/orca" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FM_TEST_BOT_LOG"
-[ -e "$FM_TEST_BOT_LOG.available" ]
-SH
-  chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+  : > "$w/bot.log"
+  # A regular file at state/inbox makes fm-inbox.sh note fail to save.
+  printf 'blocked\n' > "$w/home/state/inbox"
+  out=$(FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-secondmate-liveness-lib.sh"
     fm_bot_alert secondmate-sm1 "TEST subject" "sm1 recovery failed" sm1 && exit 7
     fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 && exit 8
-    touch "$FM_TEST_BOT_LOG.available"
+    rm -f "$STATE/inbox"
     fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 || exit
     fm_bot_alert secondmate-sm1 "TEST subject" "sm1 still down" sm1 || exit
   ' _ "$ROOT" 2>&1) || fail "retry failed: $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 5 ] || fail 'failed bot delivery was not retried'
-  [ "$(wc -l < "$w/home/state/.wake-queue" | tr -d ' ')" = 1 ] || fail 'main must hear one delivery-failure notice'
-  assert_contains "$(cat "$w/home/state/.wake-queue")" 'bot:firstmate alert delivery failed' 'main must hear delivery failure'
-  pass 'failed bot delivery retries now and on later checks, with one failure notice to main'
+  [ ! -s "$w/bot.log" ] || fail "outage notes must not send to bot:firstmate: $(cat "$w/bot.log")"
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'supervising-home inbox note failed' 'main must hear delivery failure'
+  notes=$(find "$w/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$notes" = 1 ] || fail "retry must save exactly one inbox note, got $notes: $out"
+  pass 'failed inbox delivery retries now and on later checks, with one failure notice to main'
 }
 test_bot_alert_retries_and_tells_main
 
-# An accepted send with a lost receipt must replay its request, not mail twice.
-test_bot_alert_replays_uncertain_receipt() {
-  local w fb out mode
-  for mode in ready main-unavailable; do
-  w=$(new_world "bot-replay-$mode")
-  fb=$(fm_fakebin "$w")
-  cat > "$fb/orca" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *' --retry-request proof-request '*) printf '{"ok":true}\n'; exit 0 ;;
-esac
-printf 'delivered\n' >> "$FM_TEST_BOT_LOG"
-printf '{"ok":false,"error":{"data":{"orchestrationRequestId":"proof-request"}}}\n'
-exit 1
-SH
-  chmod +x "$fb/orca"
-  out=$(PATH="$fb:$BASE_PATH" ORCA_CLI_COMMAND="$fb/orca" FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" FM_TEST_NOTICE_MODE="$mode" bash -c '
+# A saved note is replayed by request id, not posted twice.
+test_bot_alert_replays_a_saved_note() {
+  local w out notes
+  w=$(new_world bot-replay)
+  : > "$w/bot.log"
+  out=$(FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
     . "$1/bin/fm-bot-alert-lib.sh"
-    if [ "$FM_TEST_NOTICE_MODE" = main-unavailable ]; then
-      mkdir "$STATE/.wake-queue" || exit
-      fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" && exit 7
-      rmdir "$STATE/.wake-queue" || exit
-    fi
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
     fm_bot_alert lost-pin-test "TEST lost pin" "TEST shared sender" || exit
-  ' _ "$ROOT" 2>&1) || fail "receipt replay failed ($mode): $out"
-  [ "$(wc -l < "$w/bot.log" | tr -d ' ')" = 1 ] || fail "uncertain receipt duplicated bot mail ($mode)"
-  done
-  pass 'shared sender preserves an uncertain receipt even when main notification fails'
+  ' _ "$ROOT" 2>&1) || fail "note replay failed: $out"
+  [ ! -s "$w/bot.log" ] || fail "outage notes must not send to bot:firstmate: $(cat "$w/bot.log")"
+  notes=$(find "$w/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$notes" = 1 ] || fail "request-id replay duplicated the inbox note: $notes"
+  pass 'shared sender posts one supervising-home note per episode'
 }
-test_bot_alert_replays_uncertain_receipt
+test_bot_alert_replays_a_saved_note
 
 # Recovery retires delivery state, not the undelivered message. Test both a
-# healthy-only retry and a new outage arriving while the old mail is pending.
+# healthy-only retry and a new outage arriving while the old note is pending.
 # shellcheck disable=SC2030 # Exported locals deliberately stay in this test's subshell.
 test_pending_bot_alert_survives_recovery() (
-  local w mode STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_PENDING_MODE
-  for mode in healthy-only next-outage receipt-replay; do
+  local w mode STATE FM_TEST_BOT_LOG notes bodies
+  for mode in healthy-only next-outage; do
     w=$(new_world "pending-$mode")
-    export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail" FM_TEST_PENDING_MODE="$mode"
-    cat > "$ORCA_CLI_COMMAND" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *' --retry-request original-request '*) [ -e "$FM_TEST_BOT_LOG.available" ]; exit $? ;;
-esac
-if [ ! -e "$FM_TEST_BOT_LOG.available" ] && [ "$FM_TEST_PENDING_MODE" != receipt-replay ]; then exit 1; fi
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = --body-file ]; then cat "$2" >> "$FM_TEST_BOT_LOG"; printf '\n' >> "$FM_TEST_BOT_LOG"; break; fi
-  shift
-done
-if [ ! -e "$FM_TEST_BOT_LOG.available" ]; then
-  printf '{"error":{"data":{"orchestrationRequestId":"original-request"}}}\n'
-  exit 1
-fi
-SH
-    chmod +x "$ORCA_CLI_COMMAND" || exit
+    export STATE="$w/home/state" FM_TEST_BOT_LOG="$w/bot.log"
+    : > "$FM_TEST_BOT_LOG"
+    printf 'blocked\n' > "$STATE/inbox" || exit
     . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
-    fm_bot_alert secondmate-sm1 'TEST subject' 'original outage reason' sm1 && fail 'unavailable bot must fail'
+    fm_bot_alert secondmate-sm1 'TEST subject' 'original outage reason' sm1 && fail 'unavailable inbox must fail'
     fm_secondmate_liveness_healthy sm1 || fail 'positive recovery must rearm'
-    touch "$FM_TEST_BOT_LOG.available" || exit
+    rm -f "$STATE/inbox" || exit
     if [ "$mode" = healthy-only ]; then
       touch "$STATE/.secondmate-stopped-sm1" || exit
       fm_bot_alert_retry_pending || exit
-      [ ! -e "$FM_TEST_BOT_LOG" ] || fail 'retired mail ignored captain stop'
+      notes=$(find "$STATE/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+      [ "$notes" = 0 ] || fail 'retired note ignored captain stop'
       rm "$STATE/.secondmate-stopped-sm1" || exit
       fm_bot_alert_retry_pending || exit
       fm_bot_alert_retry_pending || exit
-      [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 1 ] || fail 'healthy-only retry lost or duplicated mail'
+      notes=$(find "$STATE/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+      [ "$notes" = 1 ] || fail "healthy-only retry lost or duplicated the note: $notes"
     else
       fm_bot_alert secondmate-sm1 'TEST subject' 'new outage reason' sm1 || exit
       fm_bot_alert secondmate-sm1 'TEST subject' 'new outage still down' sm1 || exit
-      [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 2 ] || fail 'pending recovery conflated old and new outages or replayed fresh'
-      assert_contains "$(cat "$FM_TEST_BOT_LOG")" 'new outage reason' 'new episode must deliver independently'
+      notes=$(find "$STATE/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+      [ "$notes" = 2 ] || fail "pending recovery conflated old and new outages: $notes"
+      bodies=$(cat "$STATE"/inbox/*.note)
+      assert_contains "$bodies" 'new outage reason' 'new episode must deliver independently'
     fi
-    assert_contains "$(cat "$FM_TEST_BOT_LOG")" 'original outage reason' 'healthy cleanup must not drop pending mail'
+    bodies=$(cat "$STATE"/inbox/*.note)
+    assert_contains "$bodies" 'original outage reason' 'healthy cleanup must not drop pending notes'
+    [ ! -s "$FM_TEST_BOT_LOG" ] || fail "pending notes must not send to bot:firstmate: $(cat "$FM_TEST_BOT_LOG")"
   done
-  pass 'pending alerts survive recovery, defer while stopped, and retain receipt identity independently of a new outage'
+  pass 'pending alerts survive recovery, defer while stopped, and deliver independently of a new outage'
 )
 test_pending_bot_alert_survives_recovery
 
@@ -944,33 +918,23 @@ test_stopped_seat_stays_silent_and_healthy_probe_rearms_main
 # assuming an arbitrary delay was long enough to reach the old guard.
 # shellcheck disable=SC2030,SC2031 # Each case intentionally isolates its exported locals.
 test_stop_during_alert_lock_waits() (
-  local w scope STATE ORCA_CLI_COMMAND FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready _
-  for scope in main bot wake notice-rejected notice-uncertain; do
+  local w scope STATE FM_TEST_BOT_LOG FM_TEST_LOCK FM_TEST_WAITING FM_TEST_LOCK_SCOPE lock child ready notes _
+  for scope in main bot wake notice-rejected notice-retry; do
     (
       w=$(new_world "stop-wait-$scope")
-      export STATE="$w/home/state" ORCA_CLI_COMMAND="$w/orca" FM_TEST_BOT_LOG="$w/mail"
+      export STATE="$w/home/state" FM_TEST_BOT_LOG="$w/mail"
+      : > "$FM_TEST_BOT_LOG"
       mkdir -p "$w/bin" || exit
-      cat > "$ORCA_CLI_COMMAND" <<'SH'
-#!/usr/bin/env bash
-case " $* " in *' --retry-request proof-request '*) printf '{"ok":true}\n'; exit 0 ;; esac
-case "$FM_TEST_LOCK_SCOPE" in
-  notice-*)
-    printf 'attempt\n' >> "$FM_TEST_BOT_LOG.attempts"
-    if [ "$FM_TEST_LOCK_SCOPE" = notice-uncertain ]; then
-      printf 'accepted\n' >> "$FM_TEST_BOT_LOG"
-      printf '{"error":{"data":{"orchestrationRequestId":"proof-request"}}}\n'
-    fi
-    exit 1 ;;
-  *) printf 'delivered\n' >> "$FM_TEST_BOT_LOG" ;;
-esac
-SH
       # shellcheck disable=SC2016 # Probe the sleeping helper's own parent and lock.
       printf '%s\n' '#!/usr/bin/env bash' \
         'case "$FM_TEST_LOCK_SCOPE" in wake|notice-*) touch "$FM_TEST_WAITING" ;; *) case "$(ps -o args= -p "$PPID")" in *"$FM_TEST_LOCK"*) touch "$FM_TEST_WAITING" ;; esac ;; esac' \
         'exec /bin/sleep "$@"' > "$w/bin/sleep" || exit
-      chmod +x "$ORCA_CLI_COMMAND" "$w/bin/sleep" || exit
+      chmod +x "$w/bin/sleep" || exit
       . "$ROOT/bin/fm-secondmate-liveness-lib.sh"
       fm_sm_live_require_locks || exit
+      case "$scope" in
+        notice-*) printf 'blocked\n' > "$STATE/inbox" || exit ;;
+      esac
       case "$scope" in
         bot) lock="$STATE/.bot-alert-secondmate-sm1.lock" ;;
         wake|notice-*) lock="$FM_WAKE_QUEUE_LOCK" ;;
@@ -998,19 +962,19 @@ SH
       if [ "$scope" != bot ]; then
         [ ! -s "$STATE/.wake-queue" ] || fail 'main alerted after a stop during contention'
       fi
-      case "$scope" in
-        notice-*) [ "$(wc -l < "$FM_TEST_BOT_LOG.attempts" | tr -d ' ')" = 1 ] || fail 'notice test must reach a failed transport' ;;
-      esac
-      if [ "$scope" = notice-uncertain ]; then
-        rm "$STATE/.secondmate-stopped-sm1" || exit
+      if [ "$scope" = notice-retry ]; then
+        rm -f "$STATE/inbox" "$STATE/.secondmate-stopped-sm1" || exit
         fm_bot_alert secondmate-sm1 'forced failure' 'forced failure' sm1 || exit
-        [ "$(wc -l < "$FM_TEST_BOT_LOG" | tr -d ' ')" = 1 ] || fail 'stop during notice discarded the accepted request identity'
+        notes=$(find "$STATE/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+        [ "$notes" = 1 ] || fail "stop during notice discarded the pending inbox note: $notes"
       else
-        [ ! -e "$FM_TEST_BOT_LOG" ] || fail "bot alerted after a stop during $scope contention"
+        notes=$(find "$STATE/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+        [ "$notes" = 0 ] || fail "inbox noted after a stop during $scope contention"
       fi
+      [ ! -s "$FM_TEST_BOT_LOG" ] || fail "bot:firstmate mailed after a stop during $scope contention"
     ) || exit
   done
-  pass 'all alert and failed-delivery notice locks recheck stop; uncertain receipts survive a withheld notice'
+  pass 'all alert and failed-delivery notice locks recheck stop; a withheld notice still delivers later'
 )
 test_stop_during_alert_lock_waits
 

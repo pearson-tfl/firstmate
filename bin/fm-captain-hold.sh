@@ -159,16 +159,18 @@
 # carries the origin's unresolved captain calls: each `--carrier <ref>` and any
 # captain-held task id. A carrier is an https tracker-issue URL (a path ending
 # in /issues/<n>), an absolute path to an existing local tracker issue file, or
-# a firstmate-bot mail id (msg_<alphanumerics>). `complete` reads each new
+# a mail id (msg_<alphanumerics>), or an inbox note id minted by fm-inbox.sh
+# (`<epoch>-<token>`). `complete` reads each new
 # carrier: a GitHub issue must carry the ready-for-human label, a local issue
 # file's first `Status:` line must read `Status: ready-for-human`, and another
 # https tracker is refused as unreadable. A mail id counts only when the home's
-# sent-mail log, state/bot-mail-sent.log, records it: the sender (in this fork's
-# estate, Agent-Harness-Reconfig ops/bot-mail/bot_mail.py) appends one
+# sent-mail log, state/bot-mail-sent.log, records it: the sender appends one
 # line per send, `<epoch-seconds> <msg_id> <recipient>` separated by single
-# spaces (for example `1796842818 msg_fa20cb9cd863 bot:firstmate`), and the gate
-# requires a line naming that id with recipient `bot:firstmate`. With no log,
-# every mail carrier is refused. It is unioned into
+# spaces (for example `1796842818 msg_fa20cb9cd863 main`), and the gate
+# requires a line naming that id with recipient `main` or, for holds completed
+# before the firstmate bot retired, `bot:firstmate`. With no log,
+# every mail carrier is refused. An inbox note id counts only when that note
+# still exists in this home's inbox or inbox/handled. It is unioned into
 # `decision_carriers=` and needs no backlog row. `verify` re-checks only the
 # shape and that a local issue file still exists, because the label moves on
 # once the captain answers.
@@ -2026,14 +2028,17 @@ validate_carrier() {  # <ref>
       [[ $1 =~ ^https://[^/]+/.+/issues/[0-9]+$ ]] && return 0 ;;
     /*) [ -f "$1" ] && return 0 ;;
     msg_*) [[ $1 =~ ^msg_[A-Za-z0-9]+$ ]] && return 0 ;;
+    [0-9]*-*) [[ $1 =~ ^[0-9]+-[A-Za-z0-9._-]+$ ]] && return 0 ;;
   esac
-  fail "carrier must be an https tracker issue URL, an absolute path to a local issue file, or a firstmate-bot mail id: $1"
+  fail "carrier must be an https tracker issue URL, an absolute path to a local issue file, a mail id recorded as sent to main, or an inbox note id: $1"
 }
 
 # The question must be on the carrier now: a GitHub issue (not a pull request)
 # labelled ready-for-human, a local issue file whose first `Status:` line is
-# `Status: ready-for-human`, or mail the sent-mail log records as sent to the
-# firstmate bot. An https tracker this script cannot read is refused.
+# `Status: ready-for-human`, mail the sent-mail log records as sent to main
+# (or, for holds completed before the firstmate bot retired, to bot:firstmate),
+# or an inbox note that still exists in this home. An https tracker this
+# script cannot read is refused.
 carrier_is_live() {  # <ref>
   local path marked sent_log="$STATE/bot-mail-sent.log"
   case $1 in
@@ -2044,16 +2049,20 @@ carrier_is_live() {  # <ref>
         || fail "cannot read carrier $1; check the URL and GitHub access, then re-run complete"
       [ "$marked" = true ] || fail "carrier $1 is not an issue marked ready-for-human"
       ;;
-    https://*) fail "cannot read carrier $1: only GitHub tracker issues can be checked; carry the question as firstmate-bot mail instead" ;;
+    https://*) fail "cannot read carrier $1: only GitHub tracker issues can be checked; send the question to main instead" ;;
     /*)
       marked=$(awk '/^Status:/ { sub(/^Status:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$1")
       [ "$marked" = ready-for-human ] \
         || fail "local issue file $1 has no first Status: line reading ready-for-human"
       ;;
     msg_*)
-      awk -v id="$1" '$1 ~ /^[0-9]+$/ && $2 == id && $3 == "bot:firstmate" { found = 1 } END { exit !found }' \
+      awk -v id="$1" '$1 ~ /^[0-9]+$/ && $2 == id && ($3 == "main" || $3 == "bot:firstmate") { found = 1 } END { exit !found }' \
         "$sent_log" 2>/dev/null \
-        || fail "carrier $1 is not recorded as sent to bot:firstmate in $sent_log"
+        || fail "carrier $1 is not recorded as sent to main in $sent_log"
+      ;;
+    [0-9]*-*)
+      [ -f "$STATE/inbox/$1.note" ] || [ -f "$STATE/inbox/handled/$1.note" ] \
+        || fail "carrier $1 is not an inbox note in $STATE/inbox"
       ;;
   esac
 }
@@ -2081,7 +2090,7 @@ command_complete() {
     while [ "$#" -gt 0 ]; do
       [ "$1" != --none ] || fail "--none cannot be combined with task ids or carriers"
       if [ "$1" = --carrier ]; then
-        [ "$#" -ge 2 ] || fail "--carrier needs a tracker issue URL, local issue file, or firstmate-bot mail id"
+        [ "$#" -ge 2 ] || fail "--carrier needs a tracker issue URL, local issue file, a mail id recorded as sent to main, or an inbox note id"
         validate_carrier "$2"
         carrier_is_live "$2"
         supplied_carriers="${supplied_carriers}${supplied_carriers:+ }$2"

@@ -815,7 +815,7 @@ $LAVISH_LINE
 Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
 Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
 This exception permits only that command, not direct metadata edits, another task, or any backlog write.
-If any captain call remains, ask firstmate to put it on its carrier - the tracker issue marked ready-for-human for its bot's item, or mail to the firstmate bot - and attest completion with that carrier before you report done; no captain-held task is needed, and work the call still blocks takes a plain hold as that skill defines.
+If any captain call remains, ask firstmate to put it on its carrier - the tracker issue marked ready-for-human for its bot's item, or a question sent to main - and attest completion with that carrier before you report done; no captain-held task is needed, and work the call still blocks takes a plain hold as that skill defines.
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
 When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\` to the status file and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.

@@ -869,8 +869,10 @@ EOF
 }
 
 # A captain question rides on its carrier - the tracker issue its bot turns into
-# an item, a local tracker issue file, or mail to the firstmate bot - so the
-# completion gate accepts that carrier without any captain-held backlog task.
+# an item, a local tracker issue file, mail recorded as sent to main (or, for
+# holds completed before the firstmate bot retired, to bot:firstmate), or a
+# supervising-home inbox note - so the completion gate accepts that carrier
+# without any captain-held backlog task.
 test_completion_gate_accepts_a_question_carrier() {
   local home id issue before after open
   home=$(make_home completion-carrier)
@@ -902,9 +904,10 @@ SH
     "$home/tracker/missing.md" 'msg_' 'https://github.com/sample/repo/issues/12,x' \
     https://github.com/sample/repo/issues/13 https://github.com/sample/repo/issues/14 \
     https://github.com/sample/gone/issues/1 https://gitlab.example/sample/repo/-/issues/2 \
-    "$home/tracker/unmarked.md" "$home/tracker/mention.md" msg_a1b2 msg_e5f6; do
+    "$home/tracker/unmarked.md" "$home/tracker/mention.md" msg_a1b2 msg_e5f6 \
+    1796842818-missingnote; do
     if run_captain "$home" complete "$id" --carrier "$bad" > "$home/bad.out" 2> "$home/bad.err"; then
-      fail "completion accepted a carrier that is not a readable question marked ready-for-human, or bot mail: $bad"
+      fail "completion accepted a carrier that is not a readable question marked ready-for-human, recorded mail, or inbox note: $bad"
     fi
   done
   # The sender's log: one '<epoch> <msg_id> <recipient>' line per send.
@@ -912,7 +915,7 @@ SH
   if run_captain "$home" complete "$id" --carrier msg_e5f6 > "$home/bad.out" 2> "$home/bad.err"; then
     fail "completion accepted mail the log records as sent to another recipient"
   fi
-  printf '1796842818 msg_a1b2 bot:firstmate\n1796842900 msg_c3d4 bot:firstmate\n' >> "$home/state/bot-mail-sent.log"
+  printf '1796842818 msg_a1b2 bot:firstmate\n1796842900 msg_c3d4 bot:firstmate\n1796843000 msg_m1n2 main\n' >> "$home/state/bot-mail-sent.log"
   if run_captain "$home" complete "$id" --none --carrier msg_a1b2 > "$home/bad.out" 2> "$home/bad.err"; then
     fail "--none was accepted beside a carrier"
   fi
@@ -922,11 +925,14 @@ SH
   run_captain "$home" complete "$id" --carrier https://github.com/sample/repo/issues/12 > "$home/ok.out" \
     || fail "completion refused a tracker issue carrier"
   assert_grep "https://github.com/sample/repo/issues/12" "$home/ok.out" "completion output does not name the carrier"
-  run_captain "$home" complete "$id" --carrier msg_a1b2 --carrier "$issue" >/dev/null \
-    || fail "completion refused a firstmate-bot mail or local issue file carrier"
+  mkdir -p "$home/state/inbox/handled"
+  printf 'id=1796843100-noteok\n--\nAsk John which route.\n' > "$home/state/inbox/1796843100-noteok.note"
+  run_captain "$home" complete "$id" --carrier msg_a1b2 --carrier "$issue" --carrier msg_m1n2 \
+    --carrier 1796843100-noteok >/dev/null \
+    || fail "completion refused a recorded mail, local issue file, or inbox note carrier"
   assert_grep "decisions_reviewed=1" "$home/state/$id.meta" "completion attestation missing"
   grep -qxF "decision_keys=" "$home/state/$id.meta" || fail "a carrier was recorded as a captain-held task"
-  grep -qxF "decision_carriers=$issue,https://github.com/sample/repo/issues/12,msg_a1b2" "$home/state/$id.meta" \
+  grep -qxF "decision_carriers=$issue,1796843100-noteok,https://github.com/sample/repo/issues/12,msg_a1b2,msg_m1n2" "$home/state/$id.meta" \
     || fail "carriers were not unioned into the attestation"
   after=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
   [ "$before" = "$after" ] || fail "a carried question wrote to the backlog"
@@ -947,7 +953,7 @@ SH
   if run_captain "$home" verify "$id" > "$home/gone.out" 2> "$home/gone.err"; then
     fail "verify passed a recorded local issue file that no longer exists"
   fi
-  pass "the completion gate accepts an issue, local issue file, or firstmate-bot mail carrier without a held task, and re-checks it"
+  pass "the completion gate accepts an issue, local issue file, recorded mail to main or bot:firstmate, or inbox note without a held task, and re-checks it"
 }
 
 # The recorded-answer rule: answering closes with the captain's exact words, an
