@@ -78,6 +78,9 @@ fm_secondmate_parent_walk_local() {  # <start-home>
   [ -n "$home" ] || return 1
   home=$(cd -- "$home" && pwd -P) || return 1
   for ((i = 0; i < 16; i++)); do
+    if [ -L "$home/.fm-secondmate-parent" ]; then
+      return 1
+    fi
     if [ ! -e "$home/.fm-secondmate-parent" ]; then
       printf '%s\n' "$home"
       return 0

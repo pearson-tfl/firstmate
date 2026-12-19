@@ -508,9 +508,17 @@ fm_backend_orca_seat_alert() (  # <kind> <identity> <message>
   # Follow only explicit local parent bindings; no personal home is hardcoded.
   # shellcheck source=bin/fm-secondmate-parent-lib.sh
   . "${BASH_SOURCE[0]%/*}/../fm-secondmate-parent-lib.sh"
-  home=$(fm_secondmate_parent_walk_local "$home") || return 1
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    bash "${BASH_SOURCE[0]%/*}/../fm-inbox.sh" note --request-id "orca-$key-$episode" "$3" >/dev/null || return 1
+  STATE="$state"
+  FM_WAKE_QUEUE_LOCK="$state/.wake-queue.lock"
+  if ! home=$(fm_secondmate_parent_walk_local "$home") \
+    || ! FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      bash "${BASH_SOURCE[0]%/*}/../fm-inbox.sh" note --request-id "orca-$key-$episode" "$3" >/dev/null; then
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+    fm_wake_append_locked check "orca-alert-failed-$key-$episode" \
+      "check: supervising-home inbox note failed; retry pending: $3" || true
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+    return 1
+  fi
   : > "$marker"
 )
 

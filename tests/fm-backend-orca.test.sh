@@ -3169,6 +3169,24 @@ PY
   pass 'profile-store pinned=true snapshots preserve placement/order and alert the supervising home once on loss'
 }
 
+test_pin_loss_unusable_parent_leaves_a_retry() {
+  local home out
+  orca_case pin-loss-unusable-parent
+  home="$CASE_DIR/home"
+  mkdir -p "$home/state"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s/gone-parent\n' "$home" \
+    > "$home/.fm-secondmate-parent"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '
+    . "$1/bin/backends/orca.sh"
+    fm_backend_orca_seat_alert pin wt-seat "TEST lost pin with unusable parent" || true
+  ' _ "$ROOT" 2>&1) || fail "unusable-parent pin alert aborted: $out"
+  [ "$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')" = 0 ] \
+    || fail "unusable parent must not save a child inbox note"
+  assert_contains "$(cat "$home/state/.wake-queue")" 'supervising-home inbox note failed' \
+    'unusable parent pin loss must leave a durable retry notice'
+  pass 'pin loss with an unusable parent leaves a retry notice instead of a silent miss'
+}
+
 test_orca_doorbell_requires_a_listed_agent() {
   local out rc mode state rec
   orca_case doorbell-agent-proof
@@ -3626,6 +3644,7 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 test_pin_loss_alerts_once_without_changing_orca_placement
+test_pin_loss_unusable_parent_leaves_a_retry
 test_orca_doorbell_requires_a_listed_agent
 test_orca_doorbell_unlisted_local_live_agent_fallback
 test_restore_target_selects_the_recorded_pane_in_the_exact_workspace
