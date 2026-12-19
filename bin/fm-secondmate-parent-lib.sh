@@ -69,19 +69,25 @@ fm_secondmate_parent_record_parse() {
   FM_SECONDMATE_PARENT_HOST=$parent_host
 }
 
-# Follow local parent_home bindings only. Prints the home reached. A missing,
-# malformed, or remote remaining binding stops the walk on the current home.
+# Follow local parent_home bindings only. Prints the local root. A missing
+# parent file means this home is the root. An existing record that is
+# malformed, remote, self-referential, or whose parent_home has no state
+# directory fails closed instead of returning the child.
 fm_secondmate_parent_walk_local() {  # <start-home>
   local home=$1 parent i
   [ -n "$home" ] || return 1
   home=$(cd -- "$home" && pwd -P) || return 1
   for ((i = 0; i < 16; i++)); do
-    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
-    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
+    if [ ! -e "$home/.fm-secondmate-parent" ]; then
+      printf '%s\n' "$home"
+      return 0
+    fi
+    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || return 1
+    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || return 1
     parent=$FM_SECONDMATE_PARENT_HOME
-    [ "$parent" != "$home" ] || break
-    [ -d "$parent/state" ] || break
+    [ -n "$parent" ] && [ "$parent" != "$home" ] || return 1
+    [ -d "$parent/state" ] || return 1
     home=$parent
   done
-  printf '%s\n' "$home"
+  return 1
 }

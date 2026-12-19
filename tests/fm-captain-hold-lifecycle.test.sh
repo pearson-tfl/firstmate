@@ -869,8 +869,8 @@ EOF
 }
 
 # A captain question rides on its carrier - the tracker issue its bot turns into
-# an item, a local tracker issue file, mail recorded as sent to main (or, for
-# holds completed before the firstmate bot retired, to bot:firstmate), or a
+# an item, a local tracker issue file, mail recorded as sent to main or
+# bot:firstmate (legacy ids in the sent-mail log stay valid), or a
 # supervising-home inbox note - so the completion gate accepts that carrier
 # without any captain-held backlog task.
 test_completion_gate_accepts_a_question_carrier() {
@@ -979,6 +979,14 @@ test_completion_gate_inbox_note_is_on_the_supervising_home() {
     > "$child/bad.out" 2> "$child/bad.err"; then
     fail "completion accepted a child-only inbox note while a local parent exists"
   fi
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$child/gone-parent" \
+    > "$child/.fm-secondmate-parent"
+  if run_captain "$child" complete "$id" --carrier 1796843300-childonly \
+    > "$child/gone.out" 2> "$child/gone.err"; then
+    fail "completion accepted a child-only inbox note when the local parent is unusable"
+  fi
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$child/.fm-secondmate-parent"
   run_captain "$child" complete "$id" --carrier 1796843301-parentok >/dev/null \
     || fail "completion refused a supervising-home inbox note: $(cat "$child/bad.err" 2>/dev/null || true)"
   pass "the completion gate attests an inbox note on the local supervising home, not a child-only decoy"

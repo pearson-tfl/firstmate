@@ -857,6 +857,28 @@ test_bot_alert_refuses_a_remote_parent_as_main() {
 }
 test_bot_alert_refuses_a_remote_parent_as_main
 
+test_bot_alert_refuses_an_unusable_local_parent() {
+  local w out notes
+  w=$(new_world bot-missing-parent)
+  : > "$w/bot.log"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$w/gone-parent" \
+    > "$w/home/.fm-secondmate-parent"
+  out=$(FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-bot-alert-lib.sh"
+    fm_bot_alert missing-parent "TEST missing" "must not count as main" && exit 7
+    exit 0
+  ' _ "$ROOT" 2>&1) || fail "unusable local parent alert failed closed incorrectly: $out"
+  notes=$(find "$w/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$notes" = 0 ] || fail "unusable local parent must not save a child note as delivery: $notes"
+  [ ! -e "$w/home/state/.bot-alert-missing-parent/sent" ] \
+    || fail "unusable local parent must not mark delivery complete"
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'supervising-home inbox note failed' \
+    'unusable local parent must leave a durable retry notice'
+  [ ! -s "$w/bot.log" ] || fail "unusable local parent must not send to bot:firstmate: $(cat "$w/bot.log")"
+  pass 'an unusable local parent is not treated as a local supervising-home delivery'
+}
+test_bot_alert_refuses_an_unusable_local_parent
+
 # Recovery retires delivery state, not the undelivered message. Test both a
 # healthy-only retry and a new outage arriving while the old note is pending.
 # shellcheck disable=SC2030 # Exported locals deliberately stay in this test's subshell.
