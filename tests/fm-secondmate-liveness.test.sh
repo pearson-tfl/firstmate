@@ -836,6 +836,27 @@ test_bot_alert_replays_a_saved_note() {
 }
 test_bot_alert_replays_a_saved_note
 
+test_bot_alert_refuses_a_remote_parent_as_main() {
+  local w out notes
+  w=$(new_world bot-remote)
+  : > "$w/bot.log"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\n' > "$w/home/.fm-secondmate-parent"
+  out=$(FM_TEST_BOT_LOG="$w/bot.log" STATE="$w/home/state" bash -c '
+    . "$1/bin/fm-bot-alert-lib.sh"
+    fm_bot_alert remote-parent "TEST remote" "must not count as main" && exit 7
+    exit 0
+  ' _ "$ROOT" 2>&1) || fail "remote parent alert failed closed incorrectly: $out"
+  notes=$(find "$w/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$notes" = 0 ] || fail "remote parent must not save a local note as delivery: $notes"
+  [ ! -e "$w/home/state/.bot-alert-remote-parent/sent" ] \
+    || fail "remote parent must not mark delivery complete"
+  assert_contains "$(cat "$w/home/state/.wake-queue")" 'supervising-home inbox note failed' \
+    'remote parent must leave a durable retry notice'
+  [ ! -s "$w/bot.log" ] || fail "remote parent must not send to bot:firstmate: $(cat "$w/bot.log")"
+  pass 'a remote parent is not treated as a local supervising-home delivery'
+}
+test_bot_alert_refuses_a_remote_parent_as_main
+
 # Recovery retires delivery state, not the undelivered message. Test both a
 # healthy-only retry and a new outage arriving while the old note is pending.
 # shellcheck disable=SC2030 # Exported locals deliberately stay in this test's subshell.

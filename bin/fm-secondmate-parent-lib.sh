@@ -68,3 +68,20 @@ fm_secondmate_parent_record_parse() {
   FM_SECONDMATE_PARENT_ROUTE=$route
   FM_SECONDMATE_PARENT_HOST=$parent_host
 }
+
+# Follow local parent_home bindings only. Prints the home reached. A missing,
+# malformed, or remote remaining binding stops the walk on the current home.
+fm_secondmate_parent_walk_local() {  # <start-home>
+  local home=$1 parent i
+  [ -n "$home" ] || return 1
+  home=$(cd -- "$home" && pwd -P) || return 1
+  for ((i = 0; i < 16; i++)); do
+    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
+    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
+    parent=$FM_SECONDMATE_PARENT_HOME
+    [ "$parent" != "$home" ] || break
+    [ -d "$parent/state" ] || break
+    home=$parent
+  done
+  printf '%s\n' "$home"
+}

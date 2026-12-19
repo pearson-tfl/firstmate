@@ -35,18 +35,16 @@ fm_bot_alert_key_valid() {
 }
 
 # Walk explicit local parent bindings only; no personal home is hardcoded.
+# A remaining remote parent is not a local supervising home.
 fm_bot_alert_destination_home() {
-  local home parent i
+  local home
   [ -n "$STATE" ] || return 1
   home=$(cd -- "$(dirname -- "$STATE")" && pwd -P) || return 1
-  for ((i = 0; i < 16; i++)); do
-    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
-    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
-    parent=$FM_SECONDMATE_PARENT_HOME
-    [ "$parent" != "$home" ] || break
-    [ -d "$parent/state" ] || break
-    home=$parent
-  done
+  home=$(fm_secondmate_parent_walk_local "$home") || return 1
+  if fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" \
+    && [ "$FM_SECONDMATE_PARENT_ROUTE" = remote ]; then
+    return 1
+  fi
   printf '%s\n' "$home"
 }
 
@@ -103,15 +101,18 @@ fm_bot_alert_deliver_locked() {
     seat=$(cat "$base/seat") && fm_bot_alert_key_valid "$seat" || return 1
   fi
   request=$(fm_bot_alert_episode_request_id "$base" "$key") || return 1
-  dest=$(fm_bot_alert_destination_home) || return 1
+  dest=$(fm_bot_alert_destination_home) || dest=
   for _ in 1 2; do
     fm_bot_alert_seat_allowed "$seat" || return 0
     out=''
-    note_rc=0
-    out=$(env FM_HOME="$dest" FM_STATE_OVERRIDE="$dest/state" \
-      FM_DATA_OVERRIDE="$dest/data" FM_CONFIG_OVERRIDE="$dest/config" \
-      bash "$FM_BOT_ALERT_LIB_DIR/fm-inbox.sh" note \
-      --request-id "$request" --json -- "${subject}: ${body}" 2>&1) || note_rc=$?
+    note_rc=1
+    if [ -n "$dest" ]; then
+      note_rc=0
+      out=$(env FM_HOME="$dest" FM_STATE_OVERRIDE="$dest/state" \
+        FM_DATA_OVERRIDE="$dest/data" FM_CONFIG_OVERRIDE="$dest/config" \
+        bash "$FM_BOT_ALERT_LIB_DIR/fm-inbox.sh" note \
+        --request-id "$request" --json -- "${subject}: ${body}" 2>&1) || note_rc=$?
+    fi
     # 0 = saved and announced; 3 = saved, wake not announced. Both keep the note.
     case "$note_rc" in
       0|3)

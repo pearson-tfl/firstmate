@@ -167,10 +167,11 @@
 # sent-mail log, state/bot-mail-sent.log, records it: the sender appends one
 # line per send, `<epoch-seconds> <msg_id> <recipient>` separated by single
 # spaces (for example `1796842818 msg_fa20cb9cd863 main`), and the gate
-# requires a line naming that id with recipient `main` or, for holds completed
-# before the firstmate bot retired, `bot:firstmate`. With no log,
+# requires a line naming that id with recipient `main` or `bot:firstmate`
+# (legacy ids in the log stay valid). With no log,
 # every mail carrier is refused. An inbox note id counts only when that note
-# still exists in this home's inbox or inbox/handled. It is unioned into
+# still exists with a body after `--` in the local supervising home's inbox
+# or inbox/handled (the same parent walk as outage notes). It is unioned into
 # `decision_carriers=` and needs no backlog row. `verify` re-checks only the
 # shape and that a local issue file still exists, because the label moves on
 # once the captain answers.
@@ -2036,9 +2037,24 @@ validate_carrier() {  # <ref>
 # The question must be on the carrier now: a GitHub issue (not a pull request)
 # labelled ready-for-human, a local issue file whose first `Status:` line is
 # `Status: ready-for-human`, mail the sent-mail log records as sent to main
-# (or, for holds completed before the firstmate bot retired, to bot:firstmate),
-# or an inbox note that still exists in this home. An https tracker this
+# or `bot:firstmate` (legacy ids in the log stay valid),
+# or an inbox note with a body on the local supervising home. An https tracker this
 # script cannot read is refused.
+carrier_inbox_note_live() {  # <id>
+  local home dest note
+  home=$(cd -- "$(dirname -- "$STATE")" && pwd -P) || return 1
+  dest=$(fm_secondmate_parent_walk_local "$home") || return 1
+  if fm_secondmate_parent_record_parse "$dest/.fm-secondmate-parent" \
+    && [ "$FM_SECONDMATE_PARENT_ROUTE" = remote ]; then
+    return 1
+  fi
+  for note in "$dest/state/inbox/$1.note" "$dest/state/inbox/handled/$1.note"; do
+    [ -f "$note" ] && [ ! -L "$note" ] || continue
+    awk 'p && NF { found = 1 } $0 == "--" { p = 1 } END { exit !found }' "$note" && return 0
+  done
+  return 1
+}
+
 carrier_is_live() {  # <ref>
   local path marked sent_log="$STATE/bot-mail-sent.log"
   case $1 in
@@ -2061,8 +2077,8 @@ carrier_is_live() {  # <ref>
         || fail "carrier $1 is not recorded as sent to main in $sent_log"
       ;;
     [0-9]*-*)
-      [ -f "$STATE/inbox/$1.note" ] || [ -f "$STATE/inbox/handled/$1.note" ] \
-        || fail "carrier $1 is not an inbox note in $STATE/inbox"
+      carrier_inbox_note_live "$1" \
+        || fail "carrier $1 is not an inbox note with a body on the local supervising home"
       ;;
   esac
 }

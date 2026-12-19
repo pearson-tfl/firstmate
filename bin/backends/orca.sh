@@ -492,7 +492,7 @@ fm_backend_orca_workspace_empty() {  # <worktree-id>
 # Retain any unprovable pane and send a single durable supervising-home alert.
 # A successful later proof clears the episode marker so another loss can alert.
 fm_backend_orca_seat_alert() (  # <kind> <identity> <message>
-  local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key marker home=${FM_HOME:-} parent i episode
+  local state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state} key marker home=${FM_HOME:-} episode
   # shellcheck source=bin/fm-wake-lib.sh
   . "${BASH_SOURCE[0]%/*}/../fm-wake-lib.sh"
   [ -n "$home" ] && [ -d "$state" ] || { echo "warning: $3" >&2; return 0; }
@@ -508,13 +508,7 @@ fm_backend_orca_seat_alert() (  # <kind> <identity> <message>
   # Follow only explicit local parent bindings; no personal home is hardcoded.
   # shellcheck source=bin/fm-secondmate-parent-lib.sh
   . "${BASH_SOURCE[0]%/*}/../fm-secondmate-parent-lib.sh"
-  for ((i = 0; i < 16; i++)); do
-    fm_secondmate_parent_record_parse "$home/.fm-secondmate-parent" || break
-    [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || break
-    parent=$FM_SECONDMATE_PARENT_HOME
-    [ "$parent" != "$home" ] || break
-    home=$parent
-  done
+  home=$(fm_secondmate_parent_walk_local "$home") || return 1
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     bash "${BASH_SOURCE[0]%/*}/../fm-inbox.sh" note --request-id "orca-$key-$episode" "$3" >/dev/null || return 1
   : > "$marker"

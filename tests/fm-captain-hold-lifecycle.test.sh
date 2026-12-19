@@ -897,6 +897,8 @@ case $2 in
 esac
 SH
   chmod +x "$home/fakebin/gh"
+  mkdir -p "$home/state/inbox"
+  : > "$home/state/inbox/1796843200-empty.note"
   before=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
 
   local bad
@@ -905,7 +907,7 @@ SH
     https://github.com/sample/repo/issues/13 https://github.com/sample/repo/issues/14 \
     https://github.com/sample/gone/issues/1 https://gitlab.example/sample/repo/-/issues/2 \
     "$home/tracker/unmarked.md" "$home/tracker/mention.md" msg_a1b2 msg_e5f6 \
-    1796842818-missingnote; do
+    1796842818-missingnote 1796843200-empty; do
     if run_captain "$home" complete "$id" --carrier "$bad" > "$home/bad.out" 2> "$home/bad.err"; then
       fail "completion accepted a carrier that is not a readable question marked ready-for-human, recorded mail, or inbox note: $bad"
     fi
@@ -955,6 +957,33 @@ SH
   fi
   pass "the completion gate accepts an issue, local issue file, recorded mail to main or bot:firstmate, or inbox note without a held task, and re-checks it"
 }
+
+test_completion_gate_inbox_note_is_on_the_supervising_home() {
+  local parent child id
+  parent=$(make_home carrier-note-parent)
+  child=$(make_home carrier-note-child)
+  id=sample-parent-note
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$child/.fm-secondmate-parent"
+  tasks_in "$child" add "$id" "Investigate parent notes" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create parent-note investigation"
+  write_origin_meta "$child" "$id"
+  printf 'needs-decision [key=route]: choose route north or route south\n' \
+    > "$child/state/$id.status"
+  mkdir -p "$parent/state/inbox" "$child/state/inbox"
+  printf 'id=1796843300-childonly\n--\nChild-local decoy.\n' \
+    > "$child/state/inbox/1796843300-childonly.note"
+  printf 'id=1796843301-parentok\n--\nAsk John which route.\n' \
+    > "$parent/state/inbox/1796843301-parentok.note"
+  if run_captain "$child" complete "$id" --carrier 1796843300-childonly \
+    > "$child/bad.out" 2> "$child/bad.err"; then
+    fail "completion accepted a child-only inbox note while a local parent exists"
+  fi
+  run_captain "$child" complete "$id" --carrier 1796843301-parentok >/dev/null \
+    || fail "completion refused a supervising-home inbox note: $(cat "$child/bad.err" 2>/dev/null || true)"
+  pass "the completion gate attests an inbox note on the local supervising home, not a child-only decoy"
+}
+test_completion_gate_inbox_note_is_on_the_supervising_home
 
 # The recorded-answer rule: answering closes with the captain's exact words, an
 # exact retry is idempotent, a drifted retry is rejected, dependent work routed
