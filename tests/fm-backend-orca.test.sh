@@ -780,6 +780,44 @@ SH
   pass 'fm_backend_orca_cli: Darwin bash launcher wraps through /bin/bash'
 }
 
+test_cli_wraps_darwin_env_bash_launcher() {
+  local out
+  orca_case cli-darwin-env-bash
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${ORCA_TEST_INTERPRETER:-wrapped}"
+SH
+  # If env resolves bash, the launcher was executed directly, not wrapped.
+  cat > "$FB/bash" <<'SH'
+#!/bin/sh
+export ORCA_TEST_INTERPRETER=direct
+exec /bin/bash "$@"
+SH
+  chmod +x "$FB/bash"
+  out=$(PATH="$FB:$PATH" ORCA_TEST_INTERPRETER=wrapped /bin/bash -c '
+    . "$0/bin/backends/orca.sh"
+    uname() { printf "Darwin\n"; }
+    fm_backend_orca_cli
+  ' "$ROOT")
+  assert_equals wrapped "$out" 'Darwin env-bash launcher must bypass shebang execution'
+  pass 'fm_backend_orca_cli: Darwin env-bash launcher wraps through /bin/bash'
+}
+
+test_cli_wraps_darwin_shebang_without_final_newline() {
+  local out rc=0
+  orca_case cli-darwin-bash-eof
+  # Direct execution interprets --version; explicit bash reads a comment only.
+  printf '#!/bin/bash --version' > "$FB/orca"
+  out=$(PATH="$FB:$PATH" /bin/bash -c '
+    . "$0/bin/backends/orca.sh"
+    uname() { printf "Darwin\n"; }
+    fm_backend_orca_cli
+  ' "$ROOT") || rc=$?
+  expect_code 0 "$rc" 'a matching shebang at EOF must still wrap successfully'
+  assert_equals '' "$out" 'Darwin must wrap a bash shebang even without a final newline'
+  pass 'fm_backend_orca_cli: Darwin bash shebang at EOF still wraps'
+}
+
 test_cli_keeps_other_platforms_and_interpreters_direct() {
   local scenario platform shebang out rc
   for scenario in linux-bash darwin-sh; do
@@ -814,6 +852,23 @@ SH
     assert_equals $'direct\n<two words>\n<>\n<*>' "$out" "$scenario must execute directly with arguments intact"
   done
   pass 'fm_backend_orca_cli: non-Darwin bash and Darwin non-bash launchers execute directly'
+}
+
+test_cli_keeps_darwin_native_executable_direct() {
+  local out rc=0
+  orca_case cli-darwin-native
+  cp /bin/echo "$FB/orca"
+  # Execute-only native files remain runnable even when shebang reads fail.
+  chmod 111 "$FB/orca"
+  out=$(PATH="$FB:$PATH" /bin/bash -c '
+    . "$0/bin/backends/orca.sh"
+    uname() { printf "Darwin\n"; }
+    fm_backend_orca_cli "two words" "" "*"
+  ' "$ROOT" 2>"$CASE_DIR/stderr") || rc=$?
+  expect_code 0 "$rc" 'a native executable must still run when the shebang cannot be read'
+  assert_equals 'two words  *' "$out" 'Darwin native executable must run directly with arguments intact'
+  assert_equals '' "$(cat "$CASE_DIR/stderr")" 'an unreadable shebang must not add diagnostics'
+  pass 'fm_backend_orca_cli: Darwin execute-only native executable runs directly'
 }
 
 # Linux names the Orca CLI orca-ide, and a paired Orca server's install leaves
@@ -3738,7 +3793,10 @@ test_kill_refuses_when_the_close_did_not_take
 test_kill_refuses_when_the_orca_cli_is_absent
 test_terminal_closed_checks_complete_inventory_for_stale_handles
 test_cli_wraps_darwin_bash_launcher
+test_cli_wraps_darwin_env_bash_launcher
+test_cli_wraps_darwin_shebang_without_final_newline
 test_cli_keeps_other_platforms_and_interpreters_direct
+test_cli_keeps_darwin_native_executable_direct
 test_cli_resolves_orca_ide_and_paired_server_install
 test_paired_server_install_beats_a_non_orca_orca_on_path
 test_remove_worktree_refuses_empty_id
