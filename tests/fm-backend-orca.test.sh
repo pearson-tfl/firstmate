@@ -757,6 +757,65 @@ test_kill_refuses_when_the_orca_cli_is_absent() {
   pass "fm_backend_orca_kill: a close its missing CLI never attempted reports the failure instead of a success"
 }
 
+# Restricted mode distinguishes the shebang's interpreter flags from an
+# explicit /bin/bash invocation without inspecting the adapter's source.
+test_cli_wraps_darwin_bash_launcher() {
+  local out rc=0
+  orca_case cli-darwin-bash
+  cat > "$FB/orca" <<'SH'
+#!/bin/bash -r
+case "$-" in *r*) printf 'direct\n' ;; *) printf 'wrapped\n' ;; esac
+printf '<%s>\n' "$@"
+printf 'launcher stderr\n' >&2
+exit 23
+SH
+  out=$(PATH="$FB:$PATH" /bin/bash -c '
+    . "$0/bin/backends/orca.sh"
+    uname() { printf "Darwin\n"; }
+    fm_backend_orca_cli "two words" "" "*"
+  ' "$ROOT" 2>"$CASE_DIR/stderr") || rc=$?
+  expect_code 23 "$rc" "the wrapped launcher must preserve its exit status: $(cat "$CASE_DIR/stderr")"
+  assert_equals $'wrapped\n<two words>\n<>\n<*>' "$out" 'Darwin bash launcher must run through /bin/bash with arguments intact'
+  assert_equals 'launcher stderr' "$(cat "$CASE_DIR/stderr")" 'the wrapped launcher must preserve stderr'
+  pass 'fm_backend_orca_cli: Darwin bash launcher wraps through /bin/bash'
+}
+
+test_cli_keeps_other_platforms_and_interpreters_direct() {
+  local scenario platform shebang out rc
+  for scenario in linux-bash darwin-sh; do
+    orca_case "cli-direct-$scenario"
+    case "$scenario" in
+      linux-bash) platform=Linux; shebang='#!/bin/bash -r' ;;
+      darwin-sh) platform=Darwin; shebang='#!/bin/sh' ;;
+    esac
+    printf '%s\n' "$shebang" > "$FB/orca"
+    cat >> "$FB/orca" <<'SH'
+if [ -n "${BASH_VERSION:-}" ]; then
+  case "$-" in
+    *r*) printf 'direct\n' ;;
+    *)
+      # /bin/sh may itself be bash, in POSIX mode rather than wrapped mode.
+      case ":${SHELLOPTS:-}:" in *:posix:*) printf 'direct\n' ;; *) printf 'wrapped\n' ;; esac
+      ;;
+  esac
+else
+  printf 'direct\n'
+fi
+printf '<%s>\n' "$@"
+exit 23
+SH
+    rc=0
+    out=$(PATH="$FB:$PATH" TEST_PLATFORM="$platform" /bin/bash -c '
+      . "$0/bin/backends/orca.sh"
+      uname() { printf "%s\n" "$TEST_PLATFORM"; }
+      fm_backend_orca_cli "two words" "" "*"
+    ' "$ROOT") || rc=$?
+    expect_code 23 "$rc" "$scenario must preserve the direct launcher's exit status"
+    assert_equals $'direct\n<two words>\n<>\n<*>' "$out" "$scenario must execute directly with arguments intact"
+  done
+  pass 'fm_backend_orca_cli: non-Darwin bash and Darwin non-bash launchers execute directly'
+}
+
 # Linux names the Orca CLI orca-ide, and a paired Orca server's install leaves
 # it in ~/.orca/cli/bin off PATH; every adapter call must reach whichever the
 # host has, with `orca-ide` winning where one PATH directory holds both.
@@ -3678,6 +3737,8 @@ test_kill_succeeds_when_the_reread_reports_exited
 test_kill_refuses_when_the_close_did_not_take
 test_kill_refuses_when_the_orca_cli_is_absent
 test_terminal_closed_checks_complete_inventory_for_stale_handles
+test_cli_wraps_darwin_bash_launcher
+test_cli_keeps_other_platforms_and_interpreters_direct
 test_cli_resolves_orca_ide_and_paired_server_install
 test_paired_server_install_beats_a_non_orca_orca_on_path
 test_remove_worktree_refuses_empty_id

@@ -34,8 +34,15 @@ fm_backend_orca_bin() {
 }
 
 fm_backend_orca_cli() {  # <orca args...>
-  local bin
+  local bin first_line=''
   bin=$(fm_backend_orca_bin) || return 127
+  if [ "$(uname -s)" = Darwin ]; then
+    { IFS= read -r first_line < "$bin"; } 2>/dev/null || first_line=''
+    # Avoid macOS policy delays when executing a bash launcher inside an app.
+    case "$first_line" in
+      '#!'*bash*) /bin/bash "$bin" "$@"; return ;;
+    esac
+  fi
   "$bin" "$@"
 }
 
